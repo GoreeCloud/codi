@@ -1,0 +1,5 @@
+// expect: `l` can't be changed here, because this function holds its own copy of it
+fn main() {
+    var l = [1]
+    let add = fn(x: Int) { l.push(x) }
+}

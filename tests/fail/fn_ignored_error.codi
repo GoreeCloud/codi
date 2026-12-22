@@ -1,0 +1,5 @@
+// expect: this can fail, and the error is not handled
+fn main() {
+    let f = fn(t: Text) = t.parse_int()
+    let n = f("1")
+}

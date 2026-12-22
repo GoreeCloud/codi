@@ -1,0 +1,2 @@
+// expect: `try` needs a function that can fail, and this one does not say what it returns
+fn main() { let f = fn(t: Text) = (try t.parse_int()) + 1 }

@@ -2,6 +2,8 @@ use crate::lexer::Pos;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Type { Int, Float, Bool, Text, Nothing, Never, List(Box<Type>), Secret(Box<Type>), Fallible(Box<Type>),
+    /// A function as a value: what it takes and what it gives back.
+    Func(Vec<Type>, Box<Type>),
     /// A struct or enum. After checking, the name is global and includes type arguments, as in `Map[Text, Int]`.
     User(String),
     /// As written: a generic type with its arguments. The checker turns it into `User`.
@@ -24,6 +26,7 @@ impl std::fmt::Display for Type {
             Type::List(t) => write!(f, "List[{t}]"), Type::Secret(t) => write!(f, "Secret[{t}]"),
             Type::Fallible(t) if **t == Type::Nothing => write!(f, "!"),
             Type::Fallible(t) => write!(f, "{t}!"), Type::User(n) | Type::Param(n) => write!(f, "{}", pretty(n)),
+            Type::Func(a, r) => { write!(f, "fn({})", a.iter().map(|t| t.to_string()).collect::<Vec<_>>().join(", "))?; if **r == Type::Nothing { Ok(()) } else { write!(f, " -> {r}") } }
             Type::App(n, a) => write!(f, "{n}[{}]", a.iter().map(|t| t.to_string()).collect::<Vec<_>>().join(", ")),
         }
     }
@@ -53,7 +56,14 @@ pub enum Kind {
     Block(Vec<Stmt>), Try(Box<Expr>), Catch(Box<Expr>, Handler),
     /// `var x` as an argument: the function may change it.
     Var(Box<Expr>),
+    /// Calls the function that an expression gives, as in `make(5)(1)` or `steps[0](x)`.
+    Apply(Box<Expr>, Vec<Expr>),
+    /// A function without a name. `short`: the body is one expression, whose value is the result.
+    Lambda { params: Vec<LambdaParam>, ret: Option<Type>, body: Vec<Stmt>, short: bool },
 }
+
+#[derive(Clone, Debug)]
+pub struct LambdaParam { pub name: String, pub ty: Option<Type>, pub pos: Pos }
 
 #[derive(Clone, Debug)]
 pub struct Stmt { pub pos: Pos, pub kind: StmtKind }

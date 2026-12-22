@@ -1,0 +1,2 @@
+// expect: `uses` does not belong here
+fn main() { let f = fn() uses io { print(1) } }

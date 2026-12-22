@@ -1,0 +1,3 @@
+// expect: found fn(Text) -> Int
+fn size(t: Text) -> Int = t.len
+fn main() { let l = [2, 1].map(size) }

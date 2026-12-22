@@ -1,0 +1,140 @@
+// Functions as values: written in place, named, stored, passed on and given back.
+
+struct Person { name: Text, age: Int }
+struct Button { label: Text, press: fn(Text) -> Text }
+struct Counter { step: fn(Int) -> Int, seen: List[Int] }
+enum Job { Wait, Run(fn() -> Text), Both(Job, Job) }
+
+fn people() -> List[Person] = [Person { name: "Ada", age: 36 }, Person { name: "Bo", age: 9 }, Person { name: "Cy", age: 36 }]
+fn older(a: Person, b: Person) -> Bool = a.age > b.age
+fn name(p: Person) -> Text = p.name
+fn adder(n: Int) -> fn(Int) -> Int = fn(x) = x + n
+fn twice(f: fn(Int) -> Int) -> fn(Int) -> Int = fn(x) = f(f(x))
+fn join[A, B, C](f: fn(A) -> B, g: fn(B) -> C) -> fn(A) -> C = fn(x) = g(f(x))
+fn same[T](x: T) -> T = x
+fn work(j: Job) -> Text = match j { Wait => "-", Run(f) => f(), Both(a, b) => work(a) + work(b) }
+
+test "sorting by any rule" {
+    expect people().sorted_by(fn(a, b) = a.age < b.age).map(name) == ["Bo", "Ada", "Cy"]
+    expect people().sorted_by(older).map(fn(p) = p.name) == ["Ada", "Cy", "Bo"]
+    expect [3, 1, 2].sorted_by(fn(a, b) = a > b) == [3, 2, 1]
+    let none: List[Person] = []
+    expect none.sorted_by(older).len == 0
+}
+
+test "list helpers" {
+    let l = [1, 2, 3, 4]
+    expect l.map(fn(x) = "n{x}") == ["n1", "n2", "n3", "n4"]
+    expect l.filter(fn(x) = x % 2 == 0) == [2, 4]
+    expect l.find(fn(x) = x > 2) == Option.Some(3) and l.find(fn(x) = x > 9) == Option.None
+    expect l.any(fn(x) = x == 4) and not l.all(fn(x) = x < 4)
+    expect l.fold(0, fn(sum, x) = sum + x) == 10
+    expect l.fold("", fn(t, x) = "{t}{x}") == "1234"
+    expect people().first().map(name).otherwise("nobody") == "Ada"
+}
+
+test "outside values are copied when the function is made" {
+    var n = 1
+    var words = ["a"]
+    let f = fn() = "{n}{words.join("")}"
+    n = 2
+    words.push("b")
+    words[0] = "z"
+    expect f() == "1a" and "{n}{words.join("")}" == "2zb"
+    // Each round of a loop gets its own copy.
+    var all: List[fn() -> Int] = []
+    for i in 0..3 { all.push(fn() = i * 10) }
+    expect all.map(fn(g) = g()) == [0, 10, 20]
+}
+
+test "functions that make functions" {
+    expect adder(5)(1) == 6
+    let add = adder(5)
+    expect add(1) == 6 and twice(add)(1) == 11 and twice(twice(add))(0) == 20
+    let both = join(add, fn(x: Int) = "<{x}>")
+    expect both(1) == "<6>"
+    let deep = fn(a: Int) = fn(b: Int) = fn(c: Text) = "{a}{b}{c}"
+    expect deep(1)(2)("x") == "12x"
+}
+
+test "in structs, lists and enums" {
+    let greeting = "hello"
+    let b = Button { label: "go", press: fn(who) = "{greeting} {who}" }
+    expect b.press("Ada") == "hello Ada"
+    var c = Counter { step: adder(2), seen: [] }
+    let d = c
+    for i in 0..3 { c.seen.push(c.step(i)) }
+    c.step = fn(x) = x * 100
+    expect c.seen == [2, 3, 4] and c.step(3) == 300 and d.step(3) == 5
+    let jobs = [adder(1), adder(10), fn(x: Int) = -x]
+    expect jobs.map(fn(j) = j(1)) == [2, 11, -1] and jobs[1](5) == 15
+    expect work(Job.Both(Job.Run(fn() = greeting), Job.Both(Job.Wait, Job.Run(fn() = "!")))) == "hello-!"
+    var table: Map[Text, fn(Int, Int) -> Int] = Map.new()
+    table.set("add", fn(a, b) = a + b)
+    table.set("take", fn(a, b) = a - b)
+    match table.get("take") { Some(op) => expect op(5, 3) == 2, None => fail "missing" }
+}
+
+test "bodies with several lines, and errors" {
+    let parse = fn(t: Text) -> Int! {
+        if t == "" { fail "empty" }
+        let n = try t.parse_int()
+        return n + 1
+    }
+    expect try parse("4") == 5
+    expect (parse("") catch e { expect e == "empty"; 0 }) == 0
+    expect (parse("x") catch -1) == -1
+    let short = fn(t: Text) = t.parse_int()
+    expect try short("7") == 7
+    var log = ""
+    let count = fn(l: List[Int]) -> Int {
+        var n = 0
+        for x in l { if x > 1 { n += 1 } }
+        return n
+    }
+    log += text(count([1, 2, 3]))
+    expect log == "2"
+}
+
+test "lists that a function holds stay its own" {
+    let base = ["a", "b"]
+    let give = fn() = base
+    var got = give()
+    got[0] = "changed"
+    expect base == ["a", "b"] and give() == ["a", "b"] and got[0] == "changed"
+    let id = fn(l: List[Text]) = l
+    var one = ["x"]
+    var two = id(one)
+    one[0] = "y"
+    two.push("z")
+    expect one == ["y"] and two == ["x", "z"]
+    let keep: fn(List[Text]) -> List[Text] = same
+    var three = keep(one)
+    three[0] = "w"
+    expect one == ["y"]
+}
+
+test "changing the variable while calling through it" {
+    var f = adder(1)
+    let r = f({ f = adder(100); 1 })
+    expect r == 2 and f(1) == 101
+    f = fn(x) = f(x) + 1
+    expect f(0) == 101
+}
+
+test "a long chain of functions is released without a deep stack" {
+    var f = adder(1)
+    for i in 0..100000 { let g = f; f = fn(x) = if x < 0 { g(x) } else { x } }
+    expect f(3) == 3
+}
+
+fn with[T, U](x: T, f: fn(T) -> U) -> U = f(x)
+fn secret_length(s: Secret[Text]) -> Int uses secrets = with(s, fn(x) = expose(x).len)
+fn stored(path: Text) -> Text uses fs.read {
+    let load: fn(Text) -> Text! = fn(p) = read_file(p)
+    return load(path) catch "none"
+}
+test "permissions and secrets" uses secrets, fs.read {
+    expect secret_length(secret("four")) == 4
+    expect stored("/no/such/file") == "none"
+}

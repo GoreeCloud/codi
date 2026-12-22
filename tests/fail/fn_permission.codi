@@ -1,0 +1,3 @@
+// expect: `print` needs permission to print to the console, but `make` does not declare it
+fn make() -> fn(Text) = fn(t: Text) = print(t)
+fn main() uses io { make()("hidden") }

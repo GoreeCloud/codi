@@ -1,0 +1,2 @@
+// expect: found fn(Text) -> Int!
+fn main() { let l = ["1"].map(fn(t) = t.parse_int()) }

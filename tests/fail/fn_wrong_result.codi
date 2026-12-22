@@ -1,0 +1,2 @@
+// expect: expected Bool, found Int
+fn main() { let l = [2, 1].filter(fn(a) = a) }

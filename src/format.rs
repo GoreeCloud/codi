@@ -102,6 +102,7 @@ fn space(a: &T, b: &T, last: Option<&T>, unary: bool) -> bool {
         ")" | "]" | "," | ";" | ":" | "." | ".." | "?" => return false,
         "!" => return ls && l == "->",
         // After a name or a value this is a call, a position or a type argument.
+        "(" if a.k == K::Key && l == "fn" => return false,
         "(" | "[" => return !(a.k == K::Word || r == "[" && a.k == K::Lit && l.starts_with('"') || ls && matches!(l, ")" | "]")),
         _ => {}
     } }

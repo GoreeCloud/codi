@@ -123,6 +123,8 @@ static void ct_kill(ct_kill_fn fn, void *p, int64_t len) {
   ct_depth++; fn(p, len); ct_depth--;
   if (!ct_depth) while (ct_waiting) { ct_wait w = *ct_waiting; ct_free(ct_waiting); ct_waiting = w.next; ct_depth++; w.fn(w.p, w.len); ct_depth--; }
 }
+/* What a function value holds on to: its count, how to release it, then the values it uses. */
+typedef struct { int64_t rc; ct_kill_fn kill; } ct_env;
 /* List storage is preceded by its count, padded to keep 16-byte alignment. */
 #define CT_RC(d) (((int64_t *)(d))[-2])
 static inline ct_text dup_T(ct_text t) { if (t.o) t.o->rc++; return t; }

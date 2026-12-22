@@ -1,0 +1,2 @@
+// expect: a function inside another one has no name of its own
+fn main() { fn helper() {} }
