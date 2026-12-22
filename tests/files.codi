@@ -1,0 +1,20 @@
+use std.files
+
+const WHERE = "/tmp/codi-files-test.txt"
+
+test "hashing" uses fs {
+    try write_file(WHERE, "abc")
+    let d = try files.sha256(WHERE, 100)
+    // The published test value for "abc".
+    expect d.sha256 == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" and d.size == 3
+    expect (files.sha256(WHERE, 2) catch e { expect e.ends_with("larger than the limit"); files.Digest { sha256: "", size: 0 } }).size == 0
+    expect (files.sha256("/tmp", 100) catch files.Digest { sha256: "", size: -1 }).size == -1
+}
+test "details and folders" uses fs {
+    try write_file(WHERE, "hello")
+    let i = try files.info(WHERE)
+    expect i.kind == files.Kind.File and i.size == 5 and i == try files.info(WHERE)
+    expect (try files.info("/tmp")).kind == files.Kind.Folder
+    expect (try files.list("/tmp")).contains("codi-files-test.txt")
+    expect (files.list("/no/such/folder") catch e { expect e == "/no/such/folder: No such file or directory"; [] }) == []
+}

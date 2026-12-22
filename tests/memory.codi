@@ -20,11 +20,13 @@ fn chain(n: Int) -> Text! {
     let item = Item { name: "n" + text(n), tags: [try risky(n - 1), try risky(n)] }
     return parts.join("|") + item.tags.join("|")
 }
-fn size(t: Tree) -> Int = match t { Node(name, kids) => {
-    var n = name.len
-    for k in kids { n += size(k) }
-    n
-} }
+fn size(t: Tree) -> Int = match t {
+    Node(name, kids) => {
+        var n = name.len
+        for k in kids { n += size(k) }
+        n
+    }
+}
 
 test "sharing then changing" {
     var a = ["one {1}", "two {2}"]

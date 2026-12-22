@@ -1,0 +1,33 @@
+use std.json
+
+fn again(t: Text) -> Text! = json.write(try json.parse(t), 0)
+fn refused(t: Text) -> Text = match json.parse(t) catch why { return why } { _ => "accepted" }
+
+test "reading and writing" {
+    for t in ["null", "true", "-12", "[]", "\{\}", "[1, [2, \{\"a\": null\}], \"x\"]", "\{\"a\": 1, \"b\": [false]\}"] { expect (again(t) catch e { e }) == t }
+    expect (try again(" [ 1 ,2.5e1,\t-0.5 ] ")) == "[1, 25.0, -0.5]"
+    expect json.write(json.texts(["a", "b"]), 2) == "[\n  \"a\",\n  \"b\"\n]"
+}
+test "text of every kind" {
+    expect json.quoted("é日😀\t\"\\") == "\"\\u00e9\\u65e5\\ud83d\\ude00\\t\\\"\\\\\""
+    expect (try again("\"\\u00e9\\ud83d\\ude00\\/\"")) == "\"\\u00e9\\ud83d\\ude00/\""
+    // A byte that was never valid text survives the round trip.
+    expect (try again("\"\\udcff\"")) == "\"\\udcff\""
+    let j = try json.parse("\{\"name\": \"Ada\", \"tags\": [\"x\"]\}")
+    expect j.get("name") == Option.Some(json.Json.Text("Ada")) and j.get("nope") == Option.None
+}
+test "mistakes are explained" {
+    expect refused("[1,]") == "JSON at byte 3: this is not a value"
+    expect refused("\{\"a\":1,\"a\":2\}") == "JSON at byte 10: the name \"a\" appears twice"
+    expect refused("[1] x") == "JSON at byte 4: there is something after the end of the value"
+    expect refused("\"abc") == "JSON at byte 4: the text never ends"
+    expect refused("01").starts_with("JSON at byte") and refused("1.").starts_with("JSON at byte") and refused("\"\\ud800\"").starts_with("JSON at byte")
+    expect refused("99999999999999999999") != "accepted" and refused("") == "JSON at byte 0: a value is missing"
+    var deep = ""
+    for i in 0..300 { deep += "[" }
+    expect refused(deep).contains("nested more than 200")
+}
+test "characters" {
+    expect "aé日😀".chars() == ["a", "é", "日", "😀"] and "".chars() == []
+    expect "report.txt".ends_with(".txt") and "report".starts_with("rep") and not "a".starts_with("ab")
+}

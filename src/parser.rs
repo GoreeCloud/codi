@@ -198,7 +198,7 @@ impl<'a> Parser<'a> {
         while self.is("catch") {
             let pos = self.pos(); self.next();
             let named = matches!((self.peek(), self.t.get(self.i + 1)), (Tok::Id(s), Some((Tok::Sym("{"), _))) if !KEYWORDS.contains(&s.as_str()) && !upper(s));
-            let h = if named { let n = self.lower_ident("an error name")?; Handler::Block(n, self.block()?) } else { Handler::Value(Box::new(self.bin(0)?)) };
+            let h = if self.is("{") { Handler::Block("_".into(), self.block()?) } else if named { let n = self.lower_ident("an error name")?; Handler::Block(n, self.block()?) } else { Handler::Value(Box::new(self.bin(0)?)) };
             e = Expr { pos, kind: Kind::Catch(Box::new(e), h) };
         }
         Ok(e)

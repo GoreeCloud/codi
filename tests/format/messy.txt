@@ -1,0 +1,27 @@
+use   std.json
+//comment
+struct P{x:Int,y :Int}
+
+
+fn  add( a:Int,b:Int )->Int{ return a+b }   // trailing
+fn f(var l:List[Int],n:Int)->Int!uses io{
+let x=-1
+    if n>-2 and not(n==3){l.push(n-1);l.push( - 1 )}else{
+  print("a{ n+1 }")}
+
+
+    let m=[P{x:1,y:2},
+P{x:3,y:4}]
+    let t = add(1,
+        2)
+    match n{1=>print("one")
+    _=>{}}
+    for i in 0 .. n+1{l[i]+=1}
+    let s = "abc"
+      .slice(0,1)
+    let v: Text?? = Option.None
+    return x+
+    n*(2-x)
+
+}
+fn main(){}

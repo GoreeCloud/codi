@@ -11,6 +11,7 @@ export async function runCodi(source, { write = (fd, text) => console.log(text) 
     },
     exit(code) { flush(1); flush(2); throw Object.assign(new Error(`exit ${code}`), { codiExit: code }); },
     clock_ms: () => performance.now(),
+    number: (p, n) => Number(dec.decode(new Uint8Array(mem.buffer, p, n))),
     seed: () => { const r = crypto.getRandomValues(new Uint32Array(2)); return r[0] * 2 ** 20 + (r[1] >>> 12); },
     ftoa(v, p) {
       let s = String(v);
@@ -23,7 +24,7 @@ export async function runCodi(source, { write = (fd, text) => console.log(text) 
   };
   const { instance } = await WebAssembly.instantiate(source, { codi });
   mem = instance.exports.memory;
-  try { instance.exports.codi_main(); flush(1); flush(2); return 0; } catch (e) { if ('codiExit' in e) return e.codiExit; throw e; }
+  try { const code = instance.exports.codi_main() ?? 0; flush(1); flush(2); return code; } catch (e) { if ('codiExit' in e) return e.codiExit; throw e; }
 }
 if (typeof process !== 'undefined' && process.argv?.[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) {
   const fs = await import('node:fs');

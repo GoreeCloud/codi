@@ -158,3 +158,26 @@ pub fn List.sorted[T: Order](l: List[T]) -> List[T] {
     return from
 }
 fn smaller(a: Int, b: Int) -> Int = if a < b { a } else { b }
+
+// What was typed after the program's name.
+pub fn args() -> List[Text] uses env = rt_args()
+pub fn env_var(name: Text) -> Option[Text] uses env = rt_env(name).first()
+// The next line of input, or None at the end.
+pub fn read_line() -> Option[Text] uses io = rt_read_line().first()
+// Everything that is left of the input.
+pub fn read_input() -> Text! uses io = rt_read_input()
+
+pub fn Text.starts_with(t: Text, start: Text) -> Bool = t.len >= start.len and t.slice(0, start.len) == start
+pub fn Text.ends_with(t: Text, end: Text) -> Bool = t.len >= end.len and t.slice(t.len - end.len, t.len) == end
+pub fn Text.contains(t: Text, part: Text) -> Bool = t.find(part) >= 0
+// Splits text into characters. A byte that is not valid UTF-8 counts as one.
+pub fn Text.chars(t: Text) -> List[Text] {
+    var out: List[Text] = []
+    var at = 0
+    while at < t.len {
+        let next = at + (rt_char(t, at) & 7)
+        out.push(t.slice(at, next))
+        at = next
+    }
+    return out
+}

@@ -1,0 +1,11 @@
+// Paths written the way Python's pathlib writes them, so that both tools print the same text.
+
+pub fn clean(path: Text) -> Text {
+    var parts: List[Text] = []
+    for p in path.split("/") { if p != "" and p != "." { parts.push(p) } }
+    let start = if path.starts_with("//") and not path.starts_with("///") { "//" } else if path.starts_with("/") { "/" } else { "" }
+    let whole = start + parts.join("/")
+    return if whole == "" { "." } else { whole }
+}
+
+pub fn join(folder: Text, name: Text) -> Text = if folder == "." { name } else if folder.ends_with("/") { folder + name } else { folder + "/" + name }

@@ -1,0 +1,88 @@
+// File name patterns: * for anything, ? for one character, [a-z] and [!a-z] for a choice.
+
+struct Span { from: Text, to: Text }
+enum Piece { Any, Star, Exact(Text), OneOf(Bool, List[Text], List[Span]) }
+pub struct Pattern { pieces: List[Piece] }
+
+pub fn read(pattern: Text) -> Pattern {
+    let c = pattern.chars()
+    var out: List[Piece] = []
+    var i = 0
+    while i < c.len {
+        let x = c[i]
+        i += 1
+        if x == "*" { out.push(Piece.Star); continue }
+        if x == "?" { out.push(Piece.Any); continue }
+        if x == "[" {
+            // A ] right at the start is part of the choice. Without a closing ] the [ stands for itself.
+            var end = i
+            if end < c.len and c[end] == "!" { end += 1 }
+            if end < c.len and c[end] == "]" { end += 1 }
+            while end < c.len and c[end] != "]" { end += 1 }
+            if end < c.len {
+                let negate = c[i] == "!"
+                out.push(choice(c, if negate { i + 1 } else { i }, end, negate))
+                i = end + 1
+                continue
+            }
+        }
+        out.push(Piece.Exact(x))
+    }
+    return Pattern { pieces: out }
+}
+
+fn choice(c: List[Text], start: Int, end: Int, negate: Bool) -> Piece {
+    var single: List[Text] = []
+    var spans: List[Span] = []
+    var i = start
+    while i < end {
+        // A dash between two characters makes a span. A backwards span matches nothing.
+        if i + 2 < end and c[i + 1] == "-" {
+            if c[i] <= c[i + 2] { spans.push(Span { from: c[i], to: c[i + 2] }) }
+            i += 3
+            // The dash after a span stands for itself.
+            if i < end and c[i] == "-" { single.push("-"); i += 1 }
+        } else { single.push(c[i]); i += 1 }
+    }
+    return Piece.OneOf(negate, single, spans)
+}
+
+fn fits(p: Piece, x: Text) -> Bool {
+    match p {
+        Any => return true
+        Star => return true
+        Exact(t) => return t == x
+        OneOf(negate, single, spans) => {
+            var found = single.contains(x)
+            for s in spans { if s.from <= x and x <= s.to { found = true } }
+            return found != negate
+        }
+    }
+}
+
+pub fn matches(pattern: Pattern, name: Text) -> Bool {
+    let c = name.chars()
+    let p = pattern.pieces
+    var at = 0
+    var i = 0
+    // Where to go back to when the text after a star does not fit.
+    var star = -1
+    var mark = 0
+    while i < c.len {
+        if at < p.len and is_star(p[at]) {
+            star = at
+            mark = i
+            at += 1
+        } else if at < p.len and fits(p[at], c[i]) {
+            at += 1
+            i += 1
+        } else if star >= 0 {
+            mark += 1
+            i = mark
+            at = star + 1
+        } else { return false }
+    }
+    while at < p.len and is_star(p[at]) { at += 1 }
+    return at == p.len
+}
+fn is_star(p: Piece) -> Bool = match p { Star => true, _ => false }

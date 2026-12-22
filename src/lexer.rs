@@ -26,7 +26,7 @@ pub const KEYWORDS: &[&str] = &["fn", "struct", "enum", "const", "test", "let", 
     "match", "return", "fail", "try", "catch", "break", "continue", "and", "or", "not", "true", "false", "uses", "expect", "use", "pub"];
 
 // Longest first.
-const SYMS: &[&str] = &["->", "=>", "==", "!=", "<=", ">=", "<<", ">>", "..", "+=", "-=", "*=", "/=", "(", ")", "[", "]", "{", "}",
+pub const SYMS: &[&str] = &["->", "=>", "==", "!=", "<=", ">=", "<<", ">>", "..", "+=", "-=", "*=", "/=", "(", ")", "[", "]", "{", "}",
     ",", ":", ";", ".", "=", "<", ">", "+", "-", "*", "/", "%", "&", "|", "^", "!", "?"];
 
 pub fn lex(src: &str, start: Pos) -> Res<Vec<(Tok, Pos)>> {

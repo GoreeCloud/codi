@@ -1,0 +1,274 @@
+// Reading and writing JSON.
+
+pub struct Field { pub name: Text, pub value: Json }
+pub enum Json { Null, Bool(Bool), Number(Int), Decimal(Float), Text(Text), List(List[Json]), Object(List[Field]) }
+
+pub fn field(name: Text, value: Json) -> Field = Field { name: name, value: value }
+pub fn texts(l: List[Text]) -> Json {
+    var out: List[Json] = []
+    for t in l { out.push(Json.Text(t)) }
+    return Json.List(out)
+}
+// A field of an object, if it is one and has it.
+pub fn Json.get(j: Json, name: Text) -> Option[Json] {
+    match j {
+        Object(fields) => { for f in fields { if f.name == name { return Option.Some(f.value) } } }
+        _ => {}
+    }
+    return Option.None
+}
+
+const HEX = "0123456789abcdef"
+
+// Text in quotes, using only plain ASCII. Bytes that are not valid UTF-8 are kept as \udc80 to \udcff.
+pub fn quoted(t: Text) -> Text {
+    var out = "\""
+    put_text(var out, t)
+    return out + "\""
+}
+fn put_text(var out: Text, t: Text) {
+    var start = 0
+    var at = 0
+    while at < t.len {
+        let c = rt_char(t, at)
+        let code = c >> 3
+        if code >= 32 and code < 127 and code != 34 and code != 92 { at += 1; continue }
+        out += t.slice(start, at)
+        match code {
+            34 => out += "\\\""
+            92 => out += "\\\\"
+            10 => out += "\\n"
+            13 => out += "\\r"
+            9 => out += "\\t"
+            8 => out += "\\b"
+            12 => out += "\\f"
+            _ => {
+                if code >= 65536 {
+                    put_unit(var out, 55296 + ((code - 65536) >> 10))
+                    put_unit(var out, 56320 + ((code - 65536) & 1023))
+                } else { put_unit(var out, code) }
+            }
+        }
+        at += c & 7
+        start = at
+    }
+    out += t.slice(start, t.len)
+}
+fn put_unit(var out: Text, unit: Int) {
+    out += "\\u"
+    for i in 0..4 {
+        let d = (unit >> (12 - 4 * i)) & 15
+        out += HEX.slice(d, d + 1)
+    }
+}
+
+// JSON with `indent` spaces for each level, or on one line when `indent` is 0.
+pub fn write(j: Json, indent: Int) -> Text {
+    var out = ""
+    put(var out, j, indent, 1)
+    return out
+}
+fn put(var out: Text, j: Json, indent: Int, depth: Int) {
+    match j {
+        Null => out += "null"
+        Bool(b) => out += text(b)
+        Number(n) => out += text(n)
+        Decimal(f) => out += text(f)
+        Text(t) => { out += "\""; put_text(var out, t); out += "\"" }
+        List(items) => {
+            if items.len == 0 { out += "[]"; return }
+            out += "["
+            for i in 0..items.len {
+                if i > 0 { out += "," }
+                new_line(var out, indent, depth, i > 0)
+                put(var out, items[i], indent, depth + 1)
+            }
+            new_line(var out, indent, depth - 1, false)
+            out += "]"
+        }
+        Object(fields) => {
+            if fields.len == 0 { out += "\{\}"; return }
+            out += "\{"
+            for i in 0..fields.len {
+                if i > 0 { out += "," }
+                new_line(var out, indent, depth, i > 0)
+                out += "\""
+                put_text(var out, fields[i].name)
+                out += "\": "
+                put(var out, fields[i].value, indent, depth + 1)
+            }
+            new_line(var out, indent, depth - 1, false)
+            out += "\}"
+        }
+    }
+}
+fn new_line(var out: Text, indent: Int, depth: Int, space: Bool) {
+    if indent == 0 { if space { out += " " }; return }
+    out += "\n"
+    for i in 0..indent * depth { out += " " }
+}
+
+struct Reader { text: Text, at: Int, depth: Int }
+
+// Reads one JSON value. Stricter than most: a name that appears twice in an object is an error.
+pub fn parse(source: Text) -> Json! {
+    var at = 0
+    while at < source.len {
+        let c = rt_char(source, at)
+        if c >> 3 >= 56448 and c >> 3 < 56576 and c & 7 == 1 { fail "JSON has to be valid UTF-8" }
+        at += c & 7
+    }
+    var r = Reader { text: source, at: 0, depth: 0 }
+    let j = try value(var r)
+    skip(var r)
+    if r.at < r.text.len { fail problem(r, "there is something after the end of the value") }
+    return j
+}
+fn problem(r: Reader, what: Text) -> Text = "JSON at byte {r.at}: {what}"
+fn peek(r: Reader) -> Int = if r.at < r.text.len { r.text.byte(r.at) } else { -1 }
+fn skip(var r: Reader) {
+    while r.at < r.text.len {
+        let c = r.text.byte(r.at)
+        if c != 32 and c != 10 and c != 13 and c != 9 { return }
+        r.at += 1
+    }
+}
+fn word(var r: Reader, w: Text, j: Json) -> Json! {
+    if r.at + w.len > r.text.len or r.text.slice(r.at, r.at + w.len) != w { fail problem(r, "this is not a value") }
+    r.at += w.len
+    return j
+}
+fn value(var r: Reader) -> Json! {
+    skip(var r)
+    r.depth += 1
+    if r.depth > 200 { fail problem(r, "nested more than 200 levels deep") }
+    let j = match peek(r) {
+        123 => try object(var r)
+        91 => try items(var r)
+        34 => Json.Text(try string(var r))
+        116 => try word(var r, "true", Json.Bool(true))
+        102 => try word(var r, "false", Json.Bool(false))
+        110 => try word(var r, "null", Json.Null)
+        -1 => fail problem(r, "a value is missing")
+        _ => try number(var r)
+    }
+    r.depth -= 1
+    return j
+}
+fn items(var r: Reader) -> Json! {
+    var out: List[Json] = []
+    r.at += 1
+    skip(var r)
+    if peek(r) == 93 { r.at += 1; return Json.List(out) }
+    while true {
+        out.push(try value(var r))
+        skip(var r)
+        let c = peek(r)
+        r.at += 1
+        if c == 93 { return Json.List(out) }
+        if c != 44 { r.at -= 1; fail problem(r, "expected , or ]") }
+    }
+}
+fn object(var r: Reader) -> Json! {
+    var out: List[Field] = []
+    var seen: Set[Text] = Set.new()
+    r.at += 1
+    skip(var r)
+    if peek(r) == 125 { r.at += 1; return Json.Object(out) }
+    while true {
+        skip(var r)
+        if peek(r) != 34 { fail problem(r, "expected a name in quotes") }
+        let name = try string(var r)
+        if not seen.add(name) { fail problem(r, "the name {quoted(name)} appears twice") }
+        skip(var r)
+        if peek(r) != 58 { fail problem(r, "expected :") }
+        r.at += 1
+        out.push(Field { name: name, value: try value(var r) })
+        skip(var r)
+        let c = peek(r)
+        r.at += 1
+        if c == 125 { return Json.Object(out) }
+        if c != 44 { r.at -= 1; fail problem(r, "expected , or \}") }
+    }
+}
+fn digits(var r: Reader) -> Int {
+    let start = r.at
+    while peek(r) >= 48 and peek(r) <= 57 { r.at += 1 }
+    return r.at - start
+}
+fn number(var r: Reader) -> Json! {
+    let start = r.at
+    if peek(r) == 45 { r.at += 1 }
+    let first = r.at
+    let n = digits(var r)
+    if n == 0 { fail problem(r, "this is not a value") }
+    if n > 1 and r.text.byte(first) == 48 { fail problem(r, "a number can't start with 0") }
+    var whole = true
+    if peek(r) == 46 { whole = false; r.at += 1; if digits(var r) == 0 { fail problem(r, "digits are missing after the point") } }
+    if peek(r) == 101 or peek(r) == 69 {
+        whole = false
+        r.at += 1
+        if peek(r) == 43 or peek(r) == 45 { r.at += 1 }
+        if digits(var r) == 0 { fail problem(r, "digits are missing in the exponent") }
+    }
+    let t = r.text.slice(start, r.at)
+    if whole { return Json.Number(try t.parse_int()) }
+    return Json.Decimal(rt_number(t))
+}
+fn hex4(var r: Reader) -> Int! {
+    if r.at + 4 > r.text.len { fail problem(r, "\\u needs four digits") }
+    var v = 0
+    for i in 0..4 {
+        let c = r.text.byte(r.at)
+        let d = if c >= 48 and c <= 57 { c - 48 } else if c >= 97 and c <= 102 { c - 87 } else if c >= 65 and c <= 70 { c - 55 } else { -1 }
+        if d < 0 { fail problem(r, "\\u needs four digits") }
+        v = v * 16 + d
+        r.at += 1
+    }
+    return v
+}
+fn utf8(code: Int) -> List[Int] {
+    if code < 128 { return [code] }
+    if code < 2048 { return [192 | code >> 6, 128 | code & 63] }
+    if code < 65536 { return [224 | code >> 12, 128 | (code >> 6) & 63, 128 | code & 63] }
+    return [240 | code >> 18, 128 | (code >> 12) & 63, 128 | (code >> 6) & 63, 128 | code & 63]
+}
+fn string(var r: Reader) -> Text! {
+    var out = ""
+    r.at += 1
+    var start = r.at
+    while true {
+        let c = peek(r)
+        if c < 32 { fail problem(r, if c < 0 { "the text never ends" } else { "a control character has to be escaped" }) }
+        if c != 34 and c != 92 { r.at += 1; continue }
+        out += r.text.slice(start, r.at)
+        r.at += 1
+        if c == 34 { return out }
+        let e = peek(r)
+        r.at += 1
+        match e {
+            34 => out += "\""
+            92 => out += "\\"
+            47 => out += "/"
+            110 => out += "\n"
+            114 => out += "\r"
+            116 => out += "\t"
+            98 => out += rt_bytes([8])
+            102 => out += rt_bytes([12])
+            117 => {
+                let u = try hex4(var r)
+                if u >= 55296 and u < 56320 and r.at + 6 <= r.text.len and r.text.slice(r.at, r.at + 2) == "\\u" {
+                    let back = r.at
+                    r.at += 2
+                    let low = try hex4(var r)
+                    if low >= 56320 and low < 57344 { out += rt_bytes(utf8(65536 + (u - 55296) * 1024 + low - 56320)) } else { r.at = back; fail problem(r, "half of a character pair is missing") }
+                } else if u >= 56448 and u < 56576 {
+                    // A byte that was not valid UTF-8 when it was written.
+                    out += rt_bytes([u - 56320])
+                } else if u >= 55296 and u < 57344 { fail problem(r, "half of a character pair is missing") } else { out += rt_bytes(utf8(u)) }
+            }
+            _ => { r.at -= 1; fail problem(r, "unknown escape") }
+        }
+        start = r.at
+    }
+}

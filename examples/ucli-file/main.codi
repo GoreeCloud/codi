@@ -1,0 +1,106 @@
+// The read-only file commands of UCLI Tools, written in Codi.
+// Output and exit codes match `python3 -m ucli file ...`. Only the wording of errors differs.
+use std.files
+use std.json
+use glob
+use manifest
+use paths
+use tree
+
+const HELP = "usage: ucli-file <command>\n\n  stat <path>                      details of a file, folder or link\n  hash <path>                      SHA-256 of a file\n  compare <left> <right>           are two files the same?\n  find <root> <pattern>            files whose name fits a pattern such as *.txt\n  usage <root>                     total size and the largest files\n  duplicates <root>                files that hold the same bytes\n  manifest <root>                  every file with its size and SHA-256\n  verify-manifest <root> <file>    compare a folder with a manifest\n\nReads only. Nothing is changed, and nothing is sent anywhere."
+
+enum Answer { Show(json.Json), Differs(json.Json), Misused }
+
+fn object(fields: List[json.Field]) -> json.Json = json.Json.Object(fields)
+fn number(name: Text, n: Int) -> json.Field = json.field(name, json.Json.Number(n))
+fn words(name: Text, t: Text) -> json.Field = json.field(name, json.Json.Text(t))
+fn flag(name: Text, b: Bool) -> json.Field = json.field(name, json.Json.Bool(b))
+
+fn octal(n: Int) -> Text {
+    var out = ""
+    var left = n
+    while left > 0 or out == "" {
+        out = text(left % 8) + out
+        left /= 8
+    }
+    return "0o" + out
+}
+
+fn stat(path: Text) -> json.Json! uses fs {
+    let p = paths.clean(path)
+    let i = try files.info(p)
+    let kind = match i.kind { File => "file", Folder => "directory", Link => "symlink", Other => "special" }
+    return object([words("path", p), number("bytes", i.size), words("mode", octal(i.mode)), words("kind", kind)])
+}
+fn digest(path: Text) -> json.Json! uses fs {
+    let p = paths.clean(path)
+    let d = try files.sha256(p, tree.BYTES)
+    return object([words("path", p), number("bytes", d.size), words("sha256", d.sha256)])
+}
+fn compare(left: Text, right: Text) -> json.Json! uses fs {
+    let a = try digest(left)
+    let b = try digest(right)
+    let same = a.get("sha256") == b.get("sha256") and a.get("bytes") == b.get("bytes")
+    return object([flag("identical", same), json.field("left", a), json.field("right", b)])
+}
+fn find(root: Text, pattern: Text) -> json.Json! uses fs {
+    let p = glob.read(pattern)
+    var out: List[Text] = []
+    for f in try tree.walk(root) { if glob.matches(p, f.name) { out.push(f.path) } }
+    return json.texts(out)
+}
+fn usage(root: Text) -> json.Json! uses fs {
+    let all = try tree.walk(root)
+    var total = 0
+    for f in all { total += f.size }
+    var top: List[json.Json] = []
+    for l in tree.largest(all, 20) { top.push(object([words("path", l.path), number("bytes", l.size)])) }
+    return object([number("files", all.len), number("logical_bytes", total), json.field("largest", json.Json.List(top))])
+}
+fn duplicates(root: Text) -> json.Json! uses fs {
+    var out: List[json.Json] = []
+    for g in try tree.duplicates(try tree.walk(root)) { out.push(object([number("bytes", g.size), words("sha256", g.sha256), json.field("paths", json.texts(g.paths))])) }
+    return json.Json.List(out)
+}
+fn verify(root: Text, file: Text) -> Answer! uses fs {
+    let d = try manifest.verify(root, file)
+    let ok = d.missing.len + d.added.len + d.changed.len == 0
+    let j = object([flag("matches", ok), number("expected_files", d.expected), number("actual_files", d.actual), json.field("missing", json.texts(d.missing)), json.field("added", json.texts(d.added)), json.field("changed", json.texts(d.changed))])
+    return if ok { Answer.Show(j) } else { Answer.Differs(j) }
+}
+
+fn run(a: List[Text]) -> Answer! uses fs {
+    if a.len == 2 {
+        match a[0] {
+            "stat" => return Answer.Show(try stat(a[1]))
+            "hash" => return Answer.Show(try digest(a[1]))
+            "usage" => return Answer.Show(try usage(a[1]))
+            "duplicates" => return Answer.Show(try duplicates(a[1]))
+            "manifest" => return Answer.Show(manifest.to_json(try manifest.snapshot(a[1])))
+            _ => {}
+        }
+    }
+    if a.len == 3 {
+        match a[0] {
+            "compare" => return Answer.Show(try compare(a[1], a[2]))
+            "find" => return Answer.Show(try find(a[1], a[2]))
+            "verify-manifest" => return try verify(a[1], a[2])
+            _ => {}
+        }
+    }
+    return Answer.Misused
+}
+
+fn main() -> Int uses io, env, fs {
+    let a = args()
+    if a == ["--help"] { print(HELP); return 0 }
+    let answer = run(a) catch why {
+        print_error("ucli: {json.quoted(why)}")
+        return 1
+    }
+    match answer {
+        Show(j) => { print(json.write(j, 2)); return 0 }
+        Differs(j) => { print(json.write(j, 2)); return 1 }
+        Misused => { print_error(HELP); return 2 }
+    }
+}

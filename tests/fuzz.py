@@ -192,6 +192,9 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         for seed in range(first, first + count):
             src, want = Gen(seed).program(); f = os.path.join(tmp, 'p.codi'); open(f, 'w').write(src)
+            # Formatting must not change what a program does, and formatting twice must change nothing.
+            t = [subprocess.run([CODI, 'format', *x, f], capture_output=True, text=True) for x in ([], ['--check'])]
+            if any(x.returncode for x in t): bad += 1; open(f'fuzz-{seed}.codi', 'w').write(src); print(f'FAIL  seed {seed} (formatter), saved as fuzz-{seed}.codi\n{t[0].stderr[:600]}{t[1].stdout[:200]}'); continue
             for name, extra, env in (('leak count', ['--check-memory'], {}), ('sanitizer', [], {'CODI_CC': 'gcc', 'CODI_CFLAGS': '-fsanitize=address,undefined -fno-sanitize-recover=all -O1'})):
                 p = subprocess.run([CODI, 'run', f, *extra], capture_output=True, text=True, env={**os.environ, **env})
                 if p.returncode or p.stdout != want:

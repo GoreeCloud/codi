@@ -1,0 +1,23 @@
+// Looking at files and folders. A link is reported as a link, never followed, unless the name says so.
+
+pub enum Kind { File, Folder, Link, Other }
+
+// `device` and `id` tell files apart. Times are in nanoseconds since 1970.
+pub struct Info { pub kind: Kind, pub size: Int, pub mode: Int, pub device: Int, pub id: Int, pub modified: Int, pub changed: Int }
+pub struct Digest { pub sha256: Text, pub size: Int }
+
+fn from_parts(p: List[Int]) -> Info {
+    let kind = match p[0] { 0 => Kind.File, 1 => Kind.Folder, 2 => Kind.Link, _ => Kind.Other }
+    return Info { kind: kind, size: p[1], mode: p[2], device: p[3], id: p[4], modified: p[5], changed: p[6] }
+}
+
+pub fn info(path: Text) -> Info! uses fs = from_parts(try rt_info(path, false))
+// Follows links to what they point at.
+pub fn target_info(path: Text) -> Info! uses fs = from_parts(try rt_info(path, true))
+// The names in a folder, in order.
+pub fn list(path: Text) -> List[Text]! uses fs = (try rt_list(path)).sorted()
+// Hashes a regular file. Fails for links, for files over `limit` bytes, and if the file changes meanwhile.
+pub fn sha256(path: Text, limit: Int) -> Digest! uses fs {
+    let r = try rt_sha256(path, limit)
+    return Digest { sha256: r[0], size: try r[1].parse_int() }
+}

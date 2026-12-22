@@ -1,0 +1,128 @@
+// A list of every file in a folder with its size and SHA-256, and a check against such a list.
+use std.files
+use std.json
+use paths
+use tree
+
+const KIND = "regular-file-sha256-manifest"
+const TEXT_LIMIT = 4194304
+
+pub struct Row { pub path: Text, pub size: Int, pub sha256: Text }
+
+// A name from a manifest is only ever compared, never opened. It still has to be a plain relative path.
+fn check_name(name: Text) -> ! {
+    var bad = name == "" or name.chars().len > 4096 or name.contains("\\") or name.contains(":") or name.contains("\0")
+    for part in name.split("/") { if part == "" or part == "." or part == ".." { bad = true } }
+    if bad { fail "invalid relative manifest path" }
+}
+
+pub fn snapshot(root: Text) -> List[Row]! uses fs {
+    let top = paths.clean(root)
+    let before = try files.info(top)
+    if before.kind != files.Kind.Folder { fail "expected a real directory" }
+    var rows: Map[Text, Row] = Map.new()
+    var count = 0
+    var total = 0
+    try visit(top, "", var rows, var count, var total)
+    let after = try files.info(top)
+    if before != after { fail "root changed during hashing" }
+    var out: List[Row] = []
+    for k in rows.keys().sorted() { match rows.get(k) { Some(r) => out.push(r), None => {} } }
+    let encoded = json.write(to_json(out), 2)
+    if encoded.len + encoded.split("\n").len + 1 > TEXT_LIMIT { fail "manifest exceeds 4 MiB output limit" }
+    return out
+}
+fn visit(folder: Text, inside: Text, var rows: Map[Text, Row], var count: Int, var total: Int) -> ! uses fs {
+    let names = try files.list(folder)
+    count += names.len
+    if count > tree.LIMIT { fail "manifest exceeds 10000 entries" }
+    var folders: List[Text] = []
+    for name in names {
+        let path = paths.join(folder, name)
+        let info = try files.info(path)
+        match info.kind {
+            Folder => folders.push(name)
+            File => {
+                let relative = inside + name
+                try check_name(relative)
+                if info.size > tree.BYTES - total { fail "manifest exceeds 256 MiB aggregate hashing budget" }
+                let d = try files.sha256(path, tree.BYTES - total)
+                total += d.size
+                rows.set(relative, Row { path: relative, size: d.size, sha256: d.sha256 })
+            }
+            _ => fail "links and special entries are not supported"
+        }
+    }
+    for f in folders { try visit(paths.join(folder, f), inside + f + "/", var rows, var count, var total) }
+}
+
+pub fn to_json(rows: List[Row]) -> json.Json {
+    var list: List[json.Json] = []
+    for r in rows {
+        list.push(json.Json.Object([json.field("path", json.Json.Text(r.path)), json.field("bytes", json.Json.Number(r.size)), json.field("sha256", json.Json.Text(r.sha256))]))
+    }
+    return json.Json.Object([json.field("schema_version", json.Json.Number(1)), json.field("kind", json.Json.Text(KIND)), json.field("files", json.Json.List(list))])
+}
+
+fn number_in(j: json.Json, name: Text) -> Int = match j.get(name).otherwise(json.Json.Null) { Number(n) => n, _ => -1 }
+fn text_in(j: json.Json, name: Text) -> Text = match j.get(name).otherwise(json.Json.Null) { Text(t) => t, _ => "" }
+fn field_count(j: json.Json) -> Int = match j { Object(f) => f.len, _ => -1 }
+
+// Reads a manifest that may have been written by anyone, so everything about it is checked.
+fn read_rows(j: json.Json) -> Map[Text, Row]! {
+    if field_count(j) != 3 { fail "invalid manifest envelope" }
+    if number_in(j, "schema_version") != 1 or text_in(j, "kind") != KIND { fail "unsupported manifest schema" }
+    let list = match j.get("files").otherwise(json.Json.Null) { List(l) => l, _ => fail "invalid manifest files" }
+    if list.len > tree.LIMIT { fail "invalid manifest files" }
+    var out: Map[Text, Row] = Map.new()
+    var total = 0
+    for row in list {
+        let name = text_in(row, "path")
+        let size = number_in(row, "bytes")
+        let hash = text_in(row, "sha256")
+        if field_count(row) != 3 { fail "invalid manifest entry" }
+        try check_name(name)
+        if out.has(name) or size < 0 or not is_hash(hash) { fail "invalid manifest entry" }
+        if size > tree.BYTES - total { fail "manifest exceeds 256 MiB aggregate hashing budget" }
+        total += size
+        out.set(name, Row { path: name, size: size, sha256: hash })
+    }
+    // A file can't also be a folder that holds another file.
+    for name in out.keys() {
+        var above = ""
+        for part in name.split("/") {
+            if above != "" and out.has(above) { fail "manifest file is also a directory ancestor" }
+            above = if above == "" { part } else { above + "/" + part }
+        }
+    }
+    return out
+}
+fn is_hash(t: Text) -> Bool {
+    if t.len != 64 { return false }
+    for i in 0..64 {
+        let c = t.byte(i)
+        if not (c >= 48 and c <= 57 or c >= 97 and c <= 102) { return false }
+    }
+    return true
+}
+
+pub struct Difference { pub expected: Int, pub actual: Int, pub missing: List[Text], pub added: List[Text], pub changed: List[Text] }
+
+pub fn verify(root: Text, manifest_path: Text) -> Difference! uses fs {
+    let path = paths.clean(manifest_path)
+    let info = try files.info(path)
+    if info.kind != files.Kind.File { fail "expected a regular file, not a link or special file" }
+    if info.size > TEXT_LIMIT { fail "text exceeds 4 MiB limit" }
+    let expected = try read_rows(try json.parse(try read_file(path)))
+    let now = try snapshot(root)
+    var actual: Set[Text] = Set.new()
+    var added: List[Text] = []
+    var changed: List[Text] = []
+    var missing: List[Text] = []
+    for r in now {
+        actual.add(r.path)
+        match expected.get(r.path) { Some(e) => { if e != r { changed.push(r.path) } }, None => added.push(r.path) }
+    }
+    for k in expected.keys().sorted() { if not actual.has(k) { missing.push(k) } }
+    return Difference { expected: expected.len, actual: now.len, missing: missing, added: added, changed: changed }
+}
