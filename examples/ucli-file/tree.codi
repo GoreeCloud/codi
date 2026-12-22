@@ -1,0 +1,88 @@
+// Walks a folder and hashes files, within fixed limits.
+use std.files
+use paths
+
+pub const LIMIT = 10000
+pub const BYTES = 268435456
+
+pub struct Found { pub path: Text, pub name: Text, pub size: Int }
+
+// Every regular file under `root`. Links and special files are left out.
+pub fn walk(root: Text) -> List[Found]! uses fs {
+    let top = paths.clean(root)
+    if (try files.info(top)).kind != files.Kind.Folder { fail "expected a real directory" }
+    var out: List[Found] = []
+    var count = 0
+    try visit(top, var out, var count)
+    return out
+}
+fn visit(folder: Text, var out: List[Found], var count: Int) -> ! uses fs {
+    var folders: List[Text] = []
+    for name in try files.list(folder) {
+        let path = paths.join(folder, name)
+        let info = try files.info(path)
+        // A link to a folder is ignored entirely. Any other entry counts towards the limit.
+        if info.kind == files.Kind.Link and leads_to_folder(path) { continue }
+        count += 1
+        match info.kind {
+            Folder => folders.push(path)
+            File => out.push(Found { path: path, name: name, size: info.size })
+            _ => {}
+        }
+    }
+    if count > LIMIT { fail "tree exceeds 10000 entries" }
+    for f in folders { try visit(f, var out, var count) }
+}
+fn leads_to_folder(path: Text) -> Bool uses fs {
+    let info = files.target_info(path) catch { return false }
+    return info.kind == files.Kind.Folder
+}
+
+pub struct Largest { pub path: Text, pub size: Int }
+// The biggest files first. Files of the same size are in order of path.
+pub fn largest(all: List[Found], count: Int) -> List[Largest] {
+    var top: List[Largest] = []
+    for f in all {
+        var i = top.len
+        while i > 0 and (top[i - 1].size < f.size or top[i - 1].size == f.size and f.path < top[i - 1].path) { i -= 1 }
+        if i >= count { continue }
+        top.push(Largest { path: f.path, size: f.size })
+        for k in 0..top.len - 1 - i {
+            let at = top.len - 1 - k
+            top[at] = top[at - 1]
+        }
+        top[i] = Largest { path: f.path, size: f.size }
+        if top.len > count { top.pop() }
+    }
+    return top
+}
+
+pub struct Group { pub size: Int, pub sha256: Text, pub paths: List[Text] }
+// Files that hold the same bytes, smallest first.
+pub fn duplicates(all: List[Found]) -> List[Group]! uses fs {
+    var sizes: Map[Int, List[Text]] = Map.new()
+    for f in all {
+        var l = sizes.take(f.size).otherwise([])
+        l.push(f.path)
+        sizes.set(f.size, l)
+    }
+    var budget = 0
+    for e in sizes.entries() { if e.value.len > 1 { budget += e.key * e.value.len } }
+    if budget > BYTES { fail "duplicate scan exceeds 256 MiB hashing budget" }
+    var groups: Map[Text, Group] = Map.new()
+    for f in all {
+        if sizes.get(f.size).otherwise([]).len < 2 { continue }
+        let d = try files.sha256(f.path, BYTES)
+        // Zeros in front make the text sort like the number.
+        let n = text(f.size)
+        let key = "00000000000000000000".slice(0, 20 - n.len) + n + d.sha256
+        var g = groups.take(key).otherwise(Group { size: f.size, sha256: d.sha256, paths: [] })
+        g.paths.push(f.path)
+        groups.set(key, g)
+    }
+    var out: List[Group] = []
+    for k in groups.keys().sorted() {
+        match groups.get(k) { Some(g) => { if g.paths.len > 1 { out.push(g) } }, None => {} }
+    }
+    return out
+}

@@ -19,6 +19,7 @@ typedef struct { const char *p; int64_t len; ct_buf *o; } ct_text;
 IMPORT("write") void ct_host_write(int fd, const char *p, int len);
 IMPORT("exit") __attribute__((noreturn)) void ct_host_exit(int code);
 IMPORT("clock_ms") double ct_host_clock(void);
+IMPORT("number") double ct_host_number(const char *p, int len);
 IMPORT("seed") double ct_host_seed(void);
 IMPORT("ftoa") int ct_host_ftoa(double v, char *out);
 extern unsigned char __heap_base;
@@ -41,6 +42,7 @@ __int128 __multi3(__int128 a, __int128 b) {
 #include <time.h>
 #include <errno.h>
 #include <unistd.h>
+static int ct_argc; static char **ct_argv;
 static void ct_host_write(int fd, const char *p, int64_t len) { fwrite(p, 1, (size_t)len, fd == 2 ? stderr : stdout); }
 __attribute__((noreturn)) static void ct_host_exit(int code) { fflush(stdout); exit(code); }
 #endif
@@ -192,6 +194,12 @@ static ct_text ct_float_text(double v) {
   return ct_copy_text(b, n);
 }
 static ct_text ct_bool_text(bool v) { return v ? CT_T("true") : CT_T("false"); }
+static ct_unit ct_print_error(ct_text t) {
+#ifndef __wasm__
+  fflush(stdout);
+#endif
+  ct_host_write(2, t.p, t.len); ct_host_write(2, "\n", 1); return 0;
+}
 static ct_unit ct_print(ct_text t) { ct_host_write(1, t.p, t.len); ct_host_write(1, "\n", 1); return 0; }
 static ct_text ct_slice(ct_text t, int64_t a, int64_t b, int l) { if (a < 0 || b < a || b > t.len) ct_trap("text slice out of range", l); return dup_T((ct_text){ t.p + a, b - a, t.o }); }
 static int64_t ct_byte(ct_text t, int64_t i, int l) { return (unsigned char)t.p[ct_ix(i, t.len, l)]; }

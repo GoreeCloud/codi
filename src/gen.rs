@@ -10,8 +10,23 @@ use crate::lexer::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
 
+/// System functions that only the standard modules may call: name, parameters, result, permission.
+/// The C code is in `runtime/codi_sys.h`.
+fn system(n: &str) -> Option<(&'static str, Vec<Type>, Type, &'static str)> {
+    use Type::*;
+    let l = |t: Type| List(Box::new(t)); let f = |t: Type| Fallible(Box::new(t));
+    Some(match n {
+        "rt_args" => ("rt_args", vec![], l(Text), "env"), "rt_env" => ("rt_env", vec![Text], l(Text), "env"),
+        "rt_read_line" => ("rt_read_line", vec![], l(Text), "io"), "rt_read_input" => ("rt_read_input", vec![], f(Text), "io"),
+        "rt_info" => ("rt_info", vec![Text, Bool], f(l(Int)), "fs"), "rt_list" => ("rt_list", vec![Text], f(l(Text)), "fs"),
+        "rt_sha256" => ("rt_sha256", vec![Text, Int], f(l(Text)), "fs"), "rt_bytes" => ("rt_bytes", vec![l(Int)], Text, ""),
+        "rt_char" => ("rt_char", vec![Text, Int], Int, ""), "rt_number" => ("rt_number", vec![Text], Float, ""),
+        _ => return None,
+    })
+}
+
 pub const EFFECTS: &[(&str, &str)] = &[("io", "print to the console"), ("fs", "read and write files"), ("clock", "read the time"), ("secrets", "open Secret values"),
-    ("net", "use the network"), ("env", "read environment variables"), ("random", "use random numbers"), ("process", "start other programs")];
+    ("net", "use the network"), ("env", "read its arguments and environment"), ("random", "use random numbers"), ("process", "start other programs")];
 
 pub struct Var { pub c: String, pub ty: Type, pub mutable: bool, pub owned: bool }
 /// A generated value. `place`: borrowed from existing storage (Some(true) = a local this function owns). None: owned.
@@ -32,13 +47,13 @@ pub struct Gen {
     pub tparams: HashMap<String, Type>, pub pcons: HashMap<String, Vec<String>>, pub depth: usize,
     pub consts: HashMap<String, (Type, String)>, pub funcs: HashMap<String, Sig>,
     // What to write out: types, == and hash functions, and generic functions with real types.
-    pub types: BTreeSet<Type>, pub ops: BTreeSet<(Type, bool)>, pub made: BTreeSet<String>, pub queue: Vec<Inst>,
+    pub types: BTreeSet<Type>, pub ops: BTreeSet<(Type, bool)>, pub sys: BTreeSet<&'static str>, pub made: BTreeSet<String>, pub queue: Vec<Inst>,
     // The function being generated.
     scopes: Vec<HashMap<String, Var>>, n: usize, ret: Option<Type>, uses: Vec<String>, seen_uses: BTreeSet<String>, loops: usize, frozen: Vec<String>, pub changed: Vec<String>, pub shared: BTreeSet<String>, indexed: BTreeSet<String>, pub fname: String,
     pub calls: BTreeMap<String, Vec<(String, usize)>>, pub reach: BTreeMap<String, Vec<(String, String, usize)>>,
     pub warnings: Vec<Error>,
 }
-pub struct Output { pub c: String, pub gen: Gen, pub tests: usize }
+pub struct Output { pub c: String, pub gen: Gen, pub tests: usize, pub sha: bool }
 
 pub fn cstr(s: &str) -> String {
     let mut o = String::from("\"");
@@ -85,20 +100,24 @@ pub fn compile(mods: &[Module], tests: bool) -> Result<Output, Vec<Error>> {
     g.warnings.truncate(warned);
     if !errs.is_empty() { errs.sort_by_key(|e| (e.pos.file, e.pos.line, e.pos.col)); return Err(errs); }
     let entry = if tests {
-        format!("static int ct_test(const char *name, ty_FN r) {{\n  int64_t n = 0; while (name[n]) n++;\n  ct_text parts[4] = {{ r.e ? CT_T(\"FAIL  \") : CT_T(\"ok    \"), {{ name, n, 0 }}, r.e ? CT_T(\"\\n        \") : CT_T(\"\"), r.e ? *r.e : CT_T(\"\") }};\n  CT_CLEAN(drop_T) ct_text t = ct_cat(4, parts); ct_print(t); if (!r.e) return 0; CT_CLEAN(drop_T) ct_text e = ct_take_error(r.e); return 1;\n}}\n#ifdef __wasm__\n__attribute__((export_name(\"codi_main\")))\n#endif\nint main(void) {{\n  int failed = 0;\n{test_calls}  ct_memory_report(); ct_host_exit(failed ? 1 : 0);\n}}\n")
+        format!("static int ct_test(const char *name, ty_FN r) {{\n  int64_t n = 0; while (name[n]) n++;\n  ct_text parts[4] = {{ r.e ? CT_T(\"FAIL  \") : CT_T(\"ok    \"), {{ name, n, 0 }}, r.e ? CT_T(\"\\n        \") : CT_T(\"\"), r.e ? *r.e : CT_T(\"\") }};\n  CT_CLEAN(drop_T) ct_text t = ct_cat(4, parts); ct_print(t); if (!r.e) return 0; CT_CLEAN(drop_T) ct_text e = ct_take_error(r.e); return 1;\n}}\n#ifdef __wasm__\n__attribute__((export_name(\"codi_main\")))\n#endif\nint main(int argc, char **argv) {{\n#ifndef __wasm__\n  ct_argc = argc; ct_argv = argv;\n#endif\n  int failed = 0;\n{test_calls}  ct_memory_report(); ct_host_exit(failed ? 1 : 0);\n}}\n")
     } else {
         let Some(m) = p.funcs.iter().find(|f| f.name == "main" && !f.is_test) else { return Err(vec![Error { pos: Pos { file: 0, line: 1, col: 1 }, msg: "this program has no `main` function".into(), hint: Some("add `fn main() uses io { ... }`".into()) }]) };
-        if !m.params.is_empty() || !matches!(&m.ret, Type::Nothing) && m.ret != Type::Fallible(Box::new(Type::Nothing)) { return Err(vec![Error { pos: m.pos, msg: "`main` takes no parameters and returns nothing or `!`".into(), hint: None }]); }
-        let run = if m.ret == Type::Nothing { "  fn_main();\n".to_string() } else { "  ty_FN r = fn_main();\n  if (r.e) { ct_text p[3] = { CT_T(\"codi: error: \"), *r.e, CT_T(\"\\n\") }; ct_text t = ct_cat(3, p); ct_host_write(2, t.p, t.len); ct_host_exit(1); }\n".into() };
-        format!("#ifdef __wasm__\n__attribute__((export_name(\"codi_main\"))) void ct_entry(void) {{\n{run}  ct_memory_report();\n}}\n#else\nint main(void) {{\n{run}  ct_memory_report(); ct_host_exit(0);\n}}\n#endif\n")
+        let fall = |t: Type| Type::Fallible(Box::new(t));
+        if !m.params.is_empty() || !m.generics.is_empty() || ![Type::Nothing, Type::Int, fall(Type::Nothing), fall(Type::Int)].contains(&m.ret) { return Err(vec![Error { pos: m.pos, msg: "`main` takes no parameters, and returns nothing, `Int`, `!` or `Int!`".into(), hint: Some("the Int is the exit code; read arguments with `args()`".into()) }]); }
+        let code = matches!(&m.ret, Type::Int) || m.ret == fall(Type::Int);
+        let run = match &m.ret { Type::Nothing => "  fn_main();\n".to_string(), Type::Int => "  code = fn_main();\n".into(),
+            r => format!("  {} r = fn_main();\n  if (r.e) {{ ct_text p[3] = {{ CT_T(\"codi: error: \"), *r.e, CT_T(\"\\n\") }}; ct_text t = ct_cat(3, p); ct_host_write(2, t.p, t.len); ct_host_exit(1); }}\n{}", ctype(r), if code { "  code = r.v;\n" } else { "" }) };
+        format!("static int ct_run(void) {{\n  int64_t code = 0;\n{run}  ct_memory_report(); return (int)(code & 255);\n}}\n#ifdef __wasm__\n__attribute__((export_name(\"codi_main\"))) int ct_entry(void) {{ return ct_run(); }}\n#else\nint main(int argc, char **argv) {{ ct_argc = argc; ct_argv = argv; ct_host_exit(ct_run()); }}\n#endif\n")
     };
     g.types.insert(Type::Fallible(Box::new(Type::Nothing)));
+    let sys = if g.sys.is_empty() { String::new() } else { g.sys.iter().map(|s| format!("#define CT_USE_{s}\n")).collect::<String>() + include_str!("../runtime/codi_sys.h") };
     let types = match g.emit_types() { Ok(t) => t, Err(e) => return Err(vec![e]) };
     let files: Vec<String> = mods.iter().map(|m| cstr(&m.file)).collect();
-    Ok(Output { c: format!("#define CT_FILES {}\n{}\n{types}\n{protos}\n{bodies}\n{entry}", files.join(", "), include_str!("../runtime/codi_rt.h")), gen: g, tests: ntests })
+    Ok(Output { c: format!("#define CT_FILES {}\n{}\n{types}\n{sys}\n{protos}\n{bodies}\n{entry}", files.join(", "), include_str!("../runtime/codi_rt.h")), sha: g.sys.contains("rt_sha256"), gen: g, tests: ntests })
 }
 
-pub const BUILTINS: &[&str] = &["print", "clock_ms", "read_file", "write_file", "sqrt", "to_float", "to_int", "text", "secret", "expose", "wrap_add", "wrap_mul"];
+pub const BUILTINS: &[&str] = &["print", "print_error", "clock_ms", "read_file", "write_file", "sqrt", "to_float", "to_int", "text", "secret", "expose", "wrap_add", "wrap_mul"];
 
 impl Gen {
     /// Does this type hold counted storage?
@@ -669,17 +688,24 @@ impl Gen {
             if !self.supports(&x.ty, "Key", &mut BTreeSet::new()) { return err(pos, format!("{} can't be used as a key", x.ty)); }
             let h = self.hash_code(&x.ty, "@1"); let (code, fx) = self.seq(&[self.look(&x)], |y| h.replace("@1", &y[0])); return Ok(V { code, ty: Type::Int, place: None, fx });
         }
+        if let (Some((c, ps, ret, eff)), true) = (system(n), self.cur.starts_with("std.")) {
+            if args.len() != ps.len() { return err(pos, format!("`{n}` takes {} value(s)", ps.len())); }
+            if !eff.is_empty() { self.need(eff, n, pos)?; self.reach.entry(me).or_default().push((eff.into(), n.into(), line)); }
+            let mut a = vec![]; for (x, t) in args.iter().zip(&ps) { let y = self.value(x, Some(t))?; a.push(self.look(&y)); }
+            self.know(&ret); for p in &ps { self.know(p); } self.sys.insert(c);
+            let (code, fx) = self.seq(&a, |x| format!("{c}({})", x.join(", "))); return Ok(V { code, ty: ret, place: None, fx: fx || !eff.is_empty() });
+        }
         if BUILTINS.contains(&n) {
             let count = match n { "clock_ms" => 0, "write_file" | "wrap_add" | "wrap_mul" => 2, _ => 1 };
             if args.len() != count { return err(pos, format!("`{n}` takes {count} value(s), but got {}", args.len())); }
-            let eff = match n { "print" => "io", "clock_ms" => "clock", "read_file" | "write_file" => "fs", "expose" => "secrets", _ => "" };
+            let eff = match n { "print" | "print_error" => "io", "clock_ms" => "clock", "read_file" | "write_file" => "fs", "expose" => "secrets", _ => "" };
             if !eff.is_empty() { self.need(eff, n, pos)?; self.reach.entry(me).or_default().push((eff.into(), n.into(), line)); }
             let need = match n { "read_file" | "write_file" => Some(Type::Text), "sqrt" | "to_int" => Some(Type::Float), "to_float" | "wrap_add" | "wrap_mul" => Some(Type::Int), _ => None };
             let (mut a, mut marks) = (vec![], vec![]); for x in args { a.push(self.value(x, need.as_ref())?); marks.push(self.changed.len()); }
             for (i, e) in args.iter().enumerate() { self.guard(e, &mut a[i], marks[i]); }
             let ft = Type::Fallible(Box::new(if n == "read_file" { Type::Text } else { Type::Nothing }));
             return Ok(match n {
-                "print" => { let t = self.to_text(a.remove(0), args[0].pos)?; let (c, _) = self.seq(&[self.look(&t)], |x| format!("ct_print({})", x[0])); vfx(c, Type::Nothing) }
+                "print" | "print_error" => { let t = self.to_text(a.remove(0), args[0].pos)?; let (c, _) = self.seq(&[self.look(&t)], |x| format!("ct_{n}({})", x[0])); vfx(c, Type::Nothing) }
                 "clock_ms" => vfx("ct_clock()", Type::Int),
                 "read_file" => { self.know(&ft); let (c, _) = self.seq(&[self.look(&a[0])], |x| format!("({{ ty_FT q = {{ 0 }}; ct_text m = ct_read_file({}, &q.v); if (m.len) q.e = ct_fail(m); q; }})", x[0])); vfx(c, ft) }
                 "write_file" => { self.know(&ft); let l = [self.look(&a[0]), self.look(&a[1])]; let (c, _) = self.seq(&l, |x| format!("({{ ty_FN q = {{ 0 }}; ct_text m = ct_write_file({}, {}); if (m.len) q.e = ct_fail(m); q; }})", x[0], x[1])); vfx(c, ft) }

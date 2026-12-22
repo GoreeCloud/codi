@@ -5,8 +5,10 @@ fn main() uses io {
         var prime = [true; n + 1]
         var i = 2
         while i * i <= n {
-            if prime[i] { var j = i * i
-                while j <= n { prime[j] = false; j += i } }
+            if prime[i] {
+                var j = i * i
+                while j <= n { prime[j] = false; j += i }
+            }
             i += 1
         }
         for k in 2..n + 1 { if prime[k] { total += k } }

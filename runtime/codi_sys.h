@@ -1,0 +1,162 @@
+/* System functions behind the standard modules. Each part is included only in programs that use it. */
+#ifndef __wasm__
+#include <sys/stat.h>
+#include <fcntl.h>
+#include <dirent.h>
+static ct_text *ct_os_fail(ct_text path) { return ct_fail(ct_oserr(path)); }
+#endif
+#ifdef CT_USE_rt_args
+static ty_LT rt_args(void) {
+  ty_LT r = { 0 };
+#ifndef __wasm__
+  for (int i = 1; i < ct_argc; i++) push_LT(&r, ct_copy_text(ct_argv[i], (int64_t)strlen(ct_argv[i])));
+#endif
+  return r;
+}
+#endif
+#ifdef CT_USE_rt_env
+static ty_LT rt_env(ct_text name) {
+  ty_LT r = { 0 };
+#ifdef __wasm__
+  (void)name;
+#else
+  char *n = ct_cpath(name), *v = getenv(n); ct_free(n); if (v) push_LT(&r, ct_copy_text(v, (int64_t)strlen(v)));
+#endif
+  return r;
+}
+#endif
+#ifdef CT_USE_rt_read_line
+static ty_LT rt_read_line(void) {
+  ty_LT r = { 0 };
+#ifndef __wasm__
+  fflush(stdout); ct_text t = ct_new_text(0, 64); int c; bool any = false;
+  while ((c = getc(stdin)) != EOF) { any = true; if (c == '\n') break; char b = (char)c; ct_append(&t, (ct_text){ &b, 1, 0 }); }
+  if (any) push_LT(&r, t); else drop_T(&t);
+#endif
+  return r;
+}
+#endif
+#ifdef CT_USE_rt_read_input
+static ty_FT rt_read_input(void) {
+  ty_FT r = { 0 };
+#ifdef __wasm__
+  r.e = ct_fail(CT_T("typed input is not available on the web target"));
+#else
+  fflush(stdout); r.v = ct_new_text(0, 4096); char b[4096]; size_t n;
+  while ((n = fread(b, 1, sizeof b, stdin)) > 0) ct_append(&r.v, (ct_text){ b, (int64_t)n, 0 });
+  if (ferror(stdin)) { drop_T(&r.v); r = (ty_FT){ .e = ct_os_fail(CT_T("input")) }; }
+#endif
+  return r;
+}
+#endif
+#ifdef CT_USE_rt_info
+/* kind, size, mode, device, id, modified and changed (nanoseconds) */
+static ty_FLI rt_info(ct_text path, bool follow) {
+  ty_FLI r = { 0 };
+#ifdef __wasm__
+  (void)path; (void)follow; r.e = ct_fail(CT_T("files are not available on the web target"));
+#else
+  struct stat s; char *n = ct_cpath(path); int bad = follow ? stat(n, &s) : lstat(n, &s); ct_free(n);
+  if (bad) { r.e = ct_os_fail(path); return r; }
+  int64_t v[7] = { S_ISREG(s.st_mode) ? 0 : S_ISDIR(s.st_mode) ? 1 : S_ISLNK(s.st_mode) ? 2 : 3, s.st_size, s.st_mode & 07777, (int64_t)s.st_dev, (int64_t)s.st_ino,
+#ifdef __APPLE__
+    s.st_mtimespec.tv_sec * 1000000000LL + s.st_mtimespec.tv_nsec, s.st_ctimespec.tv_sec * 1000000000LL + s.st_ctimespec.tv_nsec };
+#else
+    s.st_mtim.tv_sec * 1000000000LL + s.st_mtim.tv_nsec, s.st_ctim.tv_sec * 1000000000LL + s.st_ctim.tv_nsec };
+#endif
+  for (int i = 0; i < 7; i++) push_LI(&r.v, v[i]);
+#endif
+  return r;
+}
+#endif
+#ifdef CT_USE_rt_list
+static ty_FLT rt_list(ct_text path) {
+  ty_FLT r = { 0 };
+#ifdef __wasm__
+  (void)path; r.e = ct_fail(CT_T("files are not available on the web target"));
+#else
+  char *n = ct_cpath(path); DIR *d = opendir(n); ct_free(n); if (!d) { r.e = ct_os_fail(path); return r; }
+  struct dirent *e;
+  while (errno = 0, (e = readdir(d))) if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..")) push_LT(&r.v, ct_copy_text(e->d_name, (int64_t)strlen(e->d_name)));
+  int code = errno; closedir(d); if (code) { errno = code; drop_LT(&r.v); r = (ty_FLT){ .e = ct_os_fail(path) }; }
+#endif
+  return r;
+}
+#endif
+#ifdef CT_USE_rt_sha256
+#ifndef __wasm__
+#include "Hacl_Hash_SHA2.h"
+static bool ct_same_file(const struct stat *a, const struct stat *b) {
+#ifdef __APPLE__
+#define CT_NS(s, w) ((s)->st_##w##timespec.tv_sec * 1000000000LL + (s)->st_##w##timespec.tv_nsec)
+#else
+#define CT_NS(s, w) ((s)->st_##w##tim.tv_sec * 1000000000LL + (s)->st_##w##tim.tv_nsec)
+#endif
+  return a->st_dev == b->st_dev && a->st_ino == b->st_ino && a->st_mode == b->st_mode && a->st_size == b->st_size && CT_NS(a, m) == CT_NS(b, m) && CT_NS(a, c) == CT_NS(b, c);
+}
+#endif
+/* Hash and size of a regular file. Refuses links, and files that change while being read. */
+static ty_FLT rt_sha256(ct_text path, int64_t limit) {
+  ty_FLT r = { 0 };
+#ifdef __wasm__
+  (void)path; (void)limit; r.e = ct_fail(CT_T("files are not available on the web target"));
+#else
+#define CT_STOP(m) do { ct_text parts[2] = { path, CT_T(m) }; r.e = ct_fail(ct_cat(2, parts)); goto done; } while (0)
+  struct stat s, now; char *n = ct_cpath(path); int fd = -1; Hacl_Streaming_MD_state_32 *h = NULL; unsigned char *buf = NULL;
+  if (lstat(n, &s)) { r.e = ct_os_fail(path); goto done; }
+  if (!S_ISREG(s.st_mode)) CT_STOP(": expected a regular file, not a link or special file");
+  if (s.st_size > limit) CT_STOP(": the file is larger than the limit");
+  fd = open(n, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+  if (fd < 0) { r.e = ct_os_fail(path); goto done; }
+  if (fstat(fd, &now)) { r.e = ct_os_fail(path); goto done; }
+  if (!ct_same_file(&s, &now)) CT_STOP(": the file changed before it was read");
+  h = Hacl_Hash_SHA2_malloc_256(); buf = ct_alloc(65536); if (!h) ct_trap("out of memory", 0);
+  int64_t total = 0; ssize_t k;
+  while ((k = read(fd, buf, 65536)) != 0) {
+    if (k < 0) { if (errno == EINTR) continue; r.e = ct_os_fail(path); goto done; }
+    total += k; if (total > limit) CT_STOP(": the file is larger than the limit");
+    Hacl_Hash_SHA2_update_256(h, buf, (uint32_t)k);
+  }
+  if (fstat(fd, &now)) { r.e = ct_os_fail(path); goto done; }
+  bool same = total == s.st_size && ct_same_file(&s, &now); if (lstat(n, &now)) { r.e = ct_os_fail(path); goto done; }
+  if (!same || !ct_same_file(&s, &now)) CT_STOP(": the file changed while it was read");
+  unsigned char out[32]; char hex[64]; Hacl_Hash_SHA2_digest_256(h, out);
+  for (int i = 0; i < 32; i++) { hex[2 * i] = "0123456789abcdef"[out[i] >> 4]; hex[2 * i + 1] = "0123456789abcdef"[out[i] & 15]; }
+  push_LT(&r.v, ct_copy_text(hex, 64)); push_LT(&r.v, ct_int_text(total));
+done:
+  if (h) Hacl_Hash_SHA2_free_256(h);
+  ct_free(buf); if (fd >= 0) close(fd); ct_free(n);
+#endif
+  return r;
+}
+#endif
+#ifdef CT_USE_rt_bytes
+static ct_text rt_bytes(ty_LI l) {
+  ct_text t = ct_new_text(l.len, l.len);
+  for (int64_t i = 0; i < l.len; i++) { if (l.d[i] < 0 || l.d[i] > 255) ct_trap("a byte must be between 0 and 255", 0); t.o->d[i] = (char)l.d[i]; }
+  return t;
+}
+#endif
+#ifdef CT_USE_rt_char
+/* The character at a byte position, as code * 8 + length. A byte that is not valid UTF-8 gives 0xDC00 + byte, length 1. */
+static int64_t rt_char(ct_text t, int64_t i) {
+  if (i < 0 || i >= t.len) ct_trap("text position out of range", 0);
+  const unsigned char *p = (const unsigned char *)t.p + i; int64_t left = t.len - i; uint32_t c = p[0]; int n = c < 0x80 ? 1 : c >= 0xC2 && c < 0xE0 ? 2 : (c & 0xF0) == 0xE0 ? 3 : c >= 0xF0 && c < 0xF5 ? 4 : 0;
+  if (n == 1) return (int64_t)c * 8 + 1;
+  if (n && n <= left) {
+    uint32_t v = c & (0x7Fu >> n); bool ok = true;
+    for (int k = 1; k < n; k++) { if ((p[k] & 0xC0) != 0x80) ok = false; v = v << 6 | (p[k] & 0x3F); }
+    if (ok && !(n == 3 && (v < 0x800 || (v >= 0xD800 && v < 0xE000))) && !(n == 4 && (v < 0x10000 || v > 0x10FFFF))) return (int64_t)v * 8 + n;
+  }
+  return (int64_t)(0xDC00 + c) * 8 + 1;
+}
+#endif
+#ifdef CT_USE_rt_number
+static double rt_number(ct_text t) {
+#ifdef __wasm__
+  return ct_host_number(t.p, (int)t.len);
+#else
+  char *n = ct_cpath(t); double v = strtod(n, NULL); ct_free(n); return v;
+#endif
+}
+#endif

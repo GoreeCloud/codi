@@ -8,6 +8,14 @@ mem() { "$@" > "$T/o" 2>&1 && grep -q "memory: all released" "$T/o"; }
 mem $C test tests/language.codi --check-memory; ok $? "language tests release all memory"
 mem $C test tests/memory.codi --check-memory; ok $? "memory tests release all memory"; grep -E 'FAIL|LEAK' -A1 "$T/o"
 mem $C test tests/generics.codi --check-memory; ok $? "generics, maps and sets work and release all memory"; grep -E 'FAIL|LEAK' -A1 "$T/o"
+mem $C test tests/json.codi --check-memory; ok $? "JSON and characters"; grep FAIL -A1 "$T/o"
+mem $C test tests/files.codi --check-memory; ok $? "files, folders and hashing"; grep FAIL -A1 "$T/o"
+cp tests/format/messy.txt "$T/f.codi"; $C format "$T/f.codi" > /dev/null; cmp -s "$T/f.codi" tests/format/tidy.txt; ok $? "the formatter tidies messy code"
+$C format --check examples/*.codi examples/*/*.codi std/*.codi tests/*.codi tests/modules/*.codi tests/modules/*/*.codi bench/*.codi > "$T/o"; ok $? "all code in this repository is formatted"; cat "$T/o"
+printf 'fn main() -> Int uses io, env {\n    print(args().join("|") + read_line().otherwise("none"))\n    return 3\n}\n' > "$T/a.codi"; [ "$(echo typed | $C run "$T/a.codi" -- "a b" c; echo $?)" = "a b|ctyped
+3" ]; ok $? "arguments, input and exit codes"
+$C build examples/ucli-file/main.codi -o "$T/ucli-file" > /dev/null; U=${UCLI_TOOLS:-../UCLI-tools}
+if [ -d "$U/ucli" ]; then python3 tests/ucli.py "$U" "$T/ucli-file" "${CODI_UCLI:-12}" "${CODI_SEED:-1}" > "$T/u" 2>&1; ok $? "$(grep comparisons "$T/u")"; grep -A4 DIFFERENT "$T/u" | head -20; else echo "skip  comparison with Python UCLI (set UCLI_TOOLS to its folder)"; fi
 mem $C run tests/modules/main.codi --check-memory && grep -v "^memory:" "$T/o" | cmp -s - tests/modules/expected.txt; ok $? "a program in three files"
 mem $C run examples/tour.codi --check-memory; ok $? "tour releases all memory"
 if echo 'int main(void){return 0;}' > "$T/a.c" && gcc -fsanitize=address,undefined "$T/a.c" -o "$T/a" 2>/dev/null; then
@@ -36,6 +44,7 @@ for f in hello tour; do
 done
 $C test tests/language.codi 2>&1 | grep -v 'test(s) run' > "$T/n"; $C build tests/language.codi --tests --target web -o "$T/lang.wasm" > /dev/null; node "$T/lang.mjs" > "$T/w" 2>&1
 cmp -s "$T/n" "$T/w"; ok $? "native and web agree: language tests"
+$C build tests/json.codi --tests --target web --check-memory -o "$T/json.wasm" > /dev/null; mem node "$T/json.mjs"; ok $? "web build reads and writes JSON"
 $C build tests/generics.codi --tests --target web --check-memory -o "$T/gen.wasm" > /dev/null; mem node "$T/gen.mjs"; ok $? "web build runs generics, maps and sets"
 $C build tests/memory.codi --tests --target web --check-memory -o "$T/mem.wasm" > /dev/null; mem node "$T/mem.mjs"; ok $? "web build releases all memory"
 cat > "$T/m.codi" <<'X'

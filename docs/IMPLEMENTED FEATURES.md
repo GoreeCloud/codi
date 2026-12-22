@@ -14,6 +14,9 @@ Evidence: `tests/run.sh`, run on Linux x86-64 on 2026-12-22.
 | Modules | Several files, private by default, loops between modules reported | `tests/modules/`, `tests/fail/module_*.codi` |
 | Generics | Checked where they are written; each use becomes its own fast code | `tests/generics.codi`, `tests/fail/generic_*.codi` |
 | Collections | Option, Map and Set, plus sorting and searching lists | `std/prelude.codi`, `tests/generics.codi` |
+| Formatter | One layout for all code; checks its own result before writing | `tests/format/`, `tests/fuzz.py` |
+| Command line | Arguments, typed input, error output, exit codes | `tests/run.sh`, `examples/ucli-file` |
+| Standard modules | `std.files` and `std.json` | `tests/files.codi`, `tests/json.codi`, `tests/ucli.py` |
 | Memory | Released automatically on every path, including early returns and errors; `--check-memory` proves it for a run | `tests/memory.codi`, `tests/fuzz.py`, `tests/run.sh` |
 | Targets | Native and web builds print identical output for the suite | "native and web agree" |
 
@@ -23,6 +26,8 @@ Evidence: `tests/run.sh`, run on Linux x86-64 on 2026-12-22.
 - A program that stops on an error, such as overflow, exits without releasing memory first. The system reclaims it.
 - No downloadable packages.
 - No closures, interfaces, concurrency, networking or foreign calls.
+- `fs` is one permission for reading and writing. A tool that only reads can't say so yet.
+- `std.files` does not work on the web target, and has only been tested on Linux.
 - `codi test` runs the tests in the file it is given, not in the modules that file uses.
 - `sorted()` works for Int, Float and Text only, and takes about 5.5 times as long as Rust's.
 - `net`, `env`, `random` and `process` are reserved names with no library behind them.

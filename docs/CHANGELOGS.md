@@ -1,6 +1,16 @@
 # Changelogs
 
-## Unreleased: 0.0.3, 2026-12-22
+## Unreleased: 0.0.4, 2026-12-22
+
+- `codi format` tidies the layout of code, and `--check` reports what would change.
+- Programs can read arguments, typed input and environment variables, print to the error output, and return an exit code.
+- `std.files`: file details, folder listings and SHA-256. `std.json`: strict JSON reading and writing.
+- Text helpers: `chars`, `contains`, `starts_with`, `ends_with`.
+- `catch { ... }` works without naming the error.
+- First real tool: `examples/ucli-file`, compared with the Python version.
+- SHA-256 comes from HACL*, added under `third_party/`.
+
+## 0.0.3, not released, 2026-12-22
 
 - Modules: `use shapes.circle` brings in `shapes/circle.codi`. Names are private unless marked `pub`.
 - Generic structs, enums and functions, with `Equal`, `Order`, `Key` and `Show` to say what a type must support.

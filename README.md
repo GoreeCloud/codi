@@ -4,7 +4,7 @@
 
 Codi is GoreeCloud's planned default programming language: statically typed, compiled to native code and WebAssembly, with permissions and secrets checked by the compiler.
 
-> **Status: 0.0.3, stage-0 bootstrap compiler.** It runs real programs, but it is not ready for production. The language will change without notice. It has no networking, threads or downloadable packages yet.
+> **Status: 0.0.4, stage-0 bootstrap compiler.** It runs real programs, but it is not ready for production. The language will change without notice. It has no networking, threads or downloadable packages yet.
 
 ```codi
 fn load(path: Text) -> Text! uses fs = read_file(path)
@@ -40,6 +40,7 @@ You need Rust (tested with 1.97), a C compiler (`cc`), and clang with `wasm-ld` 
 cargo build --release
 target/release/codi run examples/tour.codi
 target/release/codi test tests/language.codi
+target/release/codi format --check examples/*.codi
 target/release/codi permissions examples/private_notes.codi
 target/release/codi build examples/tour.codi --target web && node tour.mjs
 target/release/codi run examples/tour.codi --check-memory
@@ -49,6 +50,14 @@ tests/run.sh
 ## Supported platforms
 
 Tested: Linux x86-64, and WebAssembly under Node.js 22. Everything else is planned and untested. See [IMPLEMENTED FEATURES](docs/IMPLEMENTED%20FEATURES.md), [ROADMAP](docs/ROADMAP.md) and [PLANNED FEATURES](docs/PLANNED%20FEATURES.md).
+
+## Command-line tools
+
+[`examples/ucli-file`](examples/ucli-file) is a real tool: the read-only file commands of UCLI Tools, rewritten in Codi. Its output matched the Python version in more than 6,000 comparisons, and it starts about 100 times faster.
+
+- `args()`, `read_line()` and `read_input()` read what a program is given. `main` can return an exit code.
+- `use std.files` looks at files and folders and hashes them. `use std.json` reads and writes JSON.
+- `codi format` gives all code one layout. It never changes what a program does.
 
 ## Memory
 
@@ -60,4 +69,4 @@ Codi releases memory by itself, as soon as the last value using it goes away. Th
 
 ## License
 
-[Apache-2.0 WITH LLVM-exception](LICENSE). The exception means programs you compile with Codi carry no attribution duty for the embedded runtime. All code is original; there are no third-party dependencies.
+[Apache-2.0 WITH LLVM-exception](LICENSE). The exception means programs you compile with Codi carry no attribution duty for the embedded runtime. Codi itself is original code with no package dependencies. Programs that hash files also include SHA-256 from [HACL*](third_party/README.md), under the MIT license, whose notice has to be kept.

@@ -13,9 +13,11 @@ fn insert[T: Order](t: Tree[T], v: T) -> Tree[T] = match t {
 fn walk[T](t: Tree[T], var out: List[T]) {
     match t { Leaf => {}, Node(l, x, r) => { walk(l, var out); out.push(x); walk(r, var out) } }
 }
-fn listed[T: Show](l: List[T]) -> Text { var o = ""
+fn listed[T: Show](l: List[T]) -> Text {
+    var o = ""
     for x in l { o += "{x};" }
-    return o }
+    return o
+}
 fn repeat[T](v: T, n: Int) -> List[T] = [v; n]
 fn biggest[T: Order](l: List[T]) -> T? {
     if l.len == 0 { return Option.None }
