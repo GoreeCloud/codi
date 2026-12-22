@@ -1,12 +1,18 @@
-/* Codi stage-0 runtime. Values are never freed before exit in this stage. */
+/* Codi runtime. Memory is reference counted: every owned value is released when its last holder goes away.
+   Codi values cannot refer back to themselves, so counting never misses a cycle. Counts are not atomic. */
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
 typedef uint8_t ct_unit;
-typedef struct { const char *p; int64_t len; } ct_text;
+typedef struct { int64_t rc, cap; char d[]; } ct_buf;
+/* `o` is the buffer that owns the bytes, or NULL for text built into the program. */
+typedef struct { const char *p; int64_t len; ct_buf *o; } ct_text;
+#define CT_CLEAN(f) __attribute__((cleanup(f)))
+/* Takes a value out of a variable and leaves an empty one that is safe to release. */
+#define CT_MOVE(v) ({ __auto_type ct_m = v; v = (__typeof__(v)){ 0 }; ct_m; })
 #define CT_COLD __attribute__((cold, noinline, noreturn))
 #define CT_LIKELY(x) __builtin_expect(!!(x), 1)
-#define CT_T(s) ((ct_text){ s, sizeof(s) - 1 })
+#define CT_T(s) ((ct_text){ s, sizeof(s) - 1, 0 })
 
 #ifdef __wasm__
 #define IMPORT(n) __attribute__((import_module("codi"), import_name(n)))
@@ -54,17 +60,71 @@ CT_COLD static void ct_trap(const char *what, int line) {
   ct_host_exit(101);
 }
 #ifdef __wasm__
-static void *ct_alloc(int64_t n) {
-  if (n < 0 || n > 0x7fff0000) ct_trap("out of memory", 0);
-  if (!ct_top) ct_top = (uintptr_t)&__heap_base;
-  uintptr_t p = (ct_top + 15) & ~(uintptr_t)15, end = p + (uintptr_t)n;
-  uintptr_t have = __builtin_wasm_memory_size(0) * 65536u;
-  if (end > have && __builtin_wasm_memory_grow(0, (end - have + 65535) / 65536) == (size_t)-1) ct_trap("out of memory", 0);
-  ct_top = end; return (void *)p;
+/* Free lists by power of two, on top of a growing heap. Each block keeps its class in 8 bytes before it. */
+static void *ct_free_list[32];
+static void *ct_raw_alloc(int64_t n) {
+  if (n < 0 || n > 0x3ffffff0) return NULL;
+  int c = 4; while (((int64_t)1 << c) < n + 8) c++;
+  if (ct_free_list[c]) { void *p = ct_free_list[c]; ct_free_list[c] = *(void **)p; return p; }
+  if (!ct_top) ct_top = ((uintptr_t)&__heap_base + 7) & ~(uintptr_t)7;
+  uintptr_t p = ct_top, size = (uintptr_t)1 << c, have = __builtin_wasm_memory_size(0) * 65536u;
+  if (size > UINTPTR_MAX - p) return NULL;
+  if (p + size > have && __builtin_wasm_memory_grow(0, (p + size - have + 65535) / 65536) == (size_t)-1) return NULL;
+  ct_top = p + size; *(int64_t *)p = c; return (void *)(p + 8);
+}
+static void ct_raw_free(void *p) { if (!p) return; int c = (int)((int64_t *)p)[-1]; *(void **)p = ct_free_list[c]; ct_free_list[c] = p; }
+static void *ct_raw_realloc(void *p, int64_t n) {
+  if (!p) return ct_raw_alloc(n);
+  int64_t room = ((int64_t)1 << ((int64_t *)p)[-1]) - 8; if (n <= room) return p;
+  void *q = ct_raw_alloc(n); if (q) { memcpy(q, p, (size_t)room); ct_raw_free(p); } return q;
 }
 #else
-static void *ct_alloc(int64_t n) { void *p = n < 0 ? NULL : malloc(n ? (size_t)n : 1); if (!p) ct_trap("out of memory", 0); return p; }
+static void *ct_raw_alloc(int64_t n) { return n < 0 ? NULL : malloc(n ? (size_t)n : 1); }
+static void ct_raw_free(void *p) { free(p); }
+static void *ct_raw_realloc(void *p, int64_t n) { return n < 0 ? NULL : realloc(p, (size_t)n); }
 #endif
+#ifdef CT_CHECK_MEMORY
+/* `--check-memory`: count every block so that a program can prove it released everything. */
+static int64_t ct_live, ct_bytes, ct_peak, ct_total;
+static void ct_count_in(int64_t n) { ct_live++; ct_total++; ct_bytes += n; if (ct_bytes > ct_peak) ct_peak = ct_bytes; }
+static void *ct_alloc(int64_t n) { int64_t *p = ct_raw_alloc(n + 16); if (!p) ct_trap("out of memory", 0); p[0] = n; ct_count_in(n); return p + 2; }
+static void ct_free(void *v) { if (!v) return; int64_t *p = (int64_t *)v - 2; ct_live--; ct_bytes -= p[0]; memset(p, 0xDD, (size_t)p[0] + 16); ct_raw_free(p); }
+static void *ct_realloc(void *v, int64_t n) {
+  if (!v) return ct_alloc(n);
+  int64_t *p = (int64_t *)v - 2, old = p[0]; p = ct_raw_realloc(p, n + 16); if (!p) ct_trap("out of memory", 0);
+  p[0] = n; ct_live--; ct_total--; ct_bytes -= old; ct_count_in(n); return p + 2;
+}
+static void ct_memory_report(void) {
+#ifndef __wasm__
+  fflush(stdout);
+#endif
+  char b[24]; ct_err(ct_live ? "memory: LEAKED " : "memory: all released, "); if (ct_live) { ct_host_write(2, b, ct_itoa(ct_live, b)); ct_err(" blocks, "); }
+  ct_host_write(2, b, ct_itoa(ct_total, b)); ct_err(" allocations, peak "); ct_host_write(2, b, ct_itoa(ct_peak, b)); ct_err(" bytes\n");
+  if (ct_live) ct_host_exit(99);
+}
+#else
+static void *ct_alloc(int64_t n) { void *p = ct_raw_alloc(n); if (!p) ct_trap("out of memory", 0); return p; }
+static void ct_free(void *p) { ct_raw_free(p); }
+static void *ct_realloc(void *v, int64_t n) { void *p = ct_raw_realloc(v, n); if (!p) ct_trap("out of memory", 0); return p; }
+static void ct_memory_report(void) {}
+#endif
+/* Releasing a long chain must not use a long stack: past a fixed depth the rest waits in a list. */
+typedef void (*ct_kill_fn)(void *p, int64_t len);
+typedef struct ct_wait { struct ct_wait *next; ct_kill_fn fn; void *p; int64_t len; } ct_wait;
+static ct_wait *ct_waiting; static int ct_depth;
+static void ct_kill(ct_kill_fn fn, void *p, int64_t len) {
+  if (ct_depth >= 64) { ct_wait *w = ct_alloc(sizeof *w); *w = (ct_wait){ ct_waiting, fn, p, len }; ct_waiting = w; return; }
+  ct_depth++; fn(p, len); ct_depth--;
+  if (!ct_depth) while (ct_waiting) { ct_wait w = *ct_waiting; ct_free(ct_waiting); ct_waiting = w.next; ct_depth++; w.fn(w.p, w.len); ct_depth--; }
+}
+/* List storage is preceded by its count, padded to keep 16-byte alignment. */
+#define CT_RC(d) (((int64_t *)(d))[-2])
+static inline ct_text dup_T(ct_text t) { if (t.o) t.o->rc++; return t; }
+static inline void drop_T(ct_text *t) { if (t->o && --t->o->rc == 0) ct_free(t->o); }
+static ct_text ct_new_text(int64_t len, int64_t cap) { ct_buf *b = ct_alloc((int64_t)sizeof(ct_buf) + cap); b->rc = 1; b->cap = cap; return (ct_text){ b->d, len, b }; }
+static ct_text ct_copy_text(const char *p, int64_t n) { ct_text t = ct_new_text(n, n); memcpy(t.o->d, p, (size_t)n); return t; }
+static ct_text *ct_fail(ct_text t) { ct_text *p = ct_alloc(sizeof *p); *p = t; return p; }
+static ct_text ct_take_error(ct_text *e) { ct_text t = *e; ct_free(e); return t; }
 static inline int64_t ct_add(int64_t a, int64_t b, int l) { int64_t r; if (__builtin_expect(__builtin_add_overflow(a, b, &r), 0)) ct_trap("integer overflow", l); return r; }
 static inline int64_t ct_sub(int64_t a, int64_t b, int l) { int64_t r; if (__builtin_expect(__builtin_sub_overflow(a, b, &r), 0)) ct_trap("integer overflow", l); return r; }
 static inline int64_t ct_mul(int64_t a, int64_t b, int l) { int64_t r; if (__builtin_expect(__builtin_mul_overflow(a, b, &r), 0)) ct_trap("integer overflow", l); return r; }
@@ -78,10 +138,17 @@ static inline bool ct_text_eq(ct_text a, ct_text b) { return a.len == b.len && m
 static inline int ct_text_cmp(ct_text a, ct_text b) { int64_t n = a.len < b.len ? a.len : b.len; int c = memcmp(a.p, b.p, (size_t)n); return c ? c : (a.len > b.len) - (a.len < b.len); }
 static ct_text ct_cat(int n, const ct_text *t) {
   int64_t len = 0, k = 0; for (int i = 0; i < n; i++) len += t[i].len;
-  char *p = ct_alloc(len); for (int i = 0; i < n; i++) { memcpy(p + k, t[i].p, (size_t)t[i].len); k += t[i].len; }
-  return (ct_text){ p, len };
+  ct_text r = ct_new_text(len, len); for (int i = 0; i < n; i++) { memcpy(r.o->d + k, t[i].p, (size_t)t[i].len); k += t[i].len; }
+  return r;
 }
-static ct_text ct_int_text(int64_t v) { char b[24]; int n = ct_itoa(v, b); char *p = ct_alloc(n); memcpy(p, b, (size_t)n); return (ct_text){ p, n }; }
+/* `a += b`. Grows in place when nothing else holds the buffer, so building text in a loop stays fast. */
+static void ct_append(ct_text *a, ct_text b) {
+  int64_t len = a->len + b.len;
+  if (a->o && a->o->rc == 1 && (a->p - a->o->d) + len <= a->o->cap) { memcpy(a->o->d + (a->p - a->o->d) + a->len, b.p, (size_t)b.len); a->len = len; return; }
+  ct_text r = ct_new_text(len, len < 16 ? 32 : len * 2);
+  memcpy(r.o->d, a->p, (size_t)a->len); memcpy(r.o->d + a->len, b.p, (size_t)b.len); drop_T(a); *a = r;
+}
+static ct_text ct_int_text(int64_t v) { char b[24]; return ct_copy_text(b, ct_itoa(v, b)); }
 static ct_text ct_float_text(double v) {
   char b[40]; int n;
 #ifdef __wasm__
@@ -98,13 +165,13 @@ static ct_text ct_float_text(double v) {
     if (!strpbrk(b, ".e")) { b[n++] = '.'; b[n++] = '0'; }
   }
 #endif
-  char *p = ct_alloc(n); memcpy(p, b, (size_t)n); return (ct_text){ p, n };
+  return ct_copy_text(b, n);
 }
 static ct_text ct_bool_text(bool v) { return v ? CT_T("true") : CT_T("false"); }
 static ct_unit ct_print(ct_text t) { ct_host_write(1, t.p, t.len); ct_host_write(1, "\n", 1); return 0; }
-static ct_text ct_slice(ct_text t, int64_t a, int64_t b, int l) { if (a < 0 || b < a || b > t.len) ct_trap("text slice out of range", l); return (ct_text){ t.p + a, b - a }; }
+static ct_text ct_slice(ct_text t, int64_t a, int64_t b, int l) { if (a < 0 || b < a || b > t.len) ct_trap("text slice out of range", l); return dup_T((ct_text){ t.p + a, b - a, t.o }); }
 static int64_t ct_byte(ct_text t, int64_t i, int l) { return (unsigned char)t.p[ct_ix(i, t.len, l)]; }
-static ct_text ct_trim(ct_text t) { while (t.len && (unsigned char)t.p[0] <= 32) { t.p++; t.len--; } while (t.len && (unsigned char)t.p[t.len - 1] <= 32) t.len--; return t; }
+static ct_text ct_trim(ct_text t) { while (t.len && (unsigned char)t.p[0] <= 32) { t.p++; t.len--; } while (t.len && (unsigned char)t.p[t.len - 1] <= 32) t.len--; return dup_T(t); }
 static int64_t ct_find(ct_text t, ct_text s) { for (int64_t i = 0; i + s.len <= t.len; i++) if (memcmp(t.p + i, s.p, (size_t)s.len) == 0) return i; return -1; }
 /* returns an error message, or an empty text on success */
 static ct_text ct_parse_int(ct_text t, int64_t *out) {
@@ -117,7 +184,7 @@ static ct_text ct_parse_int(ct_text t, int64_t *out) {
     v = v * 10 - d;
   }
   if (!neg && v == INT64_MIN) return CT_T("number is too large for Int");
-  *out = neg ? v : -v; return (ct_text){ "", 0 };
+  *out = neg ? v : -v; return CT_T("");
 bad: { ct_text parts[3] = { CT_T("'"), t, CT_T("' is not a whole number") }; return ct_cat(3, parts); }
 }
 static int64_t ct_f2i(double v, int l) { if (!(v > -9.2233720368547758e18 && v < 9.2233720368547758e18)) ct_trap("Float does not fit in Int", l); return (int64_t)v; }
@@ -129,18 +196,18 @@ static ct_text ct_write_file(ct_text path, ct_text data) { (void)path; (void)dat
 #else
 static double ct_sqrt(double v) { return sqrt(v); }
 static int64_t ct_clock(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000LL + t.tv_nsec / 1000000; }
-static ct_text ct_oserr(ct_text path) { const char *e = strerror(errno); ct_text p[3] = { path, CT_T(": "), { e, (int64_t)strlen(e) } }; return ct_cat(3, p); }
+static ct_text ct_oserr(ct_text path) { const char *e = strerror(errno); ct_text p[3] = { path, CT_T(": "), { e, (int64_t)strlen(e), 0 } }; return ct_cat(3, p); }
 static char *ct_cpath(ct_text t) { char *p = ct_alloc(t.len + 1); memcpy(p, t.p, (size_t)t.len); p[t.len] = 0; return p; }
 static ct_text ct_read_file(ct_text path, ct_text *out) {
-  FILE *f = fopen(ct_cpath(path), "rb"); if (!f) return ct_oserr(path);
-  int64_t cap = 65536, n = 0; char *b = ct_alloc(cap);
-  for (;;) { size_t r = fread(b + n, 1, (size_t)(cap - n), f); n += (int64_t)r; if (n < cap) break; char *c = ct_alloc(cap * 2); memcpy(c, b, (size_t)n); free(b); b = c; cap *= 2; }
-  if (ferror(f)) { ct_text e = ct_oserr(path); fclose(f); return e; }
-  fclose(f); *out = (ct_text){ b, n }; return (ct_text){ "", 0 };
+  char *name = ct_cpath(path); FILE *f = fopen(name, "rb"); ct_free(name); if (!f) return ct_oserr(path);
+  int64_t cap = 65536, n = 0; ct_buf *b = ct_alloc((int64_t)sizeof *b + cap);
+  for (;;) { size_t r = fread(b->d + n, 1, (size_t)(cap - n), f); n += (int64_t)r; if (n < cap) break; cap *= 2; b = ct_realloc(b, (int64_t)sizeof *b + cap); }
+  if (ferror(f)) { ct_text e = ct_oserr(path); fclose(f); ct_free(b); return e; }
+  fclose(f); b->rc = 1; b->cap = cap; *out = (ct_text){ b->d, n, b }; return CT_T("");
 }
 static ct_text ct_write_file(ct_text path, ct_text data) {
-  FILE *f = fopen(ct_cpath(path), "wb"); if (!f) return ct_oserr(path);
+  char *name = ct_cpath(path); FILE *f = fopen(name, "wb"); ct_free(name); if (!f) return ct_oserr(path);
   size_t w = fwrite(data.p, 1, (size_t)data.len, f); int c = fclose(f);
-  if ((int64_t)w != data.len || c) return ct_oserr(path); return (ct_text){ "", 0 };
+  if ((int64_t)w != data.len || c) return ct_oserr(path); return CT_T("");
 }
 #endif

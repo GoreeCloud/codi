@@ -1,0 +1,11 @@
+fn main() uses io {
+    var total = 0
+    for round in 0..20 {
+        var line = ""
+        for i in 0..50000 { line += "word{i % 977} " }
+        var longest = ""
+        for w in line.trim().split(" ") { if w.len > longest.len { longest = w } else { total += w.len } }
+        total += longest.len
+    }
+    print(total)
+}

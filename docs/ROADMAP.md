@@ -2,8 +2,8 @@
 
 Phases end at gates, not dates.
 
-1. **Stage 0: prove the core (current).** Gate: suite passes on native and web. Met on 2026-12-22 in a local run; hosted CI still has to confirm it.
-2. **Usable for tools.** Memory release, modules, generics, maps, formatter. Gate: one UCLI tool rewritten in Codi matches the Python version's tests.
+1. **Stage 0: prove the core (done).** Gate: suite passes on native and web. Met on 2026-12-22, locally and in hosted CI.
+2. **Usable for tools (current).** Memory release is done; next are modules, generics, maps and the formatter. Gate: one UCLI tool rewritten in Codi matches the Python version's tests, and memory stays steady for 24 hours. A 60-second soak has passed; the 24-hour run has not been done.
 3. **Shared libraries.** C ABI, Kotlin and TypeScript bindings, packages. Gate: the GoreeMark parser runs from one source on Android, web and Linux.
 4. **Services.** Concurrency, networking, TLS through a qualified library, PostgreSQL and SQLite. Gate: a non-critical service runs 30 days beside its existing version.
 5. **Interfaces.** Bindings that let GC UI and the approved UI frameworks call Codi logic. Those frameworks keep drawing the screens. Gate: accessibility checks pass on each platform.

@@ -4,7 +4,7 @@
 
 Codi is GoreeCloud's planned default programming language: statically typed, compiled to native code and WebAssembly, with permissions and secrets checked by the compiler.
 
-> **Status: 0.0.1, stage-0 bootstrap compiler.** It runs real programs, but it is not ready for production. The language will change without notice. Memory is not freed until a program exits, so do not use it for long-running services yet.
+> **Status: 0.0.2, stage-0 bootstrap compiler.** It runs real programs, but it is not ready for production. The language will change without notice. It has no networking, packages or threads yet.
 
 ```codi
 fn load(path: Text) -> Text! uses fs = read_file(path)
@@ -28,12 +28,17 @@ target/release/codi run examples/tour.codi
 target/release/codi test tests/language.codi
 target/release/codi permissions examples/private_notes.codi
 target/release/codi build examples/tour.codi --target web && node tour.mjs
+target/release/codi run examples/tour.codi --check-memory
 tests/run.sh
 ```
 
 ## Supported platforms
 
 Tested: Linux x86-64, and WebAssembly under Node.js 22. Everything else is planned and untested. See [IMPLEMENTED FEATURES](docs/IMPLEMENTED%20FEATURES.md), [ROADMAP](docs/ROADMAP.md) and [PLANNED FEATURES](docs/PLANNED%20FEATURES.md).
+
+## Memory
+
+Codi releases memory by itself, as soon as the last value using it goes away. There is no garbage collector, no pauses, and nothing to write in your code. Copying a list is cheap: the storage is shared until one copy changes. Values can't refer back to themselves, so nothing is ever missed. `--check-memory` proves it for a run by counting every allocation.
 
 ## Safety note
 

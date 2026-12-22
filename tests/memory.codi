@@ -1,0 +1,133 @@
+// Situations where releasing memory too early, too late or twice would show.
+struct Item { name: Text, tags: List[Text] }
+struct Box { items: List[Item], label: Text }
+enum Chain { End, Link(Int, Chain) }
+enum Tree { Node(Text, List[Tree]) }
+enum State { Idle, Busy(Text, List[Int]), Done(Item) }
+
+fn make(n: Int) -> Item = Item { name: "item {n}", tags: ["a{n}", "b{n}"] }
+fn same(l: List[Text]) -> List[Text] = l
+fn pick(b: Box, i: Int) -> Item = b.items[i]
+fn count(l: List[Text], n: Int) -> Int = l.len * 100 + n
+fn joined(l: List[Text], extra: Text) -> Text = l.join(",") + extra
+fn risky(n: Int) -> Text! {
+    let held = "held {n}"
+    if n > 2 { fail "too big: {held}" }
+    return held + "!"
+}
+fn chain(n: Int) -> Text! {
+    let parts = ["x{n}", try risky(n), "y{n}"]
+    let item = Item { name: "n" + text(n), tags: [try risky(n - 1), try risky(n)] }
+    return parts.join("|") + item.tags.join("|")
+}
+fn size(t: Tree) -> Int = match t { Node(name, kids) => {
+    var n = name.len
+    for k in kids { n += size(k) }
+    n
+} }
+
+test "sharing then changing" {
+    var a = ["one {1}", "two {2}"]
+    let b = a
+    var c = same(a)
+    a[0] = "changed"
+    a[1] += "!"
+    c.push("three")
+    expect b.join(" ") == "one 1 two 2"
+    expect a.join(" ") == "changed two 2!"
+    expect c.join(" ") == "one 1 two 2 three"
+}
+test "sharing only through a call" {
+    var a = ["one {1}", "two {2}"]
+    let b = same(a)
+    a[0] = "changed"
+    a[1] += "!"
+    expect b.join(" ") == "one 1 two 2" and a.join(" ") == "changed two 2!"
+}
+test "a value read before it changes" {
+    var a = ["p{1}", "q{2}", "r{3}"]
+    expect count(a, { a = ["new"]; a.len }) == 301
+    var b = ["p{1}", "q{2}", "r{3}"]
+    expect joined(b, b.pop()) == "p1,q2,r3r3"
+    expect b.len == 2
+    expect b[0] + { b[0] = "z{9}"; b[0] } == "p1z9"
+    expect "{b[0]}{ { b = []; "gone{b.len}" } }" == "z9gone0"
+    var n = 1
+    expect n + { n = 5; n } == 6
+}
+test "changing what a match is reading" {
+    var s = State.Busy("work {1}", [1, 2, 3])
+    match s {
+        Busy(what, steps) => {
+            s = State.Idle
+            s = State.Done(Item { name: what, tags: [what, "{steps.len}"] })
+        }
+        _ => {}
+    }
+    let out = match s { Done(i) => { s = State.Idle; i.tags.join("/") }, _ => "wrong" }
+    expect out == "work 1/3"
+}
+test "nested changes" {
+    var b = Box { items: [make(1), make(2)], label: "l{1}" }
+    let before = b
+    b.items[0].tags[1] = "new"
+    b.items[1].name += "?"
+    b.items.push(pick(b, 0))
+    b.items[0] = b.items[1]
+    expect before.items[0].tags[1] == "b1" and before.items[1].name == "item 2" and before.items.len == 2
+    expect b.items[2].tags[1] == "new" and b.items[0].name == "item 2?" and b.items[1].name == "item 2?"
+    expect make(7).tags[1] == "b7" and make(8).name == "item 8" and [make(3), make(4)][1].tags[0] == "a4"
+}
+test "errors release what was already built" {
+    expect (chain(2) catch "no") == "x2|held 2!|y2held 1!|held 2!"
+    expect (chain(3) catch why { why + "." }) == "too big: held 3."
+    for i in 0..5 {
+        let t = risky(i) catch "skip"
+        if i == 4 { break }
+        expect t.len > 3
+    }
+    let list = [(risky(9) catch "f{9}"), "g{8}"]
+    expect list.join("") == "f9g8"
+}
+test "text shares and grows" {
+    var s = ""
+    for i in 0..1000 { s += "{i % 10}" }
+    let head = s.slice(0, 5)
+    s += "end"
+    s += s
+    expect s.len == 2006 and head == "01234" and s.slice(1000, 1003) == "end"
+    let words = " a b  c ".trim().split(" ")
+    s = words[3] + words[0]
+    expect s == "ca"
+}
+test "a chain of a million links" {
+    var c = Chain.End
+    for i in 0..1000000 { c = Chain.Link(i, c) }
+    var kept = c
+    c = Chain.End
+    match kept { Link(n, rest) => { kept = rest; expect n == 999999 }, End => { expect false } }
+    match kept { Link(n, rest) => { expect n == 999998 }, End => { expect false } }
+}
+test "a deep tree of lists" {
+    var t = Tree.Node("leaf", [])
+    for i in 0..1000 { t = Tree.Node("n", [t]) }
+    let small = t
+    for i in 0..100000 { t = Tree.Node("n", [t]) }
+    t = Tree.Node("ab", [t, small, t])
+    match t { Node(name, kids) => { expect kids.len == 3 and size(kids[1]) == 1004 } }
+}
+test "lists of lists" {
+    var g = [["{0}"; 3]; 3]
+    let row = g[1]
+    g[1][1] = "x"
+    g[2] = g[1]
+    g[2].push("y")
+    expect row[1] == "0" and g[0][1] == "0" and g[1].len == 3 and g[2].len == 4 and g[2][1] == "x"
+    for r in g { for cell in r { expect cell.len == 1 } }
+    while g.len > 1 { let gone = g.pop(); expect gone.len > 2 }
+}
+test "secrets are released too" uses secrets {
+    let s = secret("pass{1}")
+    let l = [s, s]
+    expect expose(l[1]) == "pass1" and expose(s).len == 5
+}

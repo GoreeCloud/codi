@@ -1,0 +1,26 @@
+// Behaves like a small service: parse, store, look up and discard, for a fixed time.
+struct Entry { key: Text, tags: List[Text], hits: Int }
+fn parse(line: Text) -> Entry! {
+    let parts = line.split("=")
+    if parts.len != 2 { fail "bad line: {line}" }
+    return Entry { key: parts[0], tags: parts[1].split(","), hits: 0 }
+}
+fn main() uses io, clock {
+    let end = clock_ms() + 60000
+    var store: List[Entry] = []
+    var n = 0
+    var bad = 0
+    while clock_ms() < end {
+        for i in 0..1000 {
+            n += 1
+            let e = parse(if n % 7 == 0 { "broken {n}" } else { "key{n}=a{n},b,c{n % 13}" }) catch why { bad += why.len; continue }
+            if store.len < 5000 { store.push(e) } else {
+                let at = n % 5000
+                store[at].hits += 1
+                store[at].tags.push(e.key)
+                if store[at].tags.len > 20 { store[at] = e }
+            }
+        }
+    }
+    print("{n} lines, {store.len} kept, {bad} error bytes")
+}

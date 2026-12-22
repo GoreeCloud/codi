@@ -1,29 +1,29 @@
 {
  "fib": {
-  "Codi native": 1.033,
-  "Codi web (Node)": 1.539,
-  "C (gcc -O2)": 0.354,
-  "Rust (-O, overflow checks on)": 1.02,
-  "Go": 1.085,
-  "Node.js": 1.999,
-  "Python": 21.961
+  "Codi native": 1.079,
+  "Codi web (Node)": 1.574,
+  "C (gcc -O2)": 0.358,
+  "Rust (-O, overflow checks on)": 1.053,
+  "Go": 1.095,
+  "Node.js": 2.02,
+  "Python": 22.808
  },
  "sieve": {
-  "Codi native": 0.238,
-  "Codi web (Node)": 0.425,
-  "C (gcc -O2)": 0.219,
-  "Rust (-O, overflow checks on)": 0.216,
-  "Go": 0.256,
-  "Node.js": 0.299,
-  "Python": 11.533
+  "Codi native": 0.185,
+  "Codi web (Node)": 0.394,
+  "C (gcc -O2)": 0.184,
+  "Rust (-O, overflow checks on)": 0.181,
+  "Go": 0.183,
+  "Node.js": 0.27,
+  "Python": 8.354
  },
  "nbody": {
-  "Codi native": 0.221,
-  "Codi web (Node)": 0.412,
+  "Codi native": 0.22,
+  "Codi web (Node)": 0.465,
   "C (gcc -O2)": 0.215,
-  "Rust (-O, overflow checks on)": 0.177,
-  "Go": 0.491,
-  "Node.js": 0.335,
-  "Python": 14.696
+  "Rust (-O, overflow checks on)": 0.175,
+  "Go": 0.489,
+  "Node.js": 0.347,
+  "Python": 14.416
  }
 }
