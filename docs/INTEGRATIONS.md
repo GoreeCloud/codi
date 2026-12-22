@@ -1,0 +1,14 @@
+# Integrations
+
+None are implemented. A compiler has no user accounts and sends no telemetry.
+
+| Platform | Planned role |
+| --- | --- |
+| GoreeCloud UI | Playground and documentation site; later, components that call Codi logic directly |
+| GoreeCloud Mesh | Typed service contracts that generate clients |
+| GoreeCloud Identity | Sign-in for a private package registry only; the compiler works without it |
+| Open Sync | Optional editor and playground settings; synced data types in the library |
+| Wardveil | Reads permission manifests; blocks releases that gain unapproved powers |
+| GoreeShield | `Secret` and planned `Personal` types for private data |
+
+Third-party tools used at build time: a C compiler, and clang with wasm-ld for the web.

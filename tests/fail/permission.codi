@@ -1,0 +1,3 @@
+// expect: needs permission to read and write files
+fn save(t: Text) -> ! { try write_file("x", t) }
+fn main() {}

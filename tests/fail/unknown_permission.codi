@@ -1,0 +1,2 @@
+// expect: there is no permission named `camera`
+fn main() uses camera {}

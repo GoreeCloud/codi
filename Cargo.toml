@@ -1,0 +1,15 @@
+[package]
+name = "codi"
+version = "0.0.1"
+edition = "2021"
+description = "Codi: GoreeCloud's default programming language (stage-0 bootstrap compiler)"
+license = "Apache-2.0 WITH LLVM-exception"
+repository = "https://github.com/GoreeCloud/codi"
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"

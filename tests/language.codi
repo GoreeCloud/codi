@@ -1,0 +1,126 @@
+struct Point { x: Int, y: Int }
+struct Grid { cells: List[List[Int]], name: Text }
+enum Tree { Leaf, Node(Tree, Int, Tree) }
+enum Level { Low, High }
+enum Holder { Items(List[Int]), None }
+const LIMIT = 10
+
+fn insert(t: Tree, v: Int) -> Tree = match t {
+    Leaf => Tree.Node(Tree.Leaf, v, Tree.Leaf)
+    Node(l, x, r) => if v < x { Tree.Node(insert(l, v), x, r) } else { Tree.Node(l, x, insert(r, v)) }
+}
+fn walk(t: Tree) -> List[Int] {
+    var out: List[Int] = []
+    match t {
+        Leaf => {}
+        Node(l, x, r) => {
+            for a in walk(l) { out.push(a) }
+            out.push(x)
+            for b in walk(r) { out.push(b) }
+        }
+    }
+    return out
+}
+fn same(l: List[Int]) -> List[Int] = l
+fn items(h: Holder) -> List[Int] = match h { Items(xs) => xs, None => [] }
+fn half(n: Int) -> Int! {
+    if n % 2 != 0 { fail "{n} is odd" }
+    return n / 2
+}
+fn quarter(n: Int) -> Int! = half(try half(n))
+fn grade(n: Int) -> Text = if n > 90 { "A" } else if n > 50 { "B" } else { "C" }
+fn first_big(l: List[Int]) -> Int {
+    for x in l { if x > LIMIT { return x } }
+    return -1
+}
+fn note(l: Text, n: Int) -> Int uses io { print("  note {l}"); return n }
+fn pair(a: Int, b: Int) -> Int = a * 100 + b
+
+test "numbers" {
+    expect 7 / 2 == 3
+    expect -7 / 2 == -3
+    expect -7 % 3 == -1
+    expect 2 + 3 * 4 == 14
+    expect (1 << 10) == 1024
+    expect (0xff & 0b1010) == 10
+    expect wrap_add(9223372036854775807, 1) == -9223372036854775807 - 1
+    expect to_int(3.99) == 3
+    expect sqrt(16.0) == 4.0
+}
+test "number text" {
+    expect text(0.1 + 0.2) == "0.30000000000000004"
+    expect text(5.0) == "5.0"
+    expect text(-0.5) == "-0.5"
+    expect text(1234567.0) == "1234567.0"
+    expect text(100000000000000000000.0) == "100000000000000000000.0"
+    expect text(0.00001) == "0.00001"
+    expect text(-9223372036854775807 - 1) == "-9223372036854775808"
+}
+test "text" {
+    let s = "  a,b,,c "
+    expect s.trim().split(",").len == 4
+    expect s.trim().split(",").join("-") == "a-b--c"
+    expect "naïve café".find("café") == 7
+    expect "abc" < "abd"
+    expect "{1 + 1} \{ok\} {"in{"ner"}"}" == "2 \{ok\} inner"
+    expect "hello".slice(1, 3) == "el"
+}
+test "lists are values" {
+    var a = [1, 2, 3]
+    let b = a
+    a.push(4)
+    a[0] = 99
+    expect b.len == 3 and b[0] == 1
+    var c = same(b)
+    c[1] = 50
+    expect b[1] == 2
+    var g = Grid { cells: [[0; 3]; 3], name: "g" }
+    let before = g
+    g.cells[1][1] = 7
+    g.cells[2][0] += 5
+    expect before.cells[1][1] == 0 and g.cells[1][1] == 7 and g.cells[0][1] == 0 and g.cells[2][0] == 5
+    let h = Holder.Items([1, 2])
+    var got = items(h)
+    got[0] = 9
+    expect items(h)[0] == 1
+    expect a.pop() == 4 and a.len == 3
+}
+test "trees" {
+    var t = Tree.Leaf
+    for v in [5, 2, 8, 1, 9, 3] { t = insert(t, v) }
+    expect text(walk(t).len) == "6"
+    expect walk(t)[0] == 1 and walk(t)[5] == 9
+}
+test "errors" {
+    expect (quarter(12) catch 0) == 3
+    expect (quarter(6) catch -1) == -1
+    let why = "{quarter(6) catch e { expect e == "3 is odd"; 77 }}"
+    expect why == "77"
+    expect ("12x".parse_int() catch 5) == 5
+    expect ("9223372036854775808".parse_int() catch 5) == 5
+    expect ("-9223372036854775808".parse_int() catch 5) == -9223372036854775807 - 1
+}
+test "choices" {
+    expect grade(95) == "A" and grade(60) == "B" and grade(1) == "C"
+    let n = match "two" { "one" => 1, "two" => 2, _ => 0 }
+    expect n == 2
+    expect Level.Low != Level.High
+    expect first_big([1, 5, 30, 40]) == 30 and first_big([]) == -1
+    expect not (1 > 2) or false
+}
+test "loops" {
+    var n = 0
+    while true { n += 1; if n == 5 { continue }; if n > 9 { break } }
+    expect n == 10
+    var s = 0
+    for i in 0..5 { for j in i..5 { s += i * j } }
+    expect s == 65
+    var p = Point { x: 1, y: 2 }
+    let q = p
+    p.x += 10
+    expect p.x == 11 and q.x == 1
+}
+test "arguments run left to right" uses io {
+    expect pair(note("one", 1), note("two", 2)) == 102
+    expect note("three", 3) - note("four", 4) == -1
+}

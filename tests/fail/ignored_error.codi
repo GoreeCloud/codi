@@ -1,0 +1,3 @@
+// expect: this can fail, and the error is not handled
+fn main() uses io { let n = "12".parse_int()
+    print(n) }

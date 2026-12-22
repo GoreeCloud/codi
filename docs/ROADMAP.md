@@ -1,0 +1,15 @@
+# Roadmap
+
+Phases end at gates, not dates.
+
+1. **Stage 0: prove the core (current).** Gate: suite passes on native and web. Met on 2026-12-22 in a local run; hosted CI still has to confirm it.
+2. **Usable for tools.** Memory release, modules, generics, maps, formatter. Gate: one UCLI tool rewritten in Codi matches the Python version's tests.
+3. **Shared libraries.** C ABI, Kotlin and TypeScript bindings, packages. Gate: the GoreeMark parser runs from one source on Android, web and Linux.
+4. **Services.** Concurrency, networking, TLS through a qualified library, PostgreSQL and SQLite. Gate: a non-critical service runs 30 days beside its existing version.
+5. **Interfaces.** Bindings that let GC UI and the approved UI frameworks call Codi logic. Those frameworks keep drawing the screens. Gate: accessibility checks pass on each platform.
+6. **Self-hosting and 1.0.** Gate: reproducible bootstrap, security review, written compatibility promise.
+
+## Decisions, 2026-12-22
+
+- Codi is the default language beneath the interface: shared logic, command-line tools and services. Approved UI frameworks keep drawing the screens.
+- Working products are not rewritten until the matching gate passes. First adopters: one UCLI tool, then the GoreeMark parser.

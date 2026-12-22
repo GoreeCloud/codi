@@ -1,0 +1,46 @@
+#!/bin/sh
+# Runs the whole stage-0 suite: language tests, rejected programs, traps, and native/web parity.
+cd "$(dirname "$0")/.." || exit 2
+C=target/release/codi; T=$(mktemp -d); bad=0; n=0
+ok() { n=$((n+1)); if [ "$1" = 0 ]; then echo "ok    $2"; else echo "FAIL  $2"; bad=$((bad+1)); fi; }
+$C test tests/language.codi > "$T/o" 2>&1; ok $? "language tests"; grep FAIL -A1 "$T/o"
+for f in tests/fail/*.codi; do
+  want=$(sed -n '1s/^\/\/ expect: //p' "$f"); out=$($C check "$f" 2>&1); r=$?
+  [ $r = 1 ] && printf '%s' "$out" | grep -qF -- "$want"; ok $? "rejects $(basename "$f" .codi)"
+done
+trap_() { printf '%s\n' "$2" > "$T/t.codi"; out=$($C run "$T/t.codi" 2>&1); r=$?; [ $r = 101 ] && printf '%s' "$out" | grep -qF "$1"; ok $? "stops on $1"; }
+trap_ "integer overflow" 'fn main() uses io { var n = 9223372036854775807
+ n += 1
+ print(n) }'
+trap_ "division by zero" 'fn main() uses io { let z = 0
+ print(1 / z) }'
+trap_ "index outside the list" 'fn main() uses io { let a = [1]
+ print(a[3]) }'
+{ printf 'fn main() uses io { print('; head -c 20000 /dev/zero | tr '\0' '('; printf 1; head -c 20000 /dev/zero | tr '\0' ')'; printf ') }\n'; } > "$T/d.codi"
+$C check "$T/d.codi" 2>&1 | grep -q "nested too deeply"; ok $? "20,000 nested brackets give an error, not a crash"
+for i in $(seq 1 20000); do printf '1 + '; done > "$T/l"; { printf 'fn main() uses io { print('; cat "$T/l"; printf '1) }\n'; } > "$T/l.codi"; [ "$($C check "$T/l.codi" 2>&1 | cut -c1-3)" = "ok:" ]; ok $? "a 20,001-term sum is accepted"
+for f in hello tour; do
+  $C run examples/$f.codi > "$T/n" 2>&1; $C build examples/$f.codi --target web -o "$T/$f.wasm" > /dev/null && node "$T/$f.mjs" > "$T/w" 2>&1
+  cmp -s "$T/n" "$T/w"; ok $? "native and web agree: $f"
+done
+$C test tests/language.codi 2>&1 | grep -v 'test(s) run' > "$T/n"; $C build tests/language.codi --tests --target web -o "$T/lang.wasm" > /dev/null; node "$T/lang.mjs" > "$T/w" 2>&1
+cmp -s "$T/n" "$T/w"; ok $? "native and web agree: language tests"
+cat > "$T/m.codi" <<'X'
+fn main() uses io {
+    var s = 88172645463325252
+    var h = 0
+    for i in 0..200000 {
+        s = wrap_add(wrap_mul(s, 6364136223846793005), 1442695040888963407)
+        let k = (s >> 58) & 31
+        let a = (s >> (33 + k % 30)) * (1 - 2 * (i & 1))
+        let b = (s << 13) >> (64 - (62 - (30 - k % 30)) + 1 )
+        h = wrap_add(wrap_mul(h, 31), a * (b % 3 + 1) / 3)
+        h = h ^ (4611686018427387 * (i % 1999) - 1)
+    }
+    print(h)
+}
+X
+$C run "$T/m.codi" > "$T/n" 2>&1; $C build "$T/m.codi" --target web -o "$T/m.wasm" >/dev/null; node "$T/m.mjs" > "$T/w" 2>&1
+cmp -s "$T/n" "$T/w" && ! grep -q stopped "$T/n"; ok $? "native and web agree: 400,000 checked multiplications ($(cat "$T/n"))"
+printf 'fn main() uses io { let a = 3037000500\n print(a * a) }' > "$T/o.codi"; $C build "$T/o.codi" --target web -o "$T/o.wasm" >/dev/null; node "$T/o.mjs" 2>&1 | grep -q "integer overflow"; ok $? "web stops on integer overflow"
+rm -rf "$T"; echo "$n checks, $bad failed"; [ $bad = 0 ]
