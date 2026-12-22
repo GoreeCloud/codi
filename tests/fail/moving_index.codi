@@ -1,0 +1,3 @@
+// expect: this position changes the list it points into
+fn main() { var a = [[1], [2]]
+    a[{ a.push([3]); 0 }][0] = 5 }

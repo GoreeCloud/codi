@@ -4,6 +4,14 @@ cd "$(dirname "$0")/.." || exit 2
 C=target/release/codi; T=$(mktemp -d); bad=0; n=0
 ok() { n=$((n+1)); if [ "$1" = 0 ]; then echo "ok    $2"; else echo "FAIL  $2"; bad=$((bad+1)); fi; }
 $C test tests/language.codi > "$T/o" 2>&1; ok $? "language tests"; grep FAIL -A1 "$T/o"
+mem() { "$@" > "$T/o" 2>&1 && grep -q "memory: all released" "$T/o"; }
+mem $C test tests/language.codi --check-memory; ok $? "language tests release all memory"
+mem $C test tests/memory.codi --check-memory; ok $? "memory tests release all memory"; grep -E 'FAIL|LEAK' -A1 "$T/o"
+mem $C run examples/tour.codi --check-memory; ok $? "tour releases all memory"
+if echo 'int main(void){return 0;}' > "$T/a.c" && gcc -fsanitize=address,undefined "$T/a.c" -o "$T/a" 2>/dev/null; then
+  CODI_CC=gcc CODI_CFLAGS="-fsanitize=address,undefined -fno-sanitize-recover=all -O1" $C test tests/memory.codi > "$T/o" 2>&1; ok $? "memory tests are clean under the address sanitizer"
+fi
+ROOT=$(pwd); (cd "$T" && python3 "$ROOT/tests/fuzz.py" "${CODI_FUZZ:-40}" "${CODI_SEED:-1}" > "$T/f" 2>&1); ok $? "$(tail -1 "$T/f")"; grep -A6 FAIL "$T/f"
 for f in tests/fail/*.codi; do
   want=$(sed -n '1s/^\/\/ expect: //p' "$f"); out=$($C check "$f" 2>&1); r=$?
   [ $r = 1 ] && printf '%s' "$out" | grep -qF -- "$want"; ok $? "rejects $(basename "$f" .codi)"
@@ -25,6 +33,7 @@ for f in hello tour; do
 done
 $C test tests/language.codi 2>&1 | grep -v 'test(s) run' > "$T/n"; $C build tests/language.codi --tests --target web -o "$T/lang.wasm" > /dev/null; node "$T/lang.mjs" > "$T/w" 2>&1
 cmp -s "$T/n" "$T/w"; ok $? "native and web agree: language tests"
+$C build tests/memory.codi --tests --target web --check-memory -o "$T/mem.wasm" > /dev/null; mem node "$T/mem.mjs"; ok $? "web build releases all memory"
 cat > "$T/m.codi" <<'X'
 fn main() uses io {
     var s = 88172645463325252

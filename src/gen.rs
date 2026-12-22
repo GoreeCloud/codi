@@ -1,4 +1,9 @@
 //! Type, permission and exhaustiveness checks plus C generation, in one pass per function.
+//!
+//! Ownership: a generated value is either *borrowed* (it names storage that outlives its use) or *owned*
+//! (the receiver must release it). Text, lists and boxed enum values are counted. `own` turns a value into
+//! an owned one; owned values that are only looked at go into a temporary that releases itself. Lists copy
+//! their storage on the first change after sharing, so `let b = a` is cheap and still independent.
 use crate::ast::*;
 use crate::lexer::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -9,9 +14,13 @@ pub const EFFECTS: &[(&str, &str)] = &[("io", "print to the console"), ("fs", "r
 
 struct Var { c: String, ty: Type, mutable: bool, owned: bool }
 struct Sig { params: Vec<Type>, ret: Type, uses: Vec<String> }
-/// A generated value. `place`: it names existing storage (Some(true) = a local this function owns).
+/// A generated value. `place`: borrowed from existing storage (Some(true) = a local this function owns). None: owned.
 struct V { code: String, ty: Type, place: Option<bool>, fx: bool }
 fn v(code: impl Into<String>, ty: Type) -> V { V { code: code.into(), ty, place: None, fx: false } }
+/// A borrowed value with no storage of its own, such as text built into the program.
+fn lit(code: impl Into<String>, ty: Type) -> V { V { code: code.into(), ty, place: Some(false), fx: false } }
+/// An operand. `owned`: release after use. `take`: the result keeps it.
+struct A { code: String, ty: Type, fx: bool, owned: bool, take: bool }
 fn vfx(code: impl Into<String>, ty: Type) -> V { V { code: code.into(), ty, place: None, fx: true } }
 
 #[derive(Default)]
@@ -19,7 +28,7 @@ pub struct Gen {
     structs: HashMap<String, Vec<(String, Type)>>, enums: HashMap<String, Vec<(String, Vec<Type>)>>,
     consts: HashMap<String, (Type, String)>, funcs: HashMap<String, Sig>,
     types: BTreeSet<Type>, scopes: Vec<HashMap<String, Var>>, n: usize,
-    ret: Option<Type>, uses: Vec<String>, seen_uses: BTreeSet<String>, loops: usize, frozen: Vec<String>, fname: String,
+    ret: Option<Type>, uses: Vec<String>, seen_uses: BTreeSet<String>, loops: usize, frozen: Vec<String>, changed: Vec<String>, shared: BTreeSet<String>, indexed: BTreeSet<String>, fname: String,
     pub calls: BTreeMap<String, Vec<(String, usize)>>, pub reach: BTreeMap<String, Vec<(String, String, usize)>>,
     pub warnings: Vec<Error>,
 }
@@ -55,12 +64,12 @@ pub fn compile(p: &Program, tests: bool) -> Result<Output, Vec<Error>> {
     }
     if !errs.is_empty() { errs.sort_by_key(|e| (e.pos.line, e.pos.col)); return Err(errs); }
     let entry = if tests {
-        format!("static int ct_test(const char *name, ty_FN r) {{\n  int64_t n = 0; while (name[n]) n++;\n  ct_text parts[4] = {{ r.e ? CT_T(\"FAIL  \") : CT_T(\"ok    \"), {{ name, n }}, r.e ? CT_T(\"\\n        \") : CT_T(\"\"), r.e ? *r.e : CT_T(\"\") }};\n  ct_print(ct_cat(4, parts)); return r.e != 0;\n}}\n#ifdef __wasm__\n__attribute__((export_name(\"codi_main\")))\n#endif\nint main(void) {{\n  int failed = 0;\n{test_calls}  ct_host_exit(failed ? 1 : 0);\n}}\n")
+        format!("static int ct_test(const char *name, ty_FN r) {{\n  int64_t n = 0; while (name[n]) n++;\n  ct_text parts[4] = {{ r.e ? CT_T(\"FAIL  \") : CT_T(\"ok    \"), {{ name, n, 0 }}, r.e ? CT_T(\"\\n        \") : CT_T(\"\"), r.e ? *r.e : CT_T(\"\") }};\n  CT_CLEAN(drop_T) ct_text t = ct_cat(4, parts); ct_print(t); if (!r.e) return 0; CT_CLEAN(drop_T) ct_text e = ct_take_error(r.e); return 1;\n}}\n#ifdef __wasm__\n__attribute__((export_name(\"codi_main\")))\n#endif\nint main(void) {{\n  int failed = 0;\n{test_calls}  ct_memory_report(); ct_host_exit(failed ? 1 : 0);\n}}\n")
     } else {
         let Some(m) = p.funcs.iter().find(|f| f.name == "main" && !f.is_test) else { return Err(vec![Error { pos: Pos { line: 1, col: 1 }, msg: "this program has no `main` function".into(), hint: Some("add `fn main() uses io { ... }`".into()) }]) };
         if !m.params.is_empty() || !matches!(&m.ret, Type::Nothing) && m.ret != Type::Fallible(Box::new(Type::Nothing)) { return Err(vec![Error { pos: m.pos, msg: "`main` takes no parameters and returns nothing or `!`".into(), hint: None }]); }
         let run = if m.ret == Type::Nothing { "  fn_main();\n".to_string() } else { "  ty_FN r = fn_main();\n  if (r.e) { ct_text p[3] = { CT_T(\"codi: error: \"), *r.e, CT_T(\"\\n\") }; ct_text t = ct_cat(3, p); ct_host_write(2, t.p, t.len); ct_host_exit(1); }\n".into() };
-        format!("#ifdef __wasm__\n__attribute__((export_name(\"codi_main\"))) void ct_entry(void) {{\n{run}}}\n#else\nint main(void) {{\n{run}  ct_host_exit(0);\n}}\n#endif\n")
+        format!("#ifdef __wasm__\n__attribute__((export_name(\"codi_main\"))) void ct_entry(void) {{\n{run}  ct_memory_report();\n}}\n#else\nint main(void) {{\n{run}  ct_memory_report(); ct_host_exit(0);\n}}\n#endif\n")
     };
     g.types.insert(Type::Fallible(Box::new(Type::Nothing)));
     let types = match g.emit_types(p) { Ok(t) => t, Err(e) => return Err(vec![e]) };
@@ -82,6 +91,7 @@ impl Gen {
         }
         for (_, f, pos) in &p.structs { for (_, t) in f { self.know(t, *pos)?; } }
         for (_, vs, pos) in &p.enums { for (_, ts) in vs { for t in ts { self.know(t, *pos)?; } } }
+        for (n, f, pos) in &p.structs { if f.iter().any(|(_, t)| self.struct_loop(t, n, &mut BTreeSet::new())) { return hint(*pos, format!("`{n}` contains itself, so it would never end"), "put the inner value in a List or an enum variant"); } }
         for (n, e, pos) in &p.consts {
             let (t, c) = match &e.kind { Kind::Int(i) => (Type::Int, int_lit(*i)), Kind::Float(f) => (Type::Float, format!("({f:?})")), Kind::Bool(b) => (Type::Bool, b.to_string()),
                 Kind::Text(ps) => match &ps[..] { [Part::Lit(s)] => (Type::Text, format!("CT_T({})", cstr(s))), _ => return err(e.pos, "a constant can't contain `{ }`") },
@@ -107,10 +117,40 @@ impl Gen {
         if let Type::Secret(_) = t { return Ok(()); }
         self.types.insert(plain(t)); Ok(())
     }
-    fn needs_copy(&self, t: &Type) -> bool {
-        match t { Type::List(_) => true, Type::Secret(t) => self.needs_copy(t), Type::User(n) => self.structs.get(n).map_or(false, |f| f.iter().any(|(_, t)| !matches!(t, Type::User(m) if m == n) && self.needs_copy(t))), _ => false }
+    /// Does this type hold counted storage?
+    fn managed(&self, t: &Type) -> bool {
+        match t { Type::Text | Type::List(_) => true, Type::Secret(t) => self.managed(t),
+            Type::User(n) => match self.structs.get(n) { Some(f) => f.iter().any(|(_, t)| self.managed(t)), None => self.enums.get(n).map_or(false, |vs| vs.iter().any(|(_, ts)| ts.iter().any(|t| self.boxed(t, n) || self.managed(t)))) }, _ => false }
     }
-    fn own(&self, x: &V) -> String { if x.place.is_some() && self.needs_copy(&x.ty) { format!("copy_{}({})", mangle(&x.ty), x.code) } else { x.code.clone() } }
+    fn holds_list(&self, t: &Type, seen: &mut BTreeSet<String>) -> bool {
+        match t { Type::List(_) => true, Type::Secret(t) | Type::Fallible(t) => self.holds_list(t, seen),
+            Type::User(n) => seen.insert(n.clone()) && (self.structs.get(n).map_or(false, |f| f.iter().any(|(_, t)| self.holds_list(t, seen))) || self.enums.get(n).map_or(false, |vs| vs.iter().any(|(_, ts)| ts.iter().any(|t| self.holds_list(t, seen))))), _ => false }
+    }
+    fn dup(&mut self, code: &str, t: &Type) -> String {
+        if !self.managed(t) { return code.into(); }
+        self.shared.insert(code.into()); format!("dup_{}({code})", mangle(t))
+    }
+    fn own(&mut self, x: &V) -> String { if x.place.is_some() { self.dup(&x.code, &x.ty) } else { x.code.clone() } }
+    fn look(&self, x: &V) -> A { A { code: x.code.clone(), ty: x.ty.clone(), fx: x.fx, owned: x.place.is_none() && self.managed(&x.ty), take: false } }
+    fn give(&mut self, x: &V) -> A { A { code: self.own(x), ty: x.ty.clone(), fx: x.fx, owned: false, take: self.managed(&x.ty) } }
+    /// Declares a variable that releases its value when it goes out of scope.
+    fn decl(&self, t: &Type) -> String { if self.managed(t) { format!("CT_CLEAN(drop_{}) {}", mangle(t), ctype(t)) } else { ctype(t) } }
+    /// If anything generated since `mark` changes the variable that `x` borrows from, hold on to `x` first.
+    fn guard(&mut self, e: &Expr, x: &mut V, mark: usize) {
+        if x.place.is_none() || !self.managed(&x.ty) { return; }
+        if let Some(r) = self.root(e) { if self.changed[mark..].contains(&r) { *x = vfx(self.dup(&x.code.clone(), &x.ty.clone()), x.ty.clone()); } }
+    }
+    /// Uniqueness checks on a local list are only needed if its storage may be shared; that is known at the end.
+    fn settle(&self, body: &str) -> String {
+        let mut o = String::with_capacity(body.len()); let mut rest = body;
+        while let Some(i) = rest.find(['\u{1}', '\u{2}']) {
+            let at_use = rest.as_bytes()[i] == 1; o.push_str(&rest[..i]); rest = &rest[i + 1..];
+            let j = rest.find('\u{3}').unwrap(); let k = rest.find('\u{4}').unwrap(); let v = &rest[..j];
+            if if at_use { self.shared.contains(v) } else { !self.shared.contains(v) && self.indexed.contains(v) } { o.push_str(&rest[j + 1..k]); }
+            rest = &rest[k + 1..];
+        }
+        o.push_str(rest); o
+    }
     fn tmp(&mut self) -> String { self.n += 1; format!("t{}", self.n) }
 
     // ---- layout ----
@@ -124,33 +164,54 @@ impl Gen {
         let (mut fwd, mut defs, mut fns) = (String::new(), String::new(), String::new());
         for (n, ..) in p.structs.iter() { self.types.insert(Type::User(n.clone())); }
         for (n, ..) in p.enums.iter() { self.types.insert(Type::User(n.clone())); }
-        for (n, f, pos) in &p.structs { if f.iter().any(|(_, t)| self.struct_loop(t, n, &mut BTreeSet::new())) { return hint(*pos, format!("`{n}` contains itself, so it would never end"), "put the inner value in a List or an enum variant"); } }
         let all: Vec<Type> = self.types.iter().filter(|t| matches!(t, Type::List(_) | Type::Fallible(_) | Type::User(_))).cloned().collect();
-        for t in &all { let c = ctype(t); let _ = writeln!(fwd, "typedef struct {c} {c};"); }
+        for t in &all { let c = ctype(t); let _ = writeln!(fwd, "typedef struct {c} {c};"); if let Type::User(_) = t { let m = mangle(t); let _ = writeln!(fwd, "typedef struct box_{m} box_{m};"); } }
         let mut done = BTreeSet::new();
         for t in &all { self.define(t, &mut done, &mut defs); }
-        for t in &all { if self.needs_copy(t) { let _ = writeln!(fns, "static {0} copy_{1}({0} v);", ctype(t), mangle(t)); } }
+        for t in &all { if let Type::User(_) = t { let _ = writeln!(defs, "struct box_{0} {{ int64_t rc; {1} v; }};", mangle(t), ctype(t)); } }
+        for t in &all { if self.managed(t) { let _ = writeln!(fns, "static {0} dup_{1}({0} v);\nstatic void drop_{1}({0} *v);", ctype(t), mangle(t)); } }
         for t in &all {
             let (c, m) = (ctype(t), mangle(t));
             match t {
                 Type::List(e) => {
-                    let (ec, one) = (ctype(e), if self.needs_copy(e) { format!("copy_{}(v.d[i])", mangle(e)) } else { "v.d[i]".into() });
-                    let _ = writeln!(fns, "static {c} new_{m}(int64_t n, int l) {{ return ({c}){{ ct_alloc(ct_count(n, sizeof({ec}), l)), n, n }}; }}");
-                    if one == "v.d[i]" { let _ = writeln!(fns, "static {c} copy_{m}({c} v) {{ {c} r = new_{m}(v.len, 0); if (v.len) memcpy(r.d, v.d, (size_t)v.len * sizeof({ec})); return r; }}"); }
-                    else { let _ = writeln!(fns, "static {c} copy_{m}({c} v) {{ {c} r = new_{m}(v.len, 0); for (int64_t i = 0; i < v.len; i++) r.d[i] = {one}; return r; }}"); }
-                    let _ = writeln!(fns, "static ct_unit push_{m}({c} *l, {ec} x) {{ if (l->len == l->cap) {{ int64_t cap = l->cap ? l->cap * 2 : 4; {ec} *d = ct_alloc(ct_count(cap, sizeof({ec}), 0)); if (l->len) memcpy(d, l->d, (size_t)l->len * sizeof({ec})); l->d = d; l->cap = cap; }} l->d[l->len++] = x; return 0; }}");
+                    let (ec, em, deep) = (ctype(e), mangle(e), self.managed(e));
+                    let one = if deep { format!("dup_{em}(l->d[i])") } else { "l->d[i]".into() };
+                    let _ = writeln!(fns, "static {c} new_{m}(int64_t cap, int l) {{ if (!cap) return ({c}){{ 0 }}; {ec} *d = ({ec} *)((char *)ct_alloc(ct_count(cap, sizeof({ec}), l) + 16) + 16); CT_RC(d) = 1; return ({c}){{ d, 0, cap }}; }}");
+                    let _ = writeln!(fns, "static inline {c} dup_{m}({c} v) {{ if (v.d) CT_RC(v.d)++; return v; }}");
+                    let _ = writeln!(fns, "static void kill_{m}(void *p, int64_t len) {{ {}ct_free((char *)p - 16); }}", if deep { format!("{ec} *d = p; for (int64_t i = 0; i < len; i++) drop_{em}(&d[i]); ") } else { String::new() });
+                    let _ = writeln!(fns, "static inline void drop_{m}({c} *l) {{ if (l->d && --CT_RC(l->d) == 0) {}; }}", if deep { format!("ct_kill(kill_{m}, l->d, l->len)") } else { format!("kill_{m}(l->d, 0)") });
+                    let _ = writeln!(fns, "static __attribute__((noinline)) void split_{m}({c} *l) {{ {c} r = new_{m}(l->len, 0); for (int64_t i = 0; i < l->len; i++) r.d[i] = {one}; r.len = l->len; drop_{m}(l); *l = r; }}");
+                    let _ = writeln!(fns, "static inline void uniq_{m}({c} *l) {{ if (l->d && __builtin_expect(CT_RC(l->d) != 1, 0)) split_{m}(l); }}");
+                    let _ = writeln!(fns, "static ct_unit push_{m}({c} *l, {ec} x) {{ uniq_{m}(l); if (l->len == l->cap) {{ int64_t cap = l->cap ? l->cap * 2 : 4, n = ct_count(cap, sizeof({ec}), 0) + 16; char *b = ct_realloc(l->d ? (char *)l->d - 16 : NULL, n); if (!l->d) *(int64_t *)b = 1; l->d = ({ec} *)(b + 16); l->cap = cap; }} l->d[l->len++] = x; return 0; }}");
                 }
                 Type::User(n) => {
-                    let _ = writeln!(fns, "static {c} *box_{m}({c} v) {{ {c} *p = ct_alloc(sizeof *p); *p = v; return p; }}");
-                    if self.needs_copy(t) { let mut b = String::new(); for (f, ft) in &self.structs[n] { if self.needs_copy(ft) { let _ = write!(b, " v.f_{f} = copy_{}(v.f_{f});", mangle(ft)); } } let _ = writeln!(fns, "static {c} copy_{m}({c} v) {{{b} return v; }}"); }
+                    let deep = self.managed(t);
+                    let _ = writeln!(fns, "static box_{m} *mk_{m}({c} v) {{ box_{m} *p = ct_alloc(sizeof *p); p->rc = 1; p->v = v; return p; }}");
+                    let _ = writeln!(fns, "static void killbox_{m}(void *p, int64_t len) {{ {}ct_free(p); }}", if deep { format!("drop_{m}(&((box_{m} *)p)->v); ") } else { String::new() });
+                    let _ = writeln!(fns, "static inline void unbox_{m}(box_{m} *p) {{ if (p && --p->rc == 0) ct_kill(killbox_{m}, p, 0); }}");
+                    if !deep { continue; }
+                    let (mut up, mut down) = (String::new(), String::new());
+                    if let Some(f) = self.structs.get(n) {
+                        for (f, ft) in f { if self.managed(ft) { let fm = mangle(ft); let _ = write!(up, " dup_{fm}(v.f_{f});"); let _ = write!(down, " drop_{fm}(&v->f_{f});"); } }
+                    } else {
+                        for (i, (_, ts)) in self.enums[n].iter().enumerate() {
+                            let (mut u, mut d) = (String::new(), String::new());
+                            for (k, ft) in ts.iter().enumerate() {
+                                let fm = mangle(ft);
+                                if self.boxed(ft, n) { let _ = write!(u, " if (v.u.v{i}.a{k}) v.u.v{i}.a{k}->rc++;"); let _ = write!(d, " unbox_{fm}(v->u.v{i}.a{k});"); }
+                                else if self.managed(ft) { let _ = write!(u, " dup_{fm}(v.u.v{i}.a{k});"); let _ = write!(d, " drop_{fm}(&v->u.v{i}.a{k});"); }
+                            }
+                            if !u.is_empty() { let _ = write!(up, " if (v.tag == {i}) {{{u} }}"); let _ = write!(down, " if (v->tag == {i}) {{{d} }}"); }
+                        }
+                    }
+                    let _ = writeln!(fns, "static {c} dup_{m}({c} v) {{{up} return v; }}\nstatic void drop_{m}({c} *v) {{{down} }}");
                 }
                 _ => {}
             }
         }
-        fns.push_str("static const ct_text *ct_fail(ct_text t) { ct_text *p = ct_alloc(sizeof *p); *p = t; return p; }\n");
         if self.types.contains(&Type::List(Box::new(Type::Text))) {
-            fns.push_str("static ty_LT ct_split(ct_text t, ct_text s, int l) { ty_LT r = { 0 }; if (!s.len) ct_trap(\"cannot split on empty text\", l); int64_t a = 0; for (int64_t i = 0; i + s.len <= t.len;) { if (memcmp(t.p + i, s.p, (size_t)s.len) == 0) { push_LT(&r, (ct_text){ t.p + a, i - a }); i += s.len; a = i; } else i++; } push_LT(&r, (ct_text){ t.p + a, t.len - a }); return r; }\n");
-            fns.push_str("static ct_text ct_join(ty_LT v, ct_text s) { int64_t n = 0, k = 0; for (int64_t i = 0; i < v.len; i++) n += v.d[i].len + (i ? s.len : 0); char *p = ct_alloc(n); for (int64_t i = 0; i < v.len; i++) { if (i) { memcpy(p + k, s.p, (size_t)s.len); k += s.len; } memcpy(p + k, v.d[i].p, (size_t)v.d[i].len); k += v.d[i].len; } return (ct_text){ p, n }; }\n");
+            fns.push_str("static ty_LT ct_split(ct_text t, ct_text s, int l) { ty_LT r = { 0 }; if (!s.len) ct_trap(\"cannot split on empty text\", l); int64_t a = 0; for (int64_t i = 0; i + s.len <= t.len;) { if (memcmp(t.p + i, s.p, (size_t)s.len) == 0) { push_LT(&r, dup_T((ct_text){ t.p + a, i - a, t.o })); i += s.len; a = i; } else i++; } push_LT(&r, dup_T((ct_text){ t.p + a, t.len - a, t.o })); return r; }\n");
+            fns.push_str("static ct_text ct_join(ty_LT v, ct_text s) { int64_t n = 0, k = 0; for (int64_t i = 0; i < v.len; i++) n += v.d[i].len + (i ? s.len : 0); ct_text r = ct_new_text(n, n); char *p = r.o->d; for (int64_t i = 0; i < v.len; i++) { if (i) { memcpy(p + k, s.p, (size_t)s.len); k += s.len; } memcpy(p + k, v.d[i].p, (size_t)v.d[i].len); k += v.d[i].len; } return r; }\n");
         }
         Ok(format!("{fwd}{defs}{fns}"))
     }
@@ -162,7 +223,7 @@ impl Gen {
         let c = ctype(t);
         let body = match t {
             Type::List(e) => format!("{} *d; int64_t len, cap;", ctype(e)),
-            Type::Fallible(e) => { self.define(&plain(e), done, out); format!("{} v; const ct_text *e;", ctype(e)) }
+            Type::Fallible(e) => { self.define(&plain(e), done, out); format!("{} v; ct_text *e;", ctype(e)) }
             Type::User(n) => if let Some(f) = self.structs.get(n) {
                 for (_, t) in f { self.define(&plain(t), done, out); }
                 f.iter().map(|(n, t)| format!("{} f_{n};", ctype(t))).collect::<Vec<_>>().join(" ") + if f.is_empty() { "char none;" } else { "" }
@@ -172,7 +233,7 @@ impl Gen {
                 let mut s = String::from("int32_t tag;");
                 if vs.iter().any(|v| !v.1.is_empty()) {
                     s += " union {";
-                    for (i, (_, ts)) in vs.iter().enumerate() { if !ts.is_empty() { let _ = write!(s, " struct {{ {} }} v{i};", ts.iter().enumerate().map(|(k, t)| format!("{} {}a{k};", ctype(t), if self.boxed(t, n) { "*" } else { "" })).collect::<Vec<_>>().join(" ")); } }
+                    for (i, (_, ts)) in vs.iter().enumerate() { if !ts.is_empty() { let _ = write!(s, " struct {{ {} }} v{i};", ts.iter().enumerate().map(|(k, t)| if self.boxed(t, n) { format!("box_{} *a{k};", mangle(t)) } else { format!("{} a{k};", ctype(t)) }).collect::<Vec<_>>().join(" ")); } }
                     s += " } u;";
                 }
                 s
@@ -185,7 +246,7 @@ impl Gen {
     // ---- functions ----
     fn func(&mut self, f: &Func, cname: &str) -> Res<(String, String)> {
         for (u, pos) in &f.uses { if !EFFECTS.iter().any(|e| e.0 == u) { return hint(*pos, format!("there is no permission named `{u}`"), format!("choose from: {}", EFFECTS.iter().map(|e| e.0).collect::<Vec<_>>().join(", "))); } }
-        self.scopes = vec![HashMap::new()]; self.loops = 0; self.frozen.clear(); self.seen_uses.clear();
+        self.scopes = vec![HashMap::new()]; self.loops = 0; self.frozen.clear(); self.changed.clear(); self.shared.clear(); self.indexed.clear(); self.seen_uses.clear();
         self.ret = Some(f.ret.clone()); self.uses = f.uses.iter().map(|u| u.0.clone()).collect();
         self.fname = if f.is_test { format!("test \"{}\"", f.name) } else { f.name.clone() };
         let mut ps = vec![];
@@ -199,7 +260,7 @@ impl Gen {
             }
         }
         for (u, pos) in &f.uses { if !self.seen_uses.contains(u) { self.warnings.push(Error { pos: *pos, msg: format!("`{}` asks for `{u}` but never needs it", self.fname), hint: Some(format!("remove `{u}` so the function holds fewer permissions")) }); } }
-        Ok((format!("{} {cname}({})", ctype(&f.ret), if ps.is_empty() { "void".into() } else { ps.join(", ") }), body))
+        Ok((format!("{} {cname}({})", ctype(&f.ret), if ps.is_empty() { "void".into() } else { ps.join(", ") }), self.settle(&body)))
     }
     fn bind(&mut self, n: &str, ty: Type, mutable: bool, owned: bool, pos: Pos) -> Res<String> {
         if n == "_" { self.n += 1; return Ok(format!("unused_{}", self.n)); }
@@ -232,7 +293,12 @@ impl Gen {
             match (&s.kind, result) {
                 (StmtKind::Expr(e), Some(r)) if i + 1 == b.len() => {
                     let x = self.expr(e, want)?; self.handled(&x, e.pos)?;
-                    if matches!(x.ty, Type::Nothing | Type::Never) { let _ = writeln!(o, "{};", x.code); } else { let _ = writeln!(o, "{r} = {};", self.own(&x)); }
+                    if matches!(x.ty, Type::Nothing | Type::Never) { let _ = writeln!(o, "{};", x.code); } else {
+                        // A local that ends with this block hands its value over instead of sharing it.
+                        let last_use = x.place == Some(true) && self.managed(&x.ty) && matches!(&e.kind, Kind::Name(n) if self.scopes.last().unwrap().contains_key(n));
+                        let c = if last_use { format!("CT_MOVE({})", x.code) } else { self.own(&x) };
+                        let _ = writeln!(o, "{r} = {c};");
+                    }
                     last = x.ty;
                 }
                 _ => last = self.stmt(s, &mut o)?,
@@ -261,17 +327,20 @@ impl Gen {
                 let x = self.value(value, ty.as_ref())?;
                 let code = self.own(&x);
                 let c = self.bind(name, x.ty.clone(), *mutable, true, s.pos)?;
-                let _ = writeln!(o, "{} {c} = {code}; (void){c};", ctype(&x.ty));
+                let _ = writeln!(o, "{} {c} = {code}; (void){c};", self.decl(&x.ty));
+                if *mutable { if let Type::List(_) = x.ty { let _ = writeln!(o, "\u{2}{c}\u{3}uniq_{}(&{c});\u{4}", mangle(&x.ty)); } }
             }
             StmtKind::Assign(t, op, e) => {
                 let (lv, ty) = self.target(t)?;
                 let x = self.value(e, Some(&ty))?;
-                let c = ctype(&ty);
-                match op {
-                    None if matches!(t.kind, Kind::Name(_)) => { let _ = writeln!(o, "{lv} = {};", self.own(&x)); }
-                    None => { let k = self.tmp(); let _ = writeln!(o, "{{ {c} {k} = {}; {lv} = {k}; }}", self.own(&x)); }
-                    Some(op) => { let (k, p) = (self.tmp(), self.tmp()); let r = self.arith(op, &v(format!("(*{p})"), ty.clone()), &v(k.clone(), ty.clone()), s.pos)?; let _ = writeln!(o, "{{ {c} {k} = {}; {c} *{p} = &{lv}; *{p} = {}; }}", x.code, r.code); }
-                }
+                let (c, m, k, p) = (ctype(&ty), mangle(&ty), self.tmp(), self.tmp());
+                let _ = match op {
+                    None if !self.managed(&ty) => if matches!(t.kind, Kind::Name(_)) { writeln!(o, "{lv} = {};", x.code) } else { writeln!(o, "{{ {c} {k} = {}; {lv} = {k}; }}", x.code) },
+                    // The new value is ready before the old one is released, because it may be made from it.
+                    None => { let own = self.own(&x); let r = writeln!(o, "{{ {} {k} = {own}; {c} *{p} = &{lv}; {c} old = *{p}; *{p} = CT_MOVE({k}); drop_{m}(&old); }}", self.decl(&ty)); if let (Kind::Name(_), Type::List(_)) = (&t.kind, &ty) { let _ = writeln!(o, "\u{2}{lv}\u{3}uniq_{m}(&{lv});\u{4}"); } r }
+                    Some("+") if ty == Type::Text => { let d = if x.place.is_none() { self.decl(&ty) } else { c }; writeln!(o, "{{ {d} {k} = {}; ct_append(&{lv}, {k}); }}", x.code) }
+                    Some(op) => { let r = self.arith(op, &v(format!("(*{p})"), ty.clone()), &v(k.clone(), ty.clone()), s.pos)?; writeln!(o, "{{ {c} {k} = {}; {c} *{p} = &{lv}; *{p} = {}; }}", x.code, r.code) }
+                };
             }
             StmtKind::Expr(e) => {
                 match &e.kind {
@@ -282,7 +351,7 @@ impl Gen {
                 }
                 let x = self.expr(e, None)?; self.handled(&x, e.pos)?;
                 if x.ty != Type::Nothing && !matches!(e.kind, Kind::Call(..) | Kind::Method(..) | Kind::Catch(..) | Kind::Try(..)) { return hint(e.pos, "this value is never used", "store it with `let`, or return it"); }
-                let _ = writeln!(o, "(void){};", x.code);
+                if x.place.is_none() && self.managed(&x.ty) { let k = self.tmp(); let _ = writeln!(o, "{{ {} {k} = {}; (void){k}; }}", self.decl(&x.ty), x.code); } else { let _ = writeln!(o, "(void){};", x.code); }
             }
             StmtKind::Return(e) => {
                 let ret = self.ret.clone().unwrap();
@@ -294,13 +363,13 @@ impl Gen {
                         let x = self.expr(e, Some(&inner))?;
                         if fall && x.ty == ret { let _ = writeln!(o, "return {};", x.code); return Ok(Type::Never); }
                         self.handled(&x, e.pos)?; self.fit(&x.ty, &inner, e.pos)?;
-                        let code = if x.place == Some(true) && matches!(e.kind, Kind::Name(_)) { x.code } else { self.own(&x) };
+                        let code = if x.place == Some(true) && matches!(e.kind, Kind::Name(_)) { if self.managed(&x.ty) { format!("CT_MOVE({})", x.code) } else { x.code } } else { self.own(&x) };
                         let _ = if fall { writeln!(o, "return ({rc}){{ .v = {code} }};") } else { writeln!(o, "return {code};") };
                     }
                 }
                 return Ok(Type::Never);
             }
-            StmtKind::Fail(e) => { let c = self.fallible_ret(s.pos, "fail")?; let x = self.value(e, Some(&Type::Text))?; let _ = writeln!(o, "return ({c}){{ .e = ct_fail({}) }};", x.code); return Ok(Type::Never); }
+            StmtKind::Fail(e) => { let c = self.fallible_ret(s.pos, "fail")?; let x = self.value(e, Some(&Type::Text))?; let _ = writeln!(o, "return ({c}){{ .e = ct_fail({}) }};", self.own(&x)); return Ok(Type::Never); }
             StmtKind::Expect(e, text) => { let c = self.fallible_ret(s.pos, "expect")?; let x = self.value(e, Some(&Type::Bool))?; let _ = writeln!(o, "if (!({})) return ({c}){{ .e = ct_fail(CT_T({})) }};", x.code, cstr(&format!("line {line}: expected {text}"))); }
             StmtKind::While(c, b) => {
                 let x = self.value(c, Some(&Type::Bool))?;
@@ -324,7 +393,8 @@ impl Gen {
                 self.scopes.push(HashMap::new());
                 let c = self.bind(n, (**et).clone(), false, false, s.pos)?;
                 self.loops += 1; let r = self.stmts(body, None, None); self.loops -= 1; self.scopes.pop(); if froze { self.frozen.pop(); }
-                let _ = writeln!(o, "{{ const {} {l2} = {}; for (int64_t {i} = 0; {i} < {l2}.len; {i}++) {{ const {} {c} = {l2}.d[{i}]; (void){c};\n{}}} }}", ctype(&x.ty), x.code, ctype(et), r?.0);
+                let hold = if x.place.is_none() { self.decl(&x.ty) } else { ctype(&x.ty) };
+                let _ = writeln!(o, "{{ {hold} {l2} = {}; for (int64_t {i} = 0; {i} < {l2}.len; {i}++) {{ const {} {c} = {l2}.d[{i}]; (void){c};\n{}}} }}", x.code, ctype(et), r?.0);
             }
             StmtKind::Break | StmtKind::Continue => {
                 let w = if matches!(s.kind, StmtKind::Break) { "break" } else { "continue" };
@@ -345,13 +415,17 @@ impl Gen {
                 let Some(x) = self.var(n) else { return err(e.pos, format!("there is no variable named `{n}`")) };
                 if !x.mutable { return hint(e.pos, format!("`{n}` can't be changed"), if x.owned { format!("declare it with `var {n}` to allow changes") } else { format!("make a changeable copy first: `var my_{n} = {n}`") }); }
                 if self.frozen.contains(&x.c) { return hint(e.pos, format!("`{n}` can't change while a loop is reading it"), "collect the changes in a new list, then assign it after the loop"); }
-                Ok((x.c.clone(), x.ty.clone()))
+                let r = (x.c.clone(), x.ty.clone()); self.changed.push(r.0.clone()); Ok(r)
             }
             Kind::Field(a, f) => { let (c, t) = self.target(a)?; let ft = self.field(&t, f, e.pos)?; Ok((format!("{c}.f_{f}"), ft)) }
             Kind::Index(a, i) => {
                 let (c, t) = self.target(a)?; let Type::List(et) = t else { return err(e.pos, format!("{t} can't be changed by position")) };
+                let mark = self.changed.len(); let ie = i;
                 let i = self.value(i, Some(&Type::Int))?; let k = self.tmp();
-                Ok((format!("(*({{ {} *{k} = &{c}; &{k}->d[ct_ix({}, {k}->len, {})]; }}))", ctype(&Type::List(et.clone())), i.code, e.pos.line), *et))
+                if self.root(a).map_or(false, |r| self.changed[mark..].contains(&r)) { return hint(ie.pos, "this position changes the list it points into", "work out the position first, and store it with `let`"); }
+                let lt = Type::List(et.clone()); let mut u = format!("uniq_{}({k});", mangle(&lt));
+                if let Kind::Name(_) = a.kind { self.indexed.insert(c.clone()); u = format!("\u{1}{c}\u{3}{u}\u{4}"); }
+                Ok((format!("(*({{ {} *{k} = &{c}; {u} &{k}->d[ct_ix({}, {k}->len, {})]; }}))", ctype(&lt), i.code, e.pos.line), *et))
             }
             _ => err(e.pos, "this can't be assigned to"),
         }
@@ -377,9 +451,9 @@ impl Gen {
         match (a, b) { (Type::Never, t) | (t, Type::Never) => Ok(t), (a, b) if a == b || !value => Ok(if value { a } else { Type::Nothing }), (a, b) => err(pos, format!("the branches disagree: one gives {a}, another gives {b}")) }
     }
     fn gen_match(&mut self, s: &Expr, arms: &[(Pattern, Pos, Vec<Stmt>)], r: Option<&str>, want: Option<&Type>, pos: Pos) -> Res<(String, Type)> {
-        let x = self.value(s, None)?;
+        let mut x = self.value(s, None)?; let mark = self.changed.len();
         let m = self.tmp();
-        let mut o = format!("{{ const {} {m} = {}; (void){m};\n", ctype(&x.ty), x.code);
+        let mut o = String::new();
         let variants = if let Type::User(n) = &x.ty { self.enums.get(n).cloned() } else { None };
         if variants.is_none() && !matches!(x.ty, Type::Int | Type::Text | Type::Bool) { return err(s.pos, format!("can't match on {}", x.ty)); }
         let (mut seen, mut wild, mut ty, mut want) = (BTreeSet::new(), false, Type::Never, want.cloned());
@@ -397,7 +471,7 @@ impl Gen {
                     let Some(k) = vs.iter().position(|v| v.0 == *n) else { return hint(*ppos, format!("`{en}` has no variant `{n}`"), format!("its variants are: {}", vs.iter().map(|v| v.0.as_str()).collect::<Vec<_>>().join(", "))) };
                     let tys = vs[k].1.clone();
                     if names.len() != tys.len() { return err(*ppos, format!("`{n}` holds {} value(s), but this pattern names {}", tys.len(), names.len())); }
-                    for (j, (nm, t)) in names.iter().zip(&tys).enumerate() { if nm == "_" { continue; } let c = self.bind(nm, t.clone(), false, false, *ppos)?; let _ = writeln!(binds, "const {} {c} = {}{m}.u.v{k}.a{j}; (void){c};", ctype(t), if self.boxed(t, en) { "*" } else { "" }); }
+                    for (j, (nm, t)) in names.iter().zip(&tys).enumerate() { if nm == "_" { continue; } let c = self.bind(nm, t.clone(), false, false, *ppos)?; let _ = writeln!(binds, "const {} {c} = {m}.u.v{k}.a{j}{}; (void){c};", ctype(t), if self.boxed(t, en) { "->v" } else { "" }); }
                     (format!("{m}.tag == {k}"), n.clone())
                 }
                 _ => return err(*ppos, format!("this pattern does not fit a value of type {}", x.ty)),
@@ -412,6 +486,8 @@ impl Gen {
         let missing: Vec<String> = if wild { vec![] } else if let Some(vs) = &variants { vs.iter().filter(|v| !seen.contains(&v.0)).map(|v| v.0.clone()).collect() } else if x.ty == Type::Bool { ["true", "false"].iter().filter(|b| !seen.contains(**b)).map(|b| b.to_string()).collect() } else { vec!["every other value".into()] };
         if !missing.is_empty() { return hint(pos, format!("this `match` does not cover: {}", missing.join(", ")), "add the missing cases, or `_ =>` for everything else"); }
         o.push_str("else __builtin_unreachable();\n}\n");
+        self.guard(s, &mut x, mark);
+        o.insert_str(0, &format!("{{ {} {m} = {}; (void){m};\n", if x.place.is_none() { self.decl(&x.ty) } else { ctype(&x.ty) }, x.code));
         Ok((o, ty))
     }
     fn branch_value(&mut self, e: &Expr, want: Option<&Type>) -> Res<V> {
@@ -421,18 +497,22 @@ impl Gen {
     }
 
     // ---- expressions ----
-    /// Joins arguments left to right, using temporaries whenever order could be observed.
-    fn seq(&mut self, args: &[(String, Type, bool)], f: impl Fn(&[String]) -> String) -> (String, bool) {
-        let fx = args.iter().any(|a| a.2);
-        if !fx || args.len() < 2 { return (f(&args.iter().map(|a| a.0.clone()).collect::<Vec<_>>()), fx); }
+    /// Joins operands left to right. Temporaries appear when order could be observed or something needs releasing.
+    fn seq(&mut self, args: &[A], f: impl Fn(&[String]) -> String) -> (String, bool) {
+        let fx = args.iter().any(|a| a.fx);
+        if !args.iter().any(|a| a.owned) && (!fx || args.len() < 2) { return (f(&args.iter().map(|a| a.code.clone()).collect::<Vec<_>>()), fx); }
         let (mut pre, mut names) = (String::new(), vec![]);
-        for (c, t, _) in args { let k = self.tmp(); let _ = write!(pre, "{} {k} = {c}; ", ctype(t)); names.push(k); }
-        (format!("({{ {pre}{}; }})", f(&names)), true)
+        for a in args {
+            let k = self.tmp();
+            let _ = write!(pre, "{} {k} = {}; ", if a.owned || a.take { self.decl(&a.ty) } else { ctype(&a.ty) }, a.code);
+            names.push(if a.take { format!("CT_MOVE({k})") } else { k });
+        }
+        (format!("({{ {pre}{}; }})", f(&names)), fx)
     }
     fn arith(&mut self, op: &str, a: &V, b: &V, pos: Pos) -> Res<V> {
         let l = pos.line;
         if a.ty != b.ty { return if matches!((&a.ty, &b.ty), (Type::Int, Type::Float) | (Type::Float, Type::Int)) { hint(pos, format!("`{op}` can't mix Int and Float"), "convert one side with to_float(...) or to_int(...)") } else { let m = format!("`{op}` can't combine {} and {}", a.ty, b.ty); if op == "+" && (a.ty == Type::Text || b.ty == Type::Text) { hint(pos, m, "build text with \"{value}\"") } else { err(pos, m) } }; }
-        let args = [(a.code.clone(), a.ty.clone(), a.fx), (b.code.clone(), b.ty.clone(), b.fx)];
+        let args = [self.look(a), self.look(b)];
         let cmp = matches!(op, "==" | "!=" | "<" | "<=" | ">" | ">=");
         let (ty, f): (Type, Box<dyn Fn(&[String]) -> String>) = match (&a.ty, op) {
             (Type::Int, "+" | "-" | "*" | "/" | "%" | "<<" | ">>") => { let n = match op { "+" => "add", "-" => "sub", "*" => "mul", "/" => "div", "%" => "mod", "<<" => "shl", _ => "shr" }; (Type::Int, Box::new(move |x| format!("ct_{n}({}, {}, {l})", x[0], x[1]))) }
@@ -451,10 +531,11 @@ impl Gen {
         let (code, fx) = self.seq(&args, f);
         Ok(V { code, ty, place: None, fx })
     }
-    fn to_text(&self, x: &V, pos: Pos) -> Res<String> {
-        Ok(match &x.ty { Type::Text => x.code.clone(), Type::Int => format!("ct_int_text({})", x.code), Type::Float => format!("ct_float_text({})", x.code), Type::Bool => format!("ct_bool_text({})", x.code),
+    fn to_text(&self, x: V, pos: Pos) -> Res<V> {
+        let f = match &x.ty { Type::Text => return Ok(x), Type::Int => "int", Type::Float => "float", Type::Bool => "bool",
             Type::Secret(_) => return hint(pos, "a Secret can't be turned into text", "this keeps passwords and private data out of logs; open it with `expose`, which needs `uses secrets`"),
-            t => return err(pos, format!("{t} can't be turned into text yet")) })
+            t => return err(pos, format!("{t} can't be turned into text yet")) };
+        Ok(V { code: format!("ct_{f}_text({})", x.code), ty: Type::Text, place: None, fx: x.fx })
     }
     fn expr(&mut self, e: &Expr, want: Option<&Type>) -> Res<V> {
         let (pos, line) = (e.pos, e.pos.line);
@@ -463,37 +544,39 @@ impl Gen {
             Kind::Float(f) => v(format!("({f:?})"), Type::Float),
             Kind::Bool(b) => v(b.to_string(), Type::Bool),
             Kind::Text(ps) => {
-                if let [Part::Lit(s)] = &ps[..] { return Ok(v(format!("CT_T({})", cstr(s)), Type::Text)); }
-                let mut a = vec![];
-                for p in ps { a.push(match p { Part::Lit(s) => (format!("CT_T({})", cstr(s)), Type::Text, false), Part::Expr(e) => { let x = self.value(e, None)?; (self.to_text(&x, e.pos)?, Type::Text, x.fx) } }); }
+                if let [Part::Lit(s)] = &ps[..] { return Ok(lit(format!("CT_T({})", cstr(s)), Type::Text)); }
+                let mut vs = vec![];
+                for p in ps { vs.push(match p { Part::Lit(s) => (lit(format!("CT_T({})", cstr(s)), Type::Text), None, 0), Part::Expr(e) => { let x = self.value(e, None)?; (self.to_text(x, e.pos)?, Some(e), self.changed.len()) } }); }
+                for (x, e, mark) in vs.iter_mut() { if let Some(e) = e { self.guard(e, x, *mark); } }
+                let a: Vec<A> = vs.iter().map(|x| self.look(&x.0)).collect();
                 let n = a.len(); let (code, fx) = self.seq(&a, |x| format!("ct_cat({n}, (ct_text[]){{ {} }})", x.join(", ")));
                 V { code, ty: Type::Text, place: None, fx }
             }
             Kind::Name(n) => {
                 if let Some(x) = self.var(n) { return Ok(V { code: x.c.clone(), ty: x.ty.clone(), place: Some(x.owned), fx: false }); }
-                if let Some((t, c)) = self.consts.get(n) { return Ok(v(c.clone(), t.clone())); }
+                if let Some((t, c)) = self.consts.get(n) { return Ok(lit(c.clone(), t.clone())); }
                 if self.funcs.contains_key(n) { return hint(pos, format!("`{n}` is a function"), format!("call it with `{n}(...)`")); }
                 return err(pos, format!("there is no variable named `{n}`"));
             }
             Kind::List(items) => {
                 let mut et = match want { Some(Type::List(t)) => Some((**t).clone()), _ => None };
                 let mut a = vec![];
-                for i in items { let x = self.value(i, et.as_ref())?; a.push((self.own(&x), x.ty.clone(), x.fx)); et = Some(x.ty); }
+                for i in items { let x = self.value(i, et.as_ref())?; a.push((self.own(&x), x.fx)); et = Some(x.ty); }
                 let Some(et) = et else { return hint(pos, "the type of this empty list is unknown", "write it down, as in `var names: List[Text] = []`") };
                 let t = Type::List(Box::new(et.clone())); self.know(&t, pos)?;
                 let (c, m, k) = (ctype(&t), mangle(&t), self.tmp());
                 if a.is_empty() { return Ok(v(format!("({c}){{ 0 }}"), t)); }
-                let fx = a.iter().any(|x| x.2);
-                let body: String = a.iter().enumerate().map(|(i, x)| format!("{k}.d[{i}] = {}; ", x.0)).collect();
-                V { code: format!("({{ {c} {k} = new_{m}({}, {line}); {body}{k}; }})", a.len()), ty: t, place: None, fx }
+                let fx = a.iter().any(|x| x.1);
+                let body: String = a.iter().enumerate().map(|(i, x)| format!("{k}.d[{i}] = {}; {k}.len = {}; ", x.0, i + 1)).collect();
+                V { code: format!("({{ {} {k} = new_{m}({}, {line}); {body}CT_MOVE({k}); }})", self.decl(&t), a.len()), ty: t, place: None, fx }
             }
             Kind::Repeat(x, n) => {
                 let w = match want { Some(Type::List(t)) => Some((**t).clone()), _ => None };
                 let x = self.value(x, w.as_ref())?; let n = self.value(n, Some(&Type::Int))?;
                 let t = Type::List(Box::new(x.ty.clone())); self.know(&t, pos)?;
-                let (k, i, s) = (self.tmp(), self.tmp(), self.tmp());
-                let one = if self.needs_copy(&x.ty) { format!("copy_{}({s})", mangle(&x.ty)) } else { s.clone() };
-                V { code: format!("({{ {} {s} = {}; {} {k} = new_{}({}, {line}); for (int64_t {i} = 0; {i} < {k}.len; {i}++) {k}.d[{i}] = {one}; {k}; }})", ctype(&x.ty), x.code, ctype(&t), mangle(&t), n.code), ty: t, place: None, fx: x.fx || n.fx }
+                let (k, i, s, c0) = (self.tmp(), self.tmp(), self.tmp(), self.own(&x));
+                let one = self.dup(&s, &x.ty);
+                V { code: format!("({{ {} {s} = {c0}; const int64_t n{i} = {}; {} {k} = new_{}(n{i}, {line}); for (int64_t {i} = 0; {i} < n{i}; {i}++) {k}.d[{i}] = {one}; {k}.len = n{i}; CT_MOVE({k}); }})", self.decl(&x.ty), n.code, self.decl(&t), mangle(&t)), ty: t, place: None, fx: x.fx || n.fx }
             }
             Kind::Struct(n, fields) => {
                 let Some(def) = self.structs.get(n).cloned() else { return err(pos, format!("there is no struct named `{n}`")) };
@@ -501,7 +584,7 @@ impl Gen {
                 for (f, fe) in fields {
                     let t = self.field(&Type::User(n.clone()), f, fe.pos)?;
                     if names.contains(f) { return err(fe.pos, format!("`{f}` is set twice")); }
-                    let x = self.value(fe, Some(&t))?; a.push((self.own(&x), t, x.fx)); names.push(f.clone());
+                    let x = self.value(fe, Some(&t))?; a.push(self.give(&x)); names.push(f.clone());
                 }
                 let miss: Vec<&str> = def.iter().filter(|d| !names.contains(&d.0)).map(|d| d.0.as_str()).collect();
                 if !miss.is_empty() { return err(pos, format!("`{n}` still needs: {}", miss.join(", "))); }
@@ -512,20 +595,25 @@ impl Gen {
             Kind::Unary("not", a) => { let x = self.value(a, Some(&Type::Bool))?; V { code: format!("(!{})", x.code), ty: Type::Bool, place: None, fx: x.fx } }
             Kind::Unary(_, a) => { let x = self.value(a, None)?; match x.ty { Type::Int => V { code: format!("ct_sub(0, {}, {line})", x.code), ty: Type::Int, place: None, fx: x.fx }, Type::Float => V { code: format!("(-{})", x.code), ty: Type::Float, place: None, fx: x.fx }, t => return err(pos, format!("`-` does not work on {t}")) } }
             Kind::Binary(op @ ("and" | "or"), a, b) => { let (a, b) = (self.value(a, Some(&Type::Bool))?, self.value(b, Some(&Type::Bool))?); V { code: format!("({} {} {})", a.code, if *op == "and" { "&&" } else { "||" }, b.code), ty: Type::Bool, place: None, fx: a.fx || b.fx } }
-            Kind::Binary(op, a, b) => { let (a, b) = (self.value(a, None)?, self.value(b, None)?); self.arith(op, &a, &b, pos)? }
+            Kind::Binary(op, a, b) => { let mut x = self.value(a, None)?; let mark = self.changed.len(); let y = self.value(b, None)?; self.guard(a, &mut x, mark); self.arith(op, &x, &y, pos)? }
             Kind::If(..) | Kind::Match(..) | Kind::Block(_) => self.branch_value(e, want)?,
             Kind::Index(a, i) => {
-                let x = self.value(a, None)?; let i = self.value(i, Some(&Type::Int))?;
-                let Type::List(et) = &x.ty else { return if x.ty == Type::Text { hint(pos, "Text can't be read with [ ]", "use .slice(start, end) or .byte(i)") } else { err(pos, format!("{} can't be read with [ ]", x.ty)) } };
-                let (code, fx) = self.seq(&[(x.code.clone(), x.ty.clone(), x.fx), (i.code, Type::Int, i.fx)], |y| if x.place.is_some() || y[0] != x.code { format!("{0}.d[ct_ix({1}, {0}.len, {line})]", y[0], y[1]) } else { format!("({{ const __auto_type lx = {}; lx.d[ct_ix({}, lx.len, {line})]; }})", y[0], y[1]) });
-                V { code, ty: (**et).clone(), place: Some(false), fx }
+                let mut x = self.value(a, None)?; let mark = self.changed.len(); let i = self.value(i, Some(&Type::Int))?;
+                let Type::List(et) = x.ty.clone() else { return if x.ty == Type::Text { hint(pos, "Text can't be read with [ ]", "use .slice(start, end) or .byte(i)") } else { err(pos, format!("{} can't be read with [ ]", x.ty)) } };
+                self.guard(a, &mut x, mark);
+                // An element of a list that is about to be released has to be held on its own.
+                let (temp, dup) = (x.place.is_none(), if x.place.is_none() && self.managed(&et) { format!("dup_{}", mangle(&et)) } else { String::new() });
+                let (code, fx) = self.seq(&[self.look(&x), self.look(&i)], |y| format!("{dup}({0}.d[ct_ix({1}, {0}.len, {line})])", y[0], y[1]));
+                V { code, ty: *et, place: if temp { None } else { Some(false) }, fx }
             }
             Kind::Field(a, f) => {
                 if let Kind::Name(n) = &a.kind { if self.var(n).is_none() && self.enums.contains_key(n) { return self.variant(n, f, &[], pos); } }
                 let x = self.value(a, None)?;
-                if f == "len" && matches!(x.ty, Type::List(_) | Type::Text) { return Ok(V { code: format!("{}.len", x.code), ty: Type::Int, place: None, fx: x.fx }); }
+                if f == "len" && matches!(x.ty, Type::List(_) | Type::Text) { let (code, fx) = self.seq(&[self.look(&x)], |y| format!("{}.len", y[0])); return Ok(V { code, ty: Type::Int, place: None, fx }); }
                 let t = self.field(&x.ty, f, pos)?;
-                V { code: format!("{}.f_{f}", x.code), ty: t, place: Some(false), fx: x.fx }
+                let dup = if x.place.is_none() && self.managed(&t) { format!("dup_{}", mangle(&t)) } else { String::new() };
+                let (code, fx) = self.seq(&[self.look(&x)], |y| if dup.is_empty() { format!("{}.f_{f}", y[0]) } else { format!("{dup}({}.f_{f})", y[0]) });
+                V { code, ty: t, place: if x.place.is_some() { Some(false) } else { None }, fx }
             }
             Kind::Try(a) => {
                 let x = self.expr(a, want)?; let Type::Fallible(t) = &x.ty else { return hint(pos, "`try` is not needed here", "this can't fail") };
@@ -536,8 +624,8 @@ impl Gen {
                 let x = self.expr(a, want)?; let Type::Fallible(t) = &x.ty else { return hint(pos, "`catch` is not needed here", "this can't fail") };
                 let (k, r, t) = (self.tmp(), self.tmp(), (**t).clone());
                 let (hc, ht) = match h {
-                    Handler::Value(d) => { let d = self.value(d, Some(&t))?; (format!("{r} = {};\n", self.own(&d)), t.clone()) }
-                    Handler::Block(n, b) => { self.scopes.push(HashMap::new()); let c = self.bind(n, Type::Text, false, true, pos)?; let q = self.stmts(b, Some(&r), Some(&t)); self.scopes.pop(); let (bc, bt) = q?; (format!("const ct_text {c} = *{k}.e; (void){c};\n{bc}"), bt) }
+                    Handler::Value(d) => { let d = self.value(d, Some(&t))?; (format!("{{ CT_CLEAN(drop_T) ct_text ignored = ct_take_error({k}.e); }}\n{r} = {};\n", self.own(&d)), t.clone()) }
+                    Handler::Block(n, b) => { self.scopes.push(HashMap::new()); let c = self.bind(n, Type::Text, false, true, pos)?; let q = self.stmts(b, Some(&r), Some(&t)); self.scopes.pop(); let (bc, bt) = q?; (format!("CT_CLEAN(drop_T) ct_text {c} = ct_take_error({k}.e); (void){c};\n{bc}"), bt) }
                 };
                 if ht != Type::Never { if ht == Type::Nothing && t != Type::Nothing { return hint(pos, format!("this `catch` must give a value of type {t}"), "end the block with a fallback value, or leave with return, fail or break"); } if t != Type::Nothing { self.fit(&ht, &t, pos)?; } }
                 vfx(format!("({{ {} {k} = {}; {} {r} = {k}.v;\nif (__builtin_expect(!!{k}.e, 0)) {{\n{hc}}}\n{r}; }})", ctype(&x.ty), x.code, ctype(&t)), t)
@@ -549,12 +637,12 @@ impl Gen {
                     if let Type::List(et) = &t {
                         if args.len() != (m == "push") as usize { return err(pos, format!("`{m}` takes {} value(s)", (m == "push") as usize)); }
                         let (c, k) = (ctype(&t), self.tmp());
-                        if m == "pop" { return Ok(vfx(format!("({{ {c} *{k} = &{lv}; {k}->d[{k}->len = ct_ix({k}->len - 1, {k}->len, {line})]; }})"), (**et).clone())); }
+                        if m == "pop" { return Ok(vfx(format!("({{ {c} *{k} = &{lv}; uniq_{}({k}); {k}->d[{k}->len = ct_ix({k}->len - 1, {k}->len, {line})]; }})", mangle(&t)), (**et).clone())); }
                         let x = self.value(&args[0], Some(et))?;
-                        return Ok(vfx(format!("({{ {} {k} = {}; push_{}(&{lv}, {k}); }})", ctype(et), self.own(&x), mangle(&t)), Type::Nothing));
+                        return Ok(vfx(format!("({{ {} {k} = {}; push_{}(&{lv}, CT_MOVE({k})); }})", self.decl(et), self.own(&x), mangle(&t)), Type::Nothing));
                     }
                 }
-                let x = self.value(a, None)?;
+                let mut x = self.value(a, None)?; let mark = self.changed.len();
                 let sig: Option<(&[Type], Type, &str)> = match (&x.ty, m.as_str()) {
                     (Type::Text, "slice") => Some((&[Type::Int, Type::Int], Type::Text, "ct_slice(@, L)")), (Type::Text, "byte") => Some((&[Type::Int], Type::Int, "ct_byte(@, L)")),
                     (Type::Text, "trim") => Some((&[], Type::Text, "ct_trim(@)")), (Type::Text, "find") => Some((&[Type::Text], Type::Int, "ct_find(@)")),
@@ -566,13 +654,16 @@ impl Gen {
                 if let Some((ps, ret, tpl)) = sig {
                     if args.len() != ps.len() { return err(pos, format!("`{m}` takes {} value(s), but got {}", ps.len(), args.len())); }
                     self.know(&ret, pos)?;
-                    let mut l = vec![(x.code.clone(), x.ty.clone(), x.fx)];
-                    for (a, t) in args.iter().zip(ps) { let y = self.value(a, Some(t))?; l.push((y.code, y.ty, y.fx)); }
+                    let mut ys = vec![];
+                    for (a, t) in args.iter().zip(ps) { ys.push((self.value(a, Some(t))?, self.changed.len())); }
+                    for (e, (y, mark)) in args.iter().zip(ys.iter_mut()) { self.guard(e, y, *mark); }
+                    self.guard(a, &mut x, mark);
+                    let l: Vec<A> = std::iter::once(&x).chain(ys.iter().map(|y| &y.0)).map(|y| self.look(y)).collect();
                     let (code, fx) = self.seq(&l, |y| tpl.replace("L)", &format!("{line})")).replace('@', &y.join(", ")));
                     return Ok(V { code, ty: ret, place: None, fx });
                 }
                 if !self.funcs.contains_key(m) { return err(pos, format!("{} has no method `{m}`", x.ty)); }
-                self.call(m, Some(x), args, pos)?
+                self.call(m, Some((x, a, mark)), args, pos)?
             }
             Kind::Call(n, args) => self.call(n, None, args, pos)?,
         })
@@ -583,13 +674,13 @@ impl Gen {
         let ts = &vs[k].1;
         if ts.len() != args.len() { return err(pos, format!("`{en}.{vn}` holds {} value(s), but got {}", ts.len(), args.len())); }
         let mut a = vec![];
-        for (e, t) in args.iter().zip(ts) { let x = self.value(e, Some(t))?; let c = self.own(&x); a.push((c, t.clone(), x.fx)); }
+        for (e, t) in args.iter().zip(ts) { let x = self.value(e, Some(t))?; a.push(self.give(&x)); }
         let t = Type::User(en.into()); let c = ctype(&t);
         let bx: Vec<Option<String>> = ts.iter().map(|t| if self.boxed(t, en) { Some(mangle(t)) } else { None }).collect();
-        let (code, fx) = self.seq(&a, |x| if x.is_empty() { format!("({c}){{ .tag = {k} }}") } else { format!("({c}){{ .tag = {k}, .u.v{k} = {{ {} }} }}", x.iter().zip(&bx).map(|(x, b)| match b { Some(m) => format!("box_{m}({x})"), None => x.clone() }).collect::<Vec<_>>().join(", ")) });
+        let (code, fx) = self.seq(&a, |x| if x.is_empty() { format!("({c}){{ .tag = {k} }}") } else { format!("({c}){{ .tag = {k}, .u.v{k} = {{ {} }} }}", x.iter().zip(&bx).map(|(x, b)| match b { Some(m) => format!("mk_{m}({x})"), None => x.clone() }).collect::<Vec<_>>().join(", ")) });
         Ok(V { code, ty: t, place: None, fx })
     }
-    fn call(&mut self, n: &str, first: Option<V>, args: &[Expr], pos: Pos) -> Res<V> {
+    fn call(&mut self, n: &str, first: Option<(V, &Expr, usize)>, args: &[Expr], pos: Pos) -> Res<V> {
         let line = pos.line; let me = self.fname.clone();
         if first.is_none() && BUILTINS.contains(&n) {
             let count = match n { "clock_ms" => 0, "write_file" | "wrap_add" | "wrap_mul" => 2, _ => 1 };
@@ -597,20 +688,21 @@ impl Gen {
             let eff = match n { "print" => "io", "clock_ms" => "clock", "read_file" | "write_file" => "fs", "expose" => "secrets", _ => "" };
             if !eff.is_empty() { self.need(eff, n, pos)?; self.reach.entry(me).or_default().push((eff.into(), n.into(), line)); }
             let want = match n { "read_file" | "write_file" => Some(Type::Text), "sqrt" | "to_int" => Some(Type::Float), "to_float" | "wrap_add" | "wrap_mul" => Some(Type::Int), _ => None };
-            let mut a = vec![]; for x in args { a.push(self.value(x, want.as_ref())?); }
+            let (mut a, mut marks) = (vec![], vec![]); for x in args { a.push(self.value(x, want.as_ref())?); marks.push(self.changed.len()); }
+            for (i, e) in args.iter().enumerate() { self.guard(e, &mut a[i], marks[i]); }
             let ft = Type::Fallible(Box::new(if n == "read_file" { Type::Text } else { Type::Nothing }));
             return Ok(match n {
-                "print" => vfx(format!("ct_print({})", self.to_text(&a[0], args[0].pos)?), Type::Nothing),
+                "print" => { let t = self.to_text(a.remove(0), args[0].pos)?; let (c, _) = self.seq(&[self.look(&t)], |x| format!("ct_print({})", x[0])); vfx(c, Type::Nothing) }
                 "clock_ms" => vfx("ct_clock()", Type::Int),
-                "read_file" => { self.know(&ft, pos)?; vfx(format!("({{ ty_FT q = {{ 0 }}; ct_text m = ct_read_file({}, &q.v); if (m.len) q.e = ct_fail(m); q; }})", a[0].code), ft) }
-                "write_file" => { self.know(&ft, pos)?; let l = [(a[0].code.clone(), Type::Text, true), (a[1].code.clone(), Type::Text, true)]; let (c, _) = self.seq(&l, |x| format!("({{ ty_FN q = {{ 0 }}; ct_text m = ct_write_file({}, {}); if (m.len) q.e = ct_fail(m); q; }})", x[0], x[1])); vfx(c, ft) }
+                "read_file" => { self.know(&ft, pos)?; let (c, _) = self.seq(&[self.look(&a[0])], |x| format!("({{ ty_FT q = {{ 0 }}; ct_text m = ct_read_file({}, &q.v); if (m.len) q.e = ct_fail(m); q; }})", x[0])); vfx(c, ft) }
+                "write_file" => { self.know(&ft, pos)?; let l = [self.look(&a[0]), self.look(&a[1])]; let (c, _) = self.seq(&l, |x| format!("({{ ty_FN q = {{ 0 }}; ct_text m = ct_write_file({}, {}); if (m.len) q.e = ct_fail(m); q; }})", x[0], x[1])); vfx(c, ft) }
                 "sqrt" => V { code: format!("ct_sqrt({})", a[0].code), ty: Type::Float, place: None, fx: a[0].fx },
                 "to_float" => V { code: format!("((double){})", a[0].code), ty: Type::Float, place: None, fx: a[0].fx },
                 "to_int" => V { code: format!("ct_f2i({}, {line})", a[0].code), ty: Type::Int, place: None, fx: a[0].fx },
-                "text" => V { code: self.to_text(&a[0], args[0].pos)?, ty: Type::Text, place: None, fx: a[0].fx },
+                "text" => self.to_text(a.remove(0), args[0].pos)?,
                 "secret" => V { code: self.own(&a[0]), ty: Type::Secret(Box::new(a[0].ty.clone())), place: None, fx: a[0].fx },
-                "expose" => { let Type::Secret(t) = &a[0].ty else { return err(pos, format!("`expose` opens a Secret, but this is {}", a[0].ty)) }; vfx(a[0].code.clone(), (**t).clone()) }
-                _ => { let op = if n == "wrap_add" { "+" } else { "*" }; let l = [(a[0].code.clone(), Type::Int, a[0].fx), (a[1].code.clone(), Type::Int, a[1].fx)]; let (code, fx) = self.seq(&l, |x| format!("((int64_t)((uint64_t){} {op} (uint64_t){}))", x[0], x[1])); V { code, ty: Type::Int, place: None, fx } }
+                "expose" => { let Type::Secret(t) = &a[0].ty else { return err(pos, format!("`expose` opens a Secret, but this is {}", a[0].ty)) }; V { code: a[0].code.clone(), ty: (**t).clone(), place: a[0].place.map(|_| false), fx: a[0].fx } }
+                _ => { let op = if n == "wrap_add" { "+" } else { "*" }; let l = [self.look(&a[0]), self.look(&a[1])]; let (code, fx) = self.seq(&l, |x| format!("((int64_t)((uint64_t){} {op} (uint64_t){}))", x[0], x[1])); V { code, ty: Type::Int, place: None, fx } }
             });
         }
         let Some(s) = self.funcs.get(n) else { return err(pos, format!("there is no function named `{n}`")) };
@@ -619,10 +711,14 @@ impl Gen {
         if given != ps.len() { return err(pos, format!("`{n}` takes {} value(s), but got {given}", ps.len())); }
         for u in &uses { if EFFECTS.iter().any(|e| e.0 == u) { self.need(u, n, pos)?; } }
         self.calls.entry(me).or_default().push((n.into(), line));
-        let mut a = vec![]; let skip = first.is_some() as usize;
-        if let Some(x) = first { self.fit(&x.ty, &ps[0], pos)?; a.push((x.code, x.ty, x.fx)); }
-        for (e, t) in args.iter().zip(&ps[skip..]) { let x = self.value(e, Some(t))?; a.push((x.code, x.ty, x.fx)); }
-        let (code, _) = self.seq(&a, |x| format!("fn_{n}({})", x.join(", ")));
+        let mut a: Vec<(V, &Expr, usize)> = vec![]; let skip = first.is_some() as usize;
+        if let Some(x) = first { self.fit(&x.0.ty, &ps[0], pos)?; a.push(x); }
+        for (e, t) in args.iter().zip(&ps[skip..]) { let x = self.value(e, Some(t))?; a.push((x, e, self.changed.len())); }
+        for (x, e, mark) in a.iter_mut() { self.guard(e, x, *mark); }
+        // A function that can return a list may hand back storage it was lent.
+        if self.holds_list(&ret, &mut BTreeSet::new()) { for (x, ..) in &a { self.shared.insert(x.code.clone()); } }
+        let l: Vec<A> = a.iter().map(|x| self.look(&x.0)).collect();
+        let (code, _) = self.seq(&l, |x| format!("fn_{n}({})", x.join(", ")));
         Ok(vfx(code, ret))
     }
 }

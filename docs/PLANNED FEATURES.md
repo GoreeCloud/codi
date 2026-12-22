@@ -4,7 +4,6 @@ None of these exist yet. Order and gates are in [ROADMAP](ROADMAP.md).
 
 | Feature | Depends on | Done when |
 | --- | --- | --- |
-| Automatic memory release | Ownership analysis | A 24-hour service test holds steady memory; leak checker is clean |
 | Modules, packages, lockfile | Name resolution | Builds are reproducible offline from a lockfile with hashes |
 | Generics and interfaces | Type checker rewrite | Standard Map, Set and Option are written in Codi |
 | Kotlin, Swift, TypeScript, C and Rust bindings | Stable ABI | One library runs inside an Android and a web host |

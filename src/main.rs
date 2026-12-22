@@ -4,12 +4,13 @@ use std::path::{Path, PathBuf};
 use std::process::{exit, Command};
 use std::time::Instant;
 
-const HELP: &str = "Codi 0.0.1 (stage-0 bootstrap compiler)
+const HELP: &str = "Codi 0.0.2 (stage-0 bootstrap compiler)
 
   codi run <file>            compile and run
   codi check <file>          check types, errors and permissions
   codi test <file>           run the tests in a file
   codi permissions <file>    show what a program is allowed to do, and why
+  codi run <file> --check-memory   also prove that all memory was released
   codi build <file> [-o out] [--target native|web] [--tests]
   codi emit-c <file>         show the generated C
 
@@ -33,7 +34,7 @@ fn cli() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (Some(cmd), file) = (args.first(), args.get(1)) else { println!("{HELP}"); return };
     if matches!(cmd.as_str(), "help" | "--help" | "-h") { println!("{HELP}"); return; }
-    if matches!(cmd.as_str(), "version" | "--version") { println!("codi 0.0.1 stage-0"); return; }
+    if matches!(cmd.as_str(), "version" | "--version") { println!("codi 0.0.2 stage-0"); return; }
     if !["run", "check", "test", "permissions", "build", "emit-c"].contains(&cmd.as_str()) { die(&format!("unknown command `{cmd}`; try `codi help`")); }
     let Some(file) = file else { die(&format!("`codi {cmd}` needs a file")) };
     let src = std::fs::read_to_string(file).unwrap_or_else(|e| die(&format!("can't read {file}: {e}")));
@@ -59,7 +60,7 @@ fn cli() {
             let dest = if build { opt("-o").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(if web { format!("{stem}.wasm") } else { stem })) } else { dir.join("program") };
             let c = dir.join("program.c");
             std::fs::write(&c, &out.c).unwrap_or_else(|e| die(&format!("can't write the build file: {e}")));
-            cc(&c, &dest, web);
+            cc(&c, &dest, web, args.iter().any(|a| a == "--check-memory"));
             if build {
                 let _ = std::fs::remove_dir_all(&dir);
                 if web { let js = dest.with_extension("mjs"); std::fs::write(&js, include_str!("../runtime/codi_web.mjs")).unwrap_or_else(|e| die(&e.to_string())); println!("built {} and {}", dest.display(), js.display()); } else { println!("built {}", dest.display()); }
@@ -71,11 +72,13 @@ fn cli() {
     }
 }
 
-fn cc(src: &Path, dest: &Path, web: bool) {
+fn cc(src: &Path, dest: &Path, web: bool, check_memory: bool) {
     let name = std::env::var("CODI_CC").unwrap_or_else(|_| if web { "clang".into() } else { "cc".into() });
     let mut c = Command::new(&name);
     c.args(["-std=gnu11", "-O2", "-w", "-fno-strict-aliasing"]);
     if web { c.args(["--target=wasm32", "-ffreestanding", "-nostdlib", "-mbulk-memory", "-Wl,--no-entry", "-Wl,-z,stack-size=1048576"]); }
+    if check_memory { c.arg("-DCT_CHECK_MEMORY"); }
+    if let Ok(f) = std::env::var("CODI_CFLAGS") { c.args(f.split_whitespace()); }
     c.arg(src).arg("-o").arg(dest);
     if !web { c.arg("-lm"); }
     match c.output() {
