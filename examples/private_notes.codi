@@ -2,7 +2,7 @@
 
 struct Account { user: Text, token: Secret[Text] }
 
-fn load(path: Text) -> Account! uses fs {
+fn load(path: Text) -> Account! uses fs.read {
     let parts = (try read_file(path)).trim().split(":")
     if parts.len != 2 { fail "{path} should look like user:token" }
     return Account { user: parts[0], token: secret(parts[1]) }

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{exit, Command};
 use std::time::Instant;
 
-const HELP: &str = "Codi 0.0.4 (stage-0 bootstrap compiler)
+const HELP: &str = concat!("Codi ", env!("CARGO_PKG_VERSION"), " (stage-0 bootstrap compiler)
 
   codi run <file> [-- ...]   compile and run; what follows -- goes to the program
   codi check <file>          check types, errors and permissions
@@ -16,7 +16,7 @@ const HELP: &str = "Codi 0.0.4 (stage-0 bootstrap compiler)
   codi build <file> [-o out] [--target native|web] [--tests]
   codi emit-c <file>         show the generated C
 
-Set CODI_CC to choose the C compiler (default: cc; web needs clang).";
+Set CODI_CC to choose the C compiler (default: cc; web needs clang).");
 
 /// Standard modules, brought in with `use`.
 const STD: &[(&str, &str)] = &[("std.files", include_str!("../std/files.codi")), ("std.json", include_str!("../std/json.codi"))];
@@ -79,7 +79,7 @@ fn cli() {
     let pass = match args.iter().position(|a| a == "--") { Some(i) => { let p = args.split_off(i + 1); args.pop(); p } None => vec![] };
     let (Some(cmd), file) = (args.first(), args.get(1)) else { println!("{HELP}"); return };
     if matches!(cmd.as_str(), "help" | "--help" | "-h") { println!("{HELP}"); return; }
-    if matches!(cmd.as_str(), "version" | "--version") { println!("codi 0.0.4 stage-0"); return; }
+    if matches!(cmd.as_str(), "version" | "--version") { println!("codi {} stage-0", env!("CARGO_PKG_VERSION")); return; }
     if !["run", "check", "test", "permissions", "build", "emit-c", "format"].contains(&cmd.as_str()) { die(&format!("unknown command `{cmd}`; try `codi help`")); }
     let Some(file) = file else { die(&format!("`codi {cmd}` needs a file")) };
     if cmd == "format" { tidy(&args[1..]); return; }
@@ -163,19 +163,21 @@ fn permissions(mods: &[Module], g: &gen::Gen) {
     let (file, prog) = (&mods[0].file, &mods[0].prog);
     let Some(m) = prog.funcs.iter().find(|f| f.name == "main" && !f.is_test) else { die("this file has no `main`, so it has no permissions of its own") };
     println!("{file} is allowed to:");
-    if m.uses.is_empty() { println!("  nothing outside its own memory"); }
-    for (u, _) in &m.uses {
-        println!("  {u:<8} {}", gen::EFFECTS.iter().find(|e| e.0 == u).unwrap().1);
+    let mut held: Vec<&str> = vec![]; for (u, _) in &m.uses { for p in gen::parts(u) { if !held.contains(&p) { held.push(p); } } }
+    if held.is_empty() { println!("  nothing outside its own memory"); }
+    for u in &held {
+        println!("  {u:<8} {}", gen::EFFECTS.iter().find(|e| e.0 == *u).unwrap().1);
         // Shortest path from main to a built-in that needs this permission.
-        let (mut queue, mut seen) = (std::collections::VecDeque::from([vec!["main".to_string()]]), std::collections::BTreeSet::new());
+        let (mut queue, mut seen, mut found) = (std::collections::VecDeque::from([vec!["main".to_string()]]), std::collections::BTreeSet::new(), false);
         while let Some(p) = queue.pop_front() {
             let at = p.last().unwrap();
             if let Some(r) = g.reach.get(at).and_then(|r| r.iter().find(|r| r.0 == *u)) { // A standard function is named by the line that calls it, not by its insides.
                 let (p, r) = match p.split_last() { Some((last, rest)) if r.1.starts_with("rt_") && !rest.is_empty() => { let line = g.calls.get(rest.last().unwrap()).and_then(|c| c.iter().find(|c| c.0 == *last)).map_or(0, |c| c.1); (rest.to_vec(), (String::new(), last.clone(), line)) } _ => (p, r.clone()) };
-                let at = Pos { file: r.2 >> 20, line: r.2 & 0xfffff, col: 0 }; let from = if at.file == 0 { String::new() } else { format!("{}, ", mods[at.file].file) }; println!("           because {} -> {} ({from}line {})", p.join(" -> "), r.1, at.line); break; }
+                let at = Pos { file: r.2 >> 20, line: r.2 & 0xfffff, col: 0 }; let from = if at.file == 0 { String::new() } else { format!("{}, ", mods[at.file].file) }; println!("           because {} -> {} ({from}line {})", p.join(" -> "), r.1, at.line); found = true; break; }
             if seen.insert(at.clone()) { for (n, _) in g.calls.get(at).into_iter().flatten() { let mut q = p.clone(); q.push(n.clone()); queue.push_back(q); } }
         }
+        if !found { println!("           but nothing it does needs this"); }
     }
-    let no: Vec<&str> = gen::EFFECTS.iter().map(|e| e.0).filter(|e| !m.uses.iter().any(|u| u.0 == *e)).collect();
+    let no: Vec<&str> = gen::EFFECTS.iter().map(|e| e.0).filter(|e| !held.contains(e)).collect();
     println!("It cannot use: {}", no.join(", "));
 }

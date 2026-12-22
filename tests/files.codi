@@ -18,3 +18,18 @@ test "details and folders" uses fs {
     expect (try files.list("/tmp")).contains("codi-files-test.txt")
     expect (files.list("/no/such/folder") catch e { expect e == "/no/such/folder: No such file or directory"; [] }) == []
 }
+
+// Reading and writing are separate permissions, and `fs` is both.
+fn store(t: Text) -> ! uses fs.write = write_file(WHERE, t)
+fn fetch() -> Text! uses fs.read = read_file(WHERE)
+fn swap(t: Text) -> Text! uses fs {
+    let old = try fetch()
+    try store(t)
+    return old
+}
+
+test "file permissions" uses fs.read, fs.write {
+    try store("one")
+    expect try swap("two") == "one"
+    expect try fetch() == "two"
+}

@@ -12,4 +12,4 @@ pub fn Shop.total(s: Shop) -> Int {
 }
 pub fn describe(s: Shop) -> Text = s.prices.keys().join("+") + " limit {LIMIT} r {circle.Circle { r: 1.0 }.area()}"
 pub fn first_of[T](l: List[T]) -> T? = l.first()
-pub fn save(s: Shop, path: Text) -> ! uses fs = write_file(path, describe(s))
+pub fn save(s: Shop, path: Text) -> ! uses fs.write = write_file(path, describe(s))

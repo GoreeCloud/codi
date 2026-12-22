@@ -124,7 +124,7 @@ impl<'a> Parser<'a> {
     }
     fn uses(&mut self) -> Res<Vec<(String, Pos)>> {
         let mut u = vec![];
-        if self.eat("uses") { loop { let p = self.pos(); u.push((self.ident("a permission name")?, p)); if !self.eat(",") { break; } } }
+        if self.eat("uses") { loop { let p = self.pos(); let mut n = self.ident("a permission name")?; while self.eat(".") { n = format!("{n}.{}", self.ident("a permission name")?); } u.push((n, p)); if !self.eat(",") { break; } } }
         Ok(u)
     }
     fn type_name(&mut self) -> Res<String> {

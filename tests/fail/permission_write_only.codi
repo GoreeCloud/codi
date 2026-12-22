@@ -1,0 +1,3 @@
+// expect: `read_file` needs permission to read files, but `load` does not declare it
+fn load() -> Text! uses fs.write = read_file("x")
+fn main() {}

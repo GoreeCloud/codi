@@ -14,6 +14,13 @@ cp tests/format/messy.txt "$T/f.codi"; $C format "$T/f.codi" > /dev/null; cmp -s
 $C format --check examples/*.codi examples/*/*.codi std/*.codi tests/*.codi tests/modules/*.codi tests/modules/*/*.codi bench/*.codi > "$T/o"; ok $? "all code in this repository is formatted"; cat "$T/o"
 printf 'fn main() -> Int uses io, env {\n    print(args().join("|") + read_line().otherwise("none"))\n    return 3\n}\n' > "$T/a.codi"; [ "$(echo typed | $C run "$T/a.codi" -- "a b" c; echo $?)" = "a b|ctyped
 3" ]; ok $? "arguments, input and exit codes"
+$C permissions examples/ucli-file/main.codi > "$T/o"; grep -q "^  fs.read " "$T/o" && grep -q "^It cannot use: .*fs.write" "$T/o"; ok $? "the UCLI file tool holds no permission to write files"
+warn() { printf '%s\n' "$2" > "$T/w.codi"; $C check "$T/w.codi" 2>&1 | grep -qF "warning: $1"; ok $? "warns: $1"; }
+warn '`main` asks for `fs` but only needs `fs.read`' 'fn main() -> ! uses io, fs { print(try read_file("x")) }'
+warn '`main` asks for `fs.read`, but `fs` already includes it' 'fn main() -> ! uses fs.read, fs { try write_file("x", try read_file("y")) }'
+warn '`main` lists `io` twice' 'fn main() uses io, io { print(1) }'
+for f in std/*.codi examples/*.codi examples/ucli-file/main.codi tests/files.codi tests/modules/main.codi; do $C check $f 2>&1 | grep -A1 warning; done > "$T/o"; [ ! -s "$T/o" ]; ok $? "no code here asks for more than it needs"; cat "$T/o"
+python3 tests/broken.py "${CODI_BROKEN:-150}" "${CODI_SEED:-1}" > "$T/b" 2>&1; ok $? "$(tail -1 "$T/b")"; grep -A3 FAIL "$T/b"
 $C build examples/ucli-file/main.codi -o "$T/ucli-file" > /dev/null; U=${UCLI_TOOLS:-../UCLI-tools}
 if [ -d "$U/ucli" ]; then python3 tests/ucli.py "$U" "$T/ucli-file" "${CODI_UCLI:-12}" "${CODI_SEED:-1}" > "$T/u" 2>&1; ok $? "$(grep comparisons "$T/u")"; grep -A4 DIFFERENT "$T/u" | head -20; else echo "skip  comparison with Python UCLI (set UCLI_TOOLS to its folder)"; fi
 mem $C run tests/modules/main.codi --check-memory && grep -v "^memory:" "$T/o" | cmp -s - tests/modules/expected.txt; ok $? "a program in three files"
@@ -24,7 +31,7 @@ if echo 'int main(void){return 0;}' > "$T/a.c" && gcc -fsanitize=address,undefin
 fi
 ROOT=$(pwd); (cd "$T" && python3 "$ROOT/tests/fuzz.py" "${CODI_FUZZ:-40}" "${CODI_SEED:-1}" > "$T/f" 2>&1); ok $? "$(tail -1 "$T/f")"; grep -A6 FAIL "$T/f"
 for f in tests/fail/*.codi; do
-  want=$(sed -n '1s/^\/\/ expect: //p' "$f"); out=$($C check "$f" 2>&1); r=$?
+  want=$(sed -n '1s/^\/\/ expect: //p' "$f"); out=$(timeout 10 $C check "$f" 2>&1); r=$?
   [ $r = 1 ] && printf '%s' "$out" | grep -qF -- "$want"; ok $? "rejects $(basename "$f" .codi)"
 done
 trap_() { printf '%s\n' "$2" > "$T/t.codi"; out=$($C run "$T/t.codi" 2>&1); r=$?; [ $r = 101 ] && printf '%s' "$out" | grep -qF "$1"; ok $? "stops on $1"; }
@@ -38,6 +45,8 @@ trap_ "index outside the list" 'fn main() uses io { let a = [1]
 { printf 'fn main() uses io { print('; head -c 20000 /dev/zero | tr '\0' '('; printf 1; head -c 20000 /dev/zero | tr '\0' ')'; printf ') }\n'; } > "$T/d.codi"
 $C check "$T/d.codi" 2>&1 | grep -q "nested too deeply"; ok $? "20,000 nested brackets give an error, not a crash"
 for i in $(seq 1 20000); do printf '1 + '; done > "$T/l"; { printf 'fn main() uses io { print('; cat "$T/l"; printf '1) }\n'; } > "$T/l.codi"; [ "$($C check "$T/l.codi" 2>&1 | cut -c1-3)" = "ok:" ]; ok $? "a 20,001-term sum is accepted"
+{ echo 'struct S0 { a: Int, b: Int }'; for i in $(seq 1 25); do echo "struct S$i { a: S$((i-1)), b: S$((i-1)) }"; done; printf 'enum E { A(S25), B }\nfn main() uses io { print(match E.B { A(s) => 1, B => 2 }) }\n'; } > "$T/s.codi"
+timeout 10 $C check "$T/s.codi" > /dev/null 2>&1; ok $? "25 structs that each hold the last one twice are checked quickly"
 for f in hello tour; do
   $C run examples/$f.codi > "$T/n" 2>&1; $C build examples/$f.codi --target web -o "$T/$f.wasm" > /dev/null && node "$T/$f.mjs" > "$T/w" 2>&1
   cmp -s "$T/n" "$T/w"; ok $? "native and web agree: $f"

@@ -7,7 +7,7 @@ Evidence: `tests/run.sh`, run on Linux x86-64 on 2026-12-22.
 | Types | Int, Float, Bool, Text, List, Secret, structs, enums with data, recursive enums | `tests/language.codi` |
 | Safety | Overflow, division by zero and list bounds stop the program with a line number | `tests/run.sh` "stops on" |
 | Errors | `T!`, `fail`, `try`, `catch`; ignoring an error does not compile | `tests/fail/ignored_error.codi` |
-| Permissions | io, fs, clock, secrets enforced through the whole call chain; `codi permissions` explains why | `tests/fail/permission*.codi` |
+| Permissions | io, fs.read, fs.write, clock, env, secrets enforced through the whole call chain; `fs` means both file permissions; `codi permissions` explains why | `tests/fail/permission*.codi` |
 | Secrets | A `Secret` can't be printed, compared or put in text without `expose` | `tests/fail/secret_leak.codi` |
 | Matching | Missing cases do not compile | `tests/fail/missing_case.codi` |
 | Values | Copies are independent; a list can't change while a loop reads it | "lists are values", `tests/fail/loop_change.codi` |
@@ -17,6 +17,7 @@ Evidence: `tests/run.sh`, run on Linux x86-64 on 2026-12-22.
 | Formatter | One layout for all code; checks its own result before writing | `tests/format/`, `tests/fuzz.py` |
 | Command line | Arguments, typed input, error output, exit codes | `tests/run.sh`, `examples/ucli-file` |
 | Standard modules | `std.files` and `std.json` | `tests/files.codi`, `tests/json.codi`, `tests/ucli.py` |
+| Damaged input | Random damage to real files is refused with a message, without a crash or a hang | `tests/broken.py` |
 | Memory | Released automatically on every path, including early returns and errors; `--check-memory` proves it for a run | `tests/memory.codi`, `tests/fuzz.py`, `tests/run.sh` |
 | Targets | Native and web builds print identical output for the suite | "native and web agree" |
 
@@ -26,7 +27,7 @@ Evidence: `tests/run.sh`, run on Linux x86-64 on 2026-12-22.
 - A program that stops on an error, such as overflow, exits without releasing memory first. The system reclaims it.
 - No downloadable packages.
 - No closures, interfaces, concurrency, networking or foreign calls.
-- `fs` is one permission for reading and writing. A tool that only reads can't say so yet.
+- File permissions cover all files. They can't be limited to one folder.
 - `std.files` does not work on the web target, and has only been tested on Linux.
 - `codi test` runs the tests in the file it is given, not in the modules that file uses.
 - `sorted()` works for Int, Float and Text only, and takes about 5.5 times as long as Rust's.

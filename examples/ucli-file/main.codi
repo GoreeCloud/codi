@@ -26,30 +26,30 @@ fn octal(n: Int) -> Text {
     return "0o" + out
 }
 
-fn stat(path: Text) -> json.Json! uses fs {
+fn stat(path: Text) -> json.Json! uses fs.read {
     let p = paths.clean(path)
     let i = try files.info(p)
     let kind = match i.kind { File => "file", Folder => "directory", Link => "symlink", Other => "special" }
     return object([words("path", p), number("bytes", i.size), words("mode", octal(i.mode)), words("kind", kind)])
 }
-fn digest(path: Text) -> json.Json! uses fs {
+fn digest(path: Text) -> json.Json! uses fs.read {
     let p = paths.clean(path)
     let d = try files.sha256(p, tree.BYTES)
     return object([words("path", p), number("bytes", d.size), words("sha256", d.sha256)])
 }
-fn compare(left: Text, right: Text) -> json.Json! uses fs {
+fn compare(left: Text, right: Text) -> json.Json! uses fs.read {
     let a = try digest(left)
     let b = try digest(right)
     let same = a.get("sha256") == b.get("sha256") and a.get("bytes") == b.get("bytes")
     return object([flag("identical", same), json.field("left", a), json.field("right", b)])
 }
-fn find(root: Text, pattern: Text) -> json.Json! uses fs {
+fn find(root: Text, pattern: Text) -> json.Json! uses fs.read {
     let p = glob.read(pattern)
     var out: List[Text] = []
     for f in try tree.walk(root) { if glob.matches(p, f.name) { out.push(f.path) } }
     return json.texts(out)
 }
-fn usage(root: Text) -> json.Json! uses fs {
+fn usage(root: Text) -> json.Json! uses fs.read {
     let all = try tree.walk(root)
     var total = 0
     for f in all { total += f.size }
@@ -57,19 +57,19 @@ fn usage(root: Text) -> json.Json! uses fs {
     for l in tree.largest(all, 20) { top.push(object([words("path", l.path), number("bytes", l.size)])) }
     return object([number("files", all.len), number("logical_bytes", total), json.field("largest", json.Json.List(top))])
 }
-fn duplicates(root: Text) -> json.Json! uses fs {
+fn duplicates(root: Text) -> json.Json! uses fs.read {
     var out: List[json.Json] = []
     for g in try tree.duplicates(try tree.walk(root)) { out.push(object([number("bytes", g.size), words("sha256", g.sha256), json.field("paths", json.texts(g.paths))])) }
     return json.Json.List(out)
 }
-fn verify(root: Text, file: Text) -> Answer! uses fs {
+fn verify(root: Text, file: Text) -> Answer! uses fs.read {
     let d = try manifest.verify(root, file)
     let ok = d.missing.len + d.added.len + d.changed.len == 0
     let j = object([flag("matches", ok), number("expected_files", d.expected), number("actual_files", d.actual), json.field("missing", json.texts(d.missing)), json.field("added", json.texts(d.added)), json.field("changed", json.texts(d.changed))])
     return if ok { Answer.Show(j) } else { Answer.Differs(j) }
 }
 
-fn run(a: List[Text]) -> Answer! uses fs {
+fn run(a: List[Text]) -> Answer! uses fs.read {
     if a.len == 2 {
         match a[0] {
             "stat" => return Answer.Show(try stat(a[1]))
@@ -91,7 +91,7 @@ fn run(a: List[Text]) -> Answer! uses fs {
     return Answer.Misused
 }
 
-fn main() -> Int uses io, env, fs {
+fn main() -> Int uses io, env, fs.read {
     let a = args()
     if a == ["--help"] { print(HELP); return 0 }
     let answer = run(a) catch why {

@@ -1,0 +1,4 @@
+// expect: keeps calling itself with bigger types
+struct Pair[A] { a: A, b: A }
+fn f[T](x: T, n: Int) { if n > 0 { f(Pair { a: x, b: x }, n - 1) } }
+fn main() { f(1, 3) }

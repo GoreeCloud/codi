@@ -11,13 +11,13 @@ fn from_parts(p: List[Int]) -> Info {
     return Info { kind: kind, size: p[1], mode: p[2], device: p[3], id: p[4], modified: p[5], changed: p[6] }
 }
 
-pub fn info(path: Text) -> Info! uses fs = from_parts(try rt_info(path, false))
+pub fn info(path: Text) -> Info! uses fs.read = from_parts(try rt_info(path, false))
 // Follows links to what they point at.
-pub fn target_info(path: Text) -> Info! uses fs = from_parts(try rt_info(path, true))
+pub fn target_info(path: Text) -> Info! uses fs.read = from_parts(try rt_info(path, true))
 // The names in a folder, in order.
-pub fn list(path: Text) -> List[Text]! uses fs = (try rt_list(path)).sorted()
+pub fn list(path: Text) -> List[Text]! uses fs.read = (try rt_list(path)).sorted()
 // Hashes a regular file. Fails for links, for files over `limit` bytes, and if the file changes meanwhile.
-pub fn sha256(path: Text, limit: Int) -> Digest! uses fs {
+pub fn sha256(path: Text, limit: Int) -> Digest! uses fs.read {
     let r = try rt_sha256(path, limit)
     return Digest { sha256: r[0], size: try r[1].parse_int() }
 }
