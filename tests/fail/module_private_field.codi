@@ -1,0 +1,3 @@
+// expect: the field `balance` of parts.bank.Account is private
+use parts.bank
+fn main() uses io { print(bank.open("a").balance) }

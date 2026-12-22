@@ -1,0 +1,3 @@
+// expect: can't open the module `parts.nothing`
+use parts.nothing
+fn main() {}

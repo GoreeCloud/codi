@@ -1,0 +1,4 @@
+// expect: `Ledger` is private to `bank`
+use parts.bank
+fn f(l: bank.Ledger) {}
+fn main() {}

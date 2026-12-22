@@ -1,0 +1,160 @@
+// Always available in every Codi file.
+
+// A value that may be missing. `Text?` is short for `Option[Text]`.
+pub enum Option[T] { Some(T), None }
+
+pub fn Option.is_some[T](o: Option[T]) -> Bool = match o { Some(_) => true, None => false }
+pub fn Option.otherwise[T](o: Option[T], fallback: T) -> T = match o { Some(v) => v, None => fallback }
+// Turns a missing value into an error that `try` and `catch` understand.
+pub fn Option.or_fail[T](o: Option[T], why: Text) -> T! {
+    match o { Some(v) => return v, None => fail why }
+}
+
+// Keys with values, in the order they were added.
+pub struct Entry[K, V] { pub key: K, pub value: V }
+// `slots` is an open-addressed table: 0 is free, -1 was removed, n points at entry n - 1.
+pub struct Map[K: Key, V] { slots: List[Int], hashes: List[Int], items: List[Option[Entry[K, V]]], count: Int }
+
+pub fn Map.new[K: Key, V]() -> Map[K, V] = Map { slots: [], hashes: [], items: [], count: 0 }
+pub fn Map.len[K: Key, V](m: Map[K, V]) -> Int = m.count
+pub fn Map.has[K: Key, V](m: Map[K, V], key: K) -> Bool = find(m, key, hash(key)) >= 0
+pub fn Map.get[K: Key, V](m: Map[K, V], key: K) -> Option[V] {
+    let at = find(m, key, hash(key))
+    if at < 0 { return Option.None }
+    match m.items[m.slots[at] - 1] { Some(e) => return Option.Some(e.value), None => return Option.None }
+}
+pub fn Map.set[K: Key, V](var m: Map[K, V], key: K, value: V) {
+    let h = hash(key)
+    let at = find(m, key, h)
+    if at >= 0 {
+        m.items[m.slots[at] - 1] = Option.Some(Entry { key: key, value: value })
+        return
+    }
+    if (m.items.len + 1) * 4 > m.slots.len * 3 { rebuild(var m) }
+    m.hashes.push(h)
+    m.items.push(Option.Some(Entry { key: key, value: value }))
+    place(var m.slots, h, m.items.len)
+    m.count += 1
+}
+// Removes a key and gives back its value.
+pub fn Map.take[K: Key, V](var m: Map[K, V], key: K) -> Option[V] {
+    let at = find(m, key, hash(key))
+    if at < 0 { return Option.None }
+    let i = m.slots[at] - 1
+    let old = m.items[i]
+    m.items[i] = Option.None
+    m.slots[at] = -1
+    m.count -= 1
+    match old { Some(e) => return Option.Some(e.value), None => return Option.None }
+}
+pub fn Map.remove[K: Key, V](var m: Map[K, V], key: K) -> Bool = m.take(key).is_some()
+pub fn Map.entries[K: Key, V](m: Map[K, V]) -> List[Entry[K, V]] {
+    var out: List[Entry[K, V]] = []
+    for i in m.items { match i { Some(e) => out.push(e), None => {} } }
+    return out
+}
+pub fn Map.keys[K: Key, V](m: Map[K, V]) -> List[K] {
+    var out: List[K] = []
+    for i in m.items { match i { Some(e) => out.push(e.key), None => {} } }
+    return out
+}
+pub fn Map.values[K: Key, V](m: Map[K, V]) -> List[V] {
+    var out: List[V] = []
+    for i in m.items { match i { Some(e) => out.push(e.value), None => {} } }
+    return out
+}
+
+// The place in `slots` that holds a key, or -1.
+fn find[K: Key, V](m: Map[K, V], key: K, h: Int) -> Int {
+    if m.slots.len == 0 { return -1 }
+    let mask = m.slots.len - 1
+    var at = h & mask
+    while true {
+        let s = m.slots[at]
+        if s == 0 { return -1 }
+        if s > 0 and m.hashes[s - 1] == h {
+            match m.items[s - 1] { Some(e) => { if e.key == key { return at } }, None => {} }
+        }
+        at = (at + 1) & mask
+    }
+}
+fn place(var slots: List[Int], h: Int, value: Int) {
+    let mask = slots.len - 1
+    var at = h & mask
+    while slots[at] > 0 { at = (at + 1) & mask }
+    slots[at] = value
+}
+// Drops removed entries and makes room for at least as many again.
+fn rebuild[K: Key, V](var m: Map[K, V]) {
+    var size = 8
+    while size < (m.count + 1) * 2 { size *= 2 }
+    var slots = [0; size]
+    var hashes: List[Int] = []
+    var items: List[Option[Entry[K, V]]] = []
+    for i in 0..m.items.len {
+        if m.items[i].is_some() {
+            hashes.push(m.hashes[i])
+            items.push(m.items[i])
+            place(var slots, m.hashes[i], items.len)
+        }
+    }
+    m.slots = slots
+    m.hashes = hashes
+    m.items = items
+}
+
+// Values without repeats, in the order they were added.
+pub struct Set[T: Key] { map: Map[T, Bool] }
+
+pub fn Set.new[T: Key]() -> Set[T] = Set { map: Map.new() }
+pub fn Set.of[T: Key](values: List[T]) -> Set[T] {
+    var s: Set[T] = Set.new()
+    for v in values { s.add(v) }
+    return s
+}
+pub fn Set.len[T: Key](s: Set[T]) -> Int = s.map.len
+pub fn Set.has[T: Key](s: Set[T], value: T) -> Bool = s.map.has(value)
+// True if the value was not there before.
+pub fn Set.add[T: Key](var s: Set[T], value: T) -> Bool {
+    if s.map.has(value) { return false }
+    s.map.set(value, true)
+    return true
+}
+pub fn Set.remove[T: Key](var s: Set[T], value: T) -> Bool = s.map.remove(value)
+pub fn Set.items[T: Key](s: Set[T]) -> List[T] = s.map.keys()
+
+pub fn List.first[T](l: List[T]) -> Option[T] = if l.len > 0 { Option.Some(l[0]) } else { Option.None }
+pub fn List.last[T](l: List[T]) -> Option[T] = if l.len > 0 { Option.Some(l[l.len - 1]) } else { Option.None }
+pub fn List.index_of[T: Equal](l: List[T], value: T) -> Option[Int] {
+    for i in 0..l.len { if l[i] == value { return Option.Some(i) } }
+    return Option.None
+}
+pub fn List.contains[T: Equal](l: List[T], value: T) -> Bool = l.index_of(value).is_some()
+pub fn List.reversed[T](l: List[T]) -> List[T] {
+    var out: List[T] = []
+    for i in 0..l.len { out.push(l[l.len - 1 - i]) }
+    return out
+}
+// A stable merge sort: equal values keep their order.
+pub fn List.sorted[T: Order](l: List[T]) -> List[T] {
+    var from = l
+    var width = 1
+    while width < l.len {
+        var to: List[T] = []
+        var start = 0
+        while start < l.len {
+            let mid = smaller(start + width, l.len)
+            let end = smaller(start + width * 2, l.len)
+            var a = start
+            var b = mid
+            while a < mid or b < end {
+                if b >= end or (a < mid and not (from[b] < from[a])) { to.push(from[a]); a += 1 } else { to.push(from[b]); b += 1 }
+            }
+            start = end
+        }
+        from = to
+        width *= 2
+    }
+    return from
+}
+fn smaller(a: Int, b: Int) -> Int = if a < b { a } else { b }

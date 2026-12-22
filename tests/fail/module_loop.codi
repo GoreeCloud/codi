@@ -1,0 +1,3 @@
+// expect: leads back to itself: parts.loop_a -> parts.loop_b -> parts.loop_a
+use parts.loop_a
+fn main() {}

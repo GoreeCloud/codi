@@ -1,0 +1,5 @@
+pub const PI = 3.0
+pub struct Circle { pub r: Float }
+pub enum Kind { Plain, Named(Text) }
+pub fn area(c: Circle) -> Float = square(c.r) * PI
+fn square(x: Float) -> Float = x * x

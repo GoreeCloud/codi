@@ -1,0 +1,2 @@
+// expect: `Map` needs 2 type(s), but got 1
+fn main() { let m: Map[Text] = Map.new() }

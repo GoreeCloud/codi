@@ -1,0 +1,3 @@
+// expect: keeps growing and never ends
+enum Nest[T] { End, More(Nest[List[T]]) }
+fn main() {}

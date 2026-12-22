@@ -1,0 +1,3 @@
+// expect: `Sortable` is not something a type can be asked for
+fn f[T: Sortable](x: T) {}
+fn main() {}

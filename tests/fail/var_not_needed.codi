@@ -1,0 +1,4 @@
+// expect: `show` does not change this value
+fn show(n: Int) {}
+fn main() { var n = 1
+    show(var n) }

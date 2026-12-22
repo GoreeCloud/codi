@@ -1,0 +1,341 @@
+//! Names across modules, generic types and functions, and the operations types can support.
+//!
+//! A generic definition is checked once with its type parameters left open, so mistakes show up where they are
+//! written. Each use with real types then becomes its own C function or struct.
+use crate::ast::*;
+use crate::gen::*;
+use crate::lexer::*;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write;
+
+/// What a type parameter can be asked to support, and how to say that a type does not.
+pub const CONSTRAINTS: &[(&str, &str)] = &[("Equal", "compared with =="), ("Order", "put in order with <"), ("Key", "used as a key"), ("Show", "shown as text")];
+pub const PRELUDE: &str = "std.prelude";
+
+pub type Binds = BTreeMap<String, Type>;
+#[derive(Clone)]
+pub struct Sig { pub params: Vec<(Type, bool)>, pub ret: Type, pub uses: Vec<String>, pub keys: Vec<String> }
+#[derive(Clone)]
+pub struct TypeInfo { pub module: String, pub keys: Vec<String>, pub def: TypeDef }
+pub struct Inst { pub full: String, pub args: Vec<Type>, pub name: String }
+enum Arg<'a> { Val(V, &'a Expr, usize), Var(String, Type, Option<String>) }
+
+pub fn qual(module: &str, name: &str) -> String { if module.is_empty() { name.into() } else { format!("{module}.{name}") } }
+/// A unique spelling of a type, used to name instances.
+fn key(t: &Type) -> String {
+    match t { Type::User(n) | Type::Param(n) => n.clone(), Type::List(t) => format!("List[{}]", key(t)), Type::Secret(t) => format!("Secret[{}]", key(t)), Type::Fallible(t) => format!("{}!", key(t)), t => t.to_string() }
+}
+fn inst_name(full: &str, args: &[Type]) -> String { if args.is_empty() { full.into() } else { format!("{full}[{}]", args.iter().map(key).collect::<Vec<_>>().join(", ")) } }
+/// Any name as a C identifier, without two names ever meeting.
+pub fn cid(s: &str) -> String {
+    let mut o = String::new();
+    for c in s.chars() { match c { '_' => o.push_str("_u"), '.' => o.push_str("_d"), '[' => o.push_str("_l"), ']' => o.push_str("_r"), ',' => o.push_str("_c"), '\'' => o.push_str("_q"), '!' => o.push_str("_f"), ' ' => {} c => o.push(c) } }
+    o
+}
+
+impl Gen {
+    // ---- names ----
+    /// Finds what a name means here: this module first, then a module named before the dot, then the prelude.
+    pub fn resolve(&self, n: &str, pos: Pos, exists: impl Fn(&Self, &str) -> bool) -> Res<Option<String>> {
+        if let Some((m, rest)) = n.split_once('.') {
+            if let Some(full) = self.aliases.get(&self.cur).and_then(|a| a.get(m)) {
+                let full = qual(full, rest);
+                if !exists(self, &full) { return Ok(None); }
+                if self.private.contains(&full) { return hint(pos, format!("`{rest}` is private to `{m}`"), format!("write `pub` in front of it in {m}.codi to share it")); }
+                return Ok(Some(full));
+            }
+        }
+        let own = qual(&self.cur, n);
+        if exists(self, &own) { return Ok(Some(own)); }
+        let std = qual(PRELUDE, n);
+        Ok(if exists(self, &std) && !self.private.contains(&std) { Some(std) } else { None })
+    }
+    pub fn is_module(&self, n: &str) -> bool { self.aliases.get(&self.cur).map_or(false, |a| a.contains_key(n)) }
+    /// The dotted name an expression spells, unless it starts at a variable.
+    pub fn path(&self, e: &Expr) -> Option<String> {
+        match &e.kind { Kind::Name(n) if self.var(n).is_none() => Some(n.clone()), Kind::Field(a, f) => Some(format!("{}.{f}", self.path(a)?)), _ => None }
+    }
+    pub fn find_type(&self, n: &str, pos: Pos) -> Res<String> {
+        if let Some(f) = self.resolve(n, pos, |g, f| g.defs.contains_key(f))? { return Ok(f); }
+        let m = n.split('.').next().unwrap();
+        if n.contains('.') && !self.is_module(m) { return hint(pos, format!("there is no module named `{m}` here"), format!("add `use {m}` at the top of this file")); }
+        err(pos, format!("there is no type named `{n}`"))
+    }
+    /// The function that `value.name(...)` calls.
+    pub fn find_method(&self, t: &Type, m: &str, pos: Pos) -> Res<Option<String>> {
+        let has = |g: &Self, f: &str| g.funcs.contains_key(f);
+        let base = match t { Type::User(n) => self.insts[n].0.clone(), Type::List(_) => qual(PRELUDE, "List"), Type::Text => qual(PRELUDE, "Text"), _ => String::new() };
+        let own = format!("{base}.{m}");
+        if has(self, &own) {
+            if self.private.contains(&own) && self.home(&base) != self.cur { return err(pos, format!("`{m}` is private to the module of {t}")); }
+            return Ok(Some(own));
+        }
+        // A plain function works as a method when its first parameter takes this value.
+        let takes = |g: &Self, f: &str| g.funcs[f].params.first().map_or(false, |p| g.unify(&p.0, t, &mut Binds::new(), &g.funcs[f].keys));
+        let near = self.resolve(m, pos, has)?;
+        if let Some(f) = near.as_ref().filter(|f| takes(self, f)) { return Ok(Some(f.clone())); }
+        if let Type::User(_) = t { let f = qual(&self.home(&base), m); if has(self, &f) && !self.private.contains(&f) && takes(self, &f) { return Ok(Some(f)); } }
+        Ok(near.filter(|f| !self.funcs[f].params.is_empty()))
+    }
+    pub fn home(&self, base: &str) -> String { self.defs.get(base).map_or(PRELUDE.into(), |d| d.module.clone()) }
+
+    // ---- types ----
+    /// Turns a type as written into a checked one, in the current module.
+    pub fn globalize(&mut self, t: &Type, pos: Pos) -> Res<Type> {
+        Ok(match t {
+            Type::List(t) => Type::List(Box::new(self.globalize(t, pos)?)), Type::Secret(t) => Type::Secret(Box::new(self.globalize(t, pos)?)), Type::Fallible(t) => Type::Fallible(Box::new(self.globalize(t, pos)?)),
+            Type::User(n) => { if let Some(t) = self.tparams.get(n) { return Ok(t.clone()); } let f = self.find_type(n, pos)?; self.apply(&f, vec![], pos)? }
+            Type::App(n, a) => { let f = self.find_type(n, pos)?; let mut args = vec![]; for t in a { args.push(self.globalize(t, pos)?); } self.apply(&f, args, pos)? }
+            t => t.clone(),
+        })
+    }
+    fn apply(&mut self, full: &str, args: Vec<Type>, pos: Pos) -> Res<Type> {
+        let keys = self.defs[full].keys.clone();
+        if keys.len() != args.len() {
+            let names: Vec<String> = keys.iter().map(|k| pretty(k)).collect(); let n = pretty(full);
+            return if keys.is_empty() { err(pos, format!("`{n}` takes no types in [ ]")) } else { hint(pos, format!("`{n}` needs {} type(s), but got {}", keys.len(), args.len()), format!("write it as `{n}[{}]`, with real types", names.join(", "))) };
+        }
+        self.require(&keys, &args, &pretty(full), pos)?;
+        self.inst(full, args, pos)
+    }
+    fn require(&self, keys: &[String], args: &[Type], who: &str, pos: Pos) -> Res<()> {
+        for (k, t) in keys.iter().zip(args) { for c in self.pcons.get(k).into_iter().flatten() { if !self.supports(t, c, &mut BTreeSet::new()) {
+            let what = CONSTRAINTS.iter().find(|x| x.0 == c).unwrap().1;
+            return if let Type::Param(p) = t { hint(pos, format!("`{who}` needs a type that can be {what}, but `{}` could be anything", pretty(p)), format!("write `{}: {c}` where it is declared", pretty(p))) } else { err(pos, format!("`{who}` needs a type that can be {what}, but {t} can't be")) };
+        } } }
+        Ok(())
+    }
+    pub fn supports(&self, t: &Type, c: &str, seen: &mut BTreeSet<String>) -> bool {
+        match t {
+            Type::Param(k) => self.pcons.get(k).map_or(false, |v| v.iter().any(|x| x == c || c == "Equal" && (x == "Key" || x == "Order"))),
+            Type::Int | Type::Text => true, Type::Float => c != "Key", Type::Bool => c != "Order",
+            Type::List(t) => matches!(c, "Equal" | "Key") && self.supports(t, c, seen),
+            Type::User(n) => matches!(c, "Equal" | "Key") && (!seen.insert(n.clone()) || self.parts(n).iter().all(|t| self.supports(t, c, seen))),
+            _ => false,
+        }
+    }
+    fn parts(&self, n: &str) -> Vec<Type> { self.structs.get(n).map(|f| f.iter().map(|x| x.1.clone()).collect()).unwrap_or_else(|| self.enums.get(n).map_or(vec![], |v| v.iter().flat_map(|x| x.1.clone()).collect())) }
+    /// A struct or enum with its type arguments filled in.
+    pub fn inst(&mut self, full: &str, args: Vec<Type>, pos: Pos) -> Res<Type> {
+        let name = inst_name(full, &args); let t = Type::User(name.clone());
+        if self.insts.contains_key(&name) { return Ok(t); }
+        if self.depth > 40 || name.len() > 4000 { return hint(pos, format!("`{}` keeps growing and never ends", pretty(full)), "a type can contain itself only with the same types in [ ]"); }
+        let info = self.defs[full].clone();
+        let names = info.def.generics.iter().map(|g| g.0.clone()).zip(args.iter().cloned()).collect();
+        self.insts.insert(name.clone(), (full.into(), args));
+        let saved = (std::mem::replace(&mut self.cur, info.module.clone()), std::mem::replace(&mut self.tparams, names)); self.depth += 1;
+        let r = self.fill(&name, &info.def);
+        self.depth -= 1; self.cur = saved.0; self.tparams = saved.1; r?;
+        if self.depth == 0 && self.structs.get(&name).map_or(false, |f| f.iter().any(|(_, t)| self.struct_loop(t, &name, &mut BTreeSet::new()))) { return hint(info.def.pos, format!("`{}` contains itself, so it would never end", pretty(full)), "put the inner value in a List or an enum variant"); }
+        Ok(t)
+    }
+    fn fill(&mut self, name: &str, d: &TypeDef) -> Res<()> {
+        match &d.shape {
+            Shape::Struct(f) => { self.structs.insert(name.into(), vec![]); let mut v = vec![]; for x in f { v.push((x.name.clone(), self.globalize(&x.ty, d.pos)?)); } self.structs.insert(name.into(), v); }
+            Shape::Enum(vs) => { self.enums.insert(name.into(), vec![]); let mut v = vec![]; for (n, ts) in vs { let mut a = vec![]; for t in ts { a.push(self.globalize(t, d.pos)?); } v.push((n.clone(), a)); } self.enums.insert(name.into(), v); }
+        }
+        Ok(())
+    }
+    /// Does this type mention a type parameter that is still open?
+    pub fn open(&self, t: &Type) -> bool { match t { Type::Param(_) => true, Type::List(t) | Type::Secret(t) | Type::Fallible(t) => self.open(t), Type::User(n) => self.insts.get(n).map_or(false, |i| i.1.iter().any(|t| self.open(t))), _ => false } }
+    fn unbound(&self, t: &Type, map: &Binds, keys: &[String]) -> bool { match t { Type::Param(k) => keys.contains(k) && !map.contains_key(k), Type::List(t) | Type::Secret(t) | Type::Fallible(t) => self.unbound(t, map, keys), Type::User(n) => self.insts[n].1.iter().any(|t| self.unbound(t, map, keys)), _ => false } }
+    fn subst(&mut self, t: &Type, map: &Binds, pos: Pos) -> Res<Type> {
+        Ok(match t {
+            Type::Param(k) => map.get(k).cloned().unwrap_or_else(|| t.clone()),
+            Type::List(t) => Type::List(Box::new(self.subst(t, map, pos)?)), Type::Secret(t) => Type::Secret(Box::new(self.subst(t, map, pos)?)), Type::Fallible(t) => Type::Fallible(Box::new(self.subst(t, map, pos)?)),
+            Type::User(n) => { let (f, a) = self.insts[n].clone(); if a.is_empty() { return Ok(t.clone()); } let mut args = vec![]; for t in &a { args.push(self.subst(t, map, pos)?); } self.inst(&f, args, pos)? }
+            t => t.clone(),
+        })
+    }
+    /// Matches a declared type against a real one, learning what each type parameter stands for.
+    fn unify(&self, pat: &Type, t: &Type, map: &mut Binds, keys: &[String]) -> bool {
+        match (pat, t) {
+            (Type::Param(k), _) if keys.contains(k) => match map.get(k) { Some(b) => b == t, None => { map.insert(k.clone(), t.clone()); true } },
+            (Type::List(a), Type::List(b)) | (Type::Secret(a), Type::Secret(b)) | (Type::Fallible(a), Type::Fallible(b)) => self.unify(a, b, map, keys),
+            (Type::User(a), Type::User(b)) => { let (x, y) = (&self.insts[a], &self.insts[b]); x.0 == y.0 && x.1.iter().zip(&y.1).all(|(p, t)| self.unify(p, t, map, keys)) }
+            _ => pat == t,
+        }
+    }
+    fn learn(&mut self, pat: &Type, t: &Type, map: &mut Binds, keys: &[String], pos: Pos) -> Res<()> {
+        if keys.is_empty() { return self.fit(t, pat, pos); }
+        if self.unify(pat, t, map, keys) { return Ok(()); }
+        let p = self.subst(pat, map, pos)?; self.fit(t, &p, pos)?; err(pos, format!("expected {p}, found {t}"))
+    }
+    fn typed(&mut self, e: &Expr, pat: &Type, map: &mut Binds, keys: &[String]) -> Res<V> {
+        let x = if self.unbound(pat, map, keys) { self.value(e, None)? } else { let p = self.subst(pat, map, e.pos)?; self.value(e, Some(&p))? };
+        self.learn(pat, &x.ty, map, keys, e.pos)?; Ok(x)
+    }
+    fn solved(&self, map: &Binds, keys: &[String], who: &str, pos: Pos) -> Res<Vec<Type>> {
+        if let Some(k) = keys.iter().find(|k| !map.contains_key(*k)) { return hint(pos, format!("can't tell what `{}` is in `{who}` here", pretty(k)), "write the type down, as in `let ages: Map[Text, Int] = Map.new()`"); }
+        let a: Vec<Type> = keys.iter().map(|k| map[k].clone()).collect(); self.require(keys, &a, who, pos)?; Ok(a)
+    }
+
+    // ---- declarations ----
+    pub fn declare(&mut self, mods: &[Module]) -> Res<()> {
+        let builtin = ["Int", "Float", "Bool", "Text", "List", "Secret", "Nothing"]; let mut n = 0;
+        let mut open = |g: &mut Self, gs: &[Generic]| -> Res<Vec<String>> {
+            let mut keys = vec![];
+            for (name, cons) in gs {
+                n += 1; let k = format!("{name}'{n}");
+                for (c, pos) in cons { if !CONSTRAINTS.iter().any(|x| x.0 == c) { return hint(*pos, format!("`{c}` is not something a type can be asked for"), format!("choose from: {}", CONSTRAINTS.iter().map(|x| x.0).collect::<Vec<_>>().join(", "))); } }
+                g.pcons.insert(k.clone(), cons.iter().map(|c| c.0.clone()).collect()); keys.push(k);
+            }
+            Ok(keys)
+        };
+        for m in mods {
+            self.aliases.insert(m.name.clone(), m.uses.iter().cloned().collect());
+            for d in &m.prog.types {
+                let (full, keys) = (qual(&m.name, &d.name), open(self, &d.generics)?);
+                if let Some(g) = d.generics.iter().find(|g| builtin.contains(&g.0.as_str())) { return err(d.pos, format!("`{}` is a built-in type; choose another name", g.0)); }
+                let (what, names): (_, Vec<&String>) = match &d.shape { Shape::Struct(f) => ("fields", f.iter().map(|x| &x.name).collect()), Shape::Enum(v) => ("variants", v.iter().map(|x| &x.0).collect()) };
+                for (i, a) in names.iter().enumerate() { if names[..i].contains(a) { return err(d.pos, format!("`{}` has two {what} named `{a}`", d.name)); } }
+                if !d.public { self.private.insert(full.clone()); }
+                if let Shape::Struct(f) = &d.shape { for x in f { if !x.public { self.hidden.insert((full.clone(), x.name.clone())); } } }
+                if builtin.contains(&d.name.as_str()) || self.defs.insert(full, TypeInfo { module: m.name.clone(), keys, def: d.clone() }).is_some() { return err(d.pos, format!("the type `{}` already exists", d.name)); }
+            }
+        }
+        for m in mods { for d in &m.prog.types { self.cur = m.name.clone(); let full = qual(&m.name, &d.name); let args = self.defs[&full].keys.iter().map(|k| Type::Param(k.clone())).collect(); self.inst(&full, args, d.pos)?; } }
+        for m in mods {
+            self.cur = m.name.clone();
+            for (n, e, pos, public) in &m.prog.consts {
+                let (t, c) = match &e.kind { Kind::Int(i) => (Type::Int, int_lit(*i)), Kind::Float(f) => (Type::Float, format!("({f:?})")), Kind::Bool(b) => (Type::Bool, b.to_string()),
+                    Kind::Text(ps) => match &ps[..] { [Part::Lit(s)] => (Type::Text, format!("CT_T({})", cstr(s))), _ => return err(e.pos, "a constant can't contain `{ }`") },
+                    _ => return err(e.pos, "a constant must be a plain number, text, true or false") };
+                let full = qual(&m.name, n); if !public { self.private.insert(full.clone()); }
+                if self.consts.insert(full, (t, c)).is_some() { return err(*pos, format!("the constant `{n}` already exists")); }
+            }
+            for f in m.prog.funcs.iter().filter(|f| !f.is_test) {
+                if BUILTINS.contains(&f.name.as_str()) { return err(f.pos, format!("`{}` is a built-in function; choose another name", f.name)); }
+                if let Some((t, _)) = f.name.split_once('.') { if !self.defs.contains_key(&qual(&m.name, t)) && !(m.name == PRELUDE && builtin.contains(&t)) { return hint(f.pos, format!("`{t}` is not a type in this file"), "a type's own functions live in the file that declares it; use a plain function instead"); } }
+                let keys = open(self, &f.generics)?;
+                self.tparams = f.generics.iter().zip(&keys).map(|(g, k)| (g.0.clone(), Type::Param(k.clone()))).collect();
+                let mut params = vec![]; for p in &f.params { params.push((self.globalize(&p.ty, p.pos)?, p.var)); }
+                let s = Sig { params, ret: self.globalize(&f.ret, f.pos)?, uses: f.uses.iter().map(|u| u.0.clone()).collect(), keys };
+                let full = qual(&m.name, &f.name); if !f.public { self.private.insert(full.clone()); }
+                if self.funcs.insert(full, s).is_some() { return err(f.pos, format!("the function `{}` already exists", f.name)); }
+            }
+            self.tparams.clear();
+        }
+        Ok(())
+    }
+
+    // ---- uses ----
+    pub fn call_fn<'a>(&mut self, full: &str, mut recv: Option<(V, &'a Expr, usize)>, args: &'a [Expr], want: Option<&Type>, pos: Pos) -> Res<V> {
+        let sig = self.funcs[full].clone(); let who = pretty(full); let (me, method) = (self.fname.clone(), recv.is_some() as usize);
+        if args.len() + method != sig.params.len() { return err(pos, format!("`{who}` takes {} value(s), but got {}", sig.params.len() - method, args.len())); }
+        for u in &sig.uses { if EFFECTS.iter().any(|e| e.0 == u) { self.need(u, &who, pos)?; } }
+        self.calls.entry(me).or_default().push((who.clone(), pos.code()));
+        let mut map = Binds::new();
+        if let (Some(w), false) = (want, sig.keys.is_empty()) { let r = match &sig.ret { Type::Fallible(t) => (**t).clone(), t => t.clone() }; let mut m = Binds::new(); if self.unify(&r, w, &mut m, &sig.keys) { map = m; } }
+        let mut out: Vec<Arg> = vec![];
+        for (i, (pt, var)) in sig.params.iter().enumerate() {
+            let is_recv = i < method; let e = if is_recv { recv.as_ref().unwrap().1 } else { &args[i - method] };
+            if *var {
+                let inner = match &e.kind { Kind::Var(x) => &**x, _ if is_recv => e, _ => return hint(e.pos, format!("`{who}` changes this value"), "write `var` in front of it to agree to that") };
+                let (lv, ty) = self.target(inner)?; self.learn(pt, &ty, &mut map, &sig.keys, inner.pos)?; let root = self.root(inner);
+                if out.iter().any(|a| matches!(a, Arg::Var(_, _, r) if *r == root)) { return err(e.pos, "the same variable can't be changed through two parameters at once"); }
+                out.push(Arg::Var(lv, ty, root));
+            } else if is_recv { let (x, e, mark) = recv.take().unwrap(); self.learn(pt, &x.ty, &mut map, &sig.keys, e.pos)?; out.push(Arg::Val(x, e, mark)); }
+            else {
+                if let Kind::Var(_) = e.kind { return hint(e.pos, format!("`{who}` does not change this value"), "remove `var`"); }
+                let x = self.typed(e, pt, &mut map, &sig.keys)?; out.push(Arg::Val(x, e, self.changed.len()));
+            }
+        }
+        let targs = self.solved(&map, &sig.keys, &who, pos)?;
+        // Anything borrowed from a variable that this call changes is held on its own first.
+        let roots: Vec<String> = out.iter().filter_map(|a| if let Arg::Var(_, _, r) = a { r.clone() } else { None }).collect();
+        for a in out.iter_mut() { if let Arg::Val(x, e, mark) = a { if self.root(e).map_or(false, |r| roots.contains(&r)) { *mark = 0; self.changed.extend(roots.iter().cloned()); } self.guard(e, x, *mark); } }
+        let ret = self.subst(&sig.ret, &map, pos)?;
+        let name = inst_name(full, &targs);
+        if name.len() > 4000 { return hint(pos, format!("`{who}` keeps calling itself with bigger types"), "call it with the same types"); }
+        if !targs.is_empty() && !targs.iter().any(|t| self.open(t)) && self.made.insert(name.clone()) { self.queue.push(Inst { full: full.into(), args: targs, name: name.clone() }); }
+        // A function that returns or fills in a list may keep storage it was lent.
+        let keeps = |g: &Self, t: &Type| g.holds_list(t, &mut BTreeSet::new());
+        if keeps(self, &ret) || out.iter().any(|a| matches!(a, Arg::Var(_, t, _) if keeps(self, t))) { for a in &out { let c = match a { Arg::Val(x, ..) => &x.code, Arg::Var(l, ..) => l }; self.shared.insert(c.clone()); } }
+        let vals: Vec<A> = out.iter().filter_map(|a| if let Arg::Val(x, ..) = a { Some(self.look(x)) } else { None }).collect();
+        let (code, _) = self.seq(&vals, |x| { let mut x = x.iter(); format!("fn_{}({})", cid(&name), out.iter().map(|a| match a { Arg::Val(..) => x.next().unwrap().clone(), Arg::Var(l, ..) => format!("&{l}") }).collect::<Vec<_>>().join(", ")) });
+        Ok(vfx(code, ret))
+    }
+    /// The open form of a type, and what `want` already says about it.
+    fn start(&mut self, full: &str, want: Option<&Type>) -> (String, Vec<String>, Binds) {
+        let keys = self.defs[full].keys.clone(); let open = inst_name(full, &keys.iter().map(|k| Type::Param(k.clone())).collect::<Vec<_>>());
+        let mut map = Binds::new(); if let (Some(w), false) = (want, keys.is_empty()) { let mut m = Binds::new(); if self.unify(&Type::User(open.clone()), w, &mut m, &keys) { map = m; } }
+        (open, keys, map)
+    }
+    pub fn variant(&mut self, full: &str, vn: &str, args: &[Expr], want: Option<&Type>, pos: Pos) -> Res<V> {
+        let en = pretty(full); let (open, keys, mut map) = self.start(full, want); let vs = self.enums[&open].clone();
+        let Some(k) = vs.iter().position(|v| v.0 == vn) else { return hint(pos, format!("`{en}` has no variant `{vn}`"), format!("its variants are: {}", vs.iter().map(|v| v.0.as_str()).collect::<Vec<_>>().join(", "))) };
+        let ts = &vs[k].1;
+        if ts.len() != args.len() { return err(pos, format!("`{en}.{vn}` holds {} value(s), but got {}", ts.len(), args.len())); }
+        let mut a = vec![]; for (e, t) in args.iter().zip(ts) { let x = self.typed(e, t, &mut map, &keys)?; a.push(self.give(&x)); }
+        let targs = self.solved(&map, &keys, &format!("{en}.{vn}"), pos)?; let t = self.inst(full, targs, pos)?; self.know(&t);
+        let (c, Type::User(name)) = (ctype(&t), &t) else { unreachable!() };
+        let bx: Vec<Option<String>> = self.enums[name][k].1.iter().map(|t| if self.boxed(t, name) { Some(mangle(t)) } else { None }).collect();
+        let (code, fx) = self.seq(&a, |x| if x.is_empty() { format!("({c}){{ .tag = {k} }}") } else { format!("({c}){{ .tag = {k}, .u.v{k} = {{ {} }} }}", x.iter().zip(&bx).map(|(x, b)| match b { Some(m) => format!("mk_{m}({x})"), None => x.clone() }).collect::<Vec<_>>().join(", ")) });
+        Ok(V { code, ty: t, place: None, fx })
+    }
+    pub fn make(&mut self, n: &str, fields: &[(String, Expr)], want: Option<&Type>, pos: Pos) -> Res<V> {
+        let full = self.find_type(n, pos)?; let (open, keys, mut map) = self.start(&full, want);
+        let Some(def) = self.structs.get(&open).cloned() else { return err(pos, format!("`{n}` is an enum, so it is made from a variant")) };
+        let (mut a, mut names) = (vec![], vec![]);
+        for (f, fe) in fields {
+            let t = self.field(&Type::User(open.clone()), f, fe.pos)?;
+            if names.contains(f) { return err(fe.pos, format!("`{f}` is set twice")); }
+            let x = self.typed(fe, &t, &mut map, &keys)?; a.push(self.give(&x)); names.push(f.clone());
+        }
+        let miss: Vec<&str> = def.iter().filter(|d| !names.contains(&d.0)).map(|d| d.0.as_str()).collect();
+        if !miss.is_empty() {
+            if self.home(&full) != self.cur && miss.iter().any(|m| self.hidden.contains(&(full.clone(), m.to_string()))) { return hint(pos, format!("`{n}` has private fields, so it can't be made here"), "use a function from its module"); }
+            return err(pos, format!("`{n}` still needs: {}", miss.join(", ")));
+        }
+        let targs = self.solved(&map, &keys, n, pos)?; let t = self.inst(&full, targs, pos)?; self.know(&t); let c = ctype(&t);
+        let (code, fx) = self.seq(&a, |x| format!("({c}){{ {} }}", if x.is_empty() { "0".into() } else { names.iter().zip(x).map(|(n, x)| format!(".f_{n} = {x}")).collect::<Vec<_>>().join(", ") }));
+        Ok(V { code, ty: t, place: None, fx })
+    }
+    pub fn field(&self, t: &Type, f: &str, pos: Pos) -> Res<Type> {
+        if let Type::User(n) = t { if let Some(fs) = self.structs.get(n) {
+            let base = &self.insts[n].0; let hid = self.home(base) != self.cur;
+            if hid && self.hidden.contains(&(base.clone(), f.into())) { return hint(pos, format!("the field `{f}` of {t} is private to its module"), "use a function from that module, or mark the field `pub` there"); }
+            let seen: Vec<&str> = fs.iter().map(|x| x.0.as_str()).filter(|x| !hid || !self.hidden.contains(&(base.clone(), x.to_string()))).collect();
+            return match fs.iter().find(|x| x.0 == f) { Some(x) => Ok(x.1.clone()), None if seen.is_empty() => err(pos, format!("{t} has no field `{f}`")), None => hint(pos, format!("{t} has no field `{f}`"), format!("its fields are: {}", seen.join(", "))) };
+        } }
+        err(pos, format!("{t} has no field `{f}`"))
+    }
+
+    // ---- == and hashing ----
+    pub fn eq_code(&mut self, t: &Type, a: &str, b: &str) -> String {
+        match plain(t) { Type::Text => format!("ct_text_eq({a}, {b})"), t @ (Type::List(_) | Type::User(_)) => { let m = mangle(&t); self.ops.insert((t, false)); format!("eq_{m}({a}, {b})") } _ => format!("({a} == {b})") }
+    }
+    pub fn hash_code(&mut self, t: &Type, a: &str) -> String {
+        match plain(t) { Type::Text => format!("ct_hash_text({a})"), t @ (Type::List(_) | Type::User(_)) => { let m = mangle(&t); self.ops.insert((t, true)); format!("hash_{m}({a})") } _ => format!("ct_hash_int((int64_t){a})") }
+    }
+    /// Writes the comparison and hashing functions that were asked for, and the ones those need.
+    pub fn emit_ops(&mut self) -> String {
+        let (mut protos, mut out, mut done) = (String::new(), String::new(), BTreeSet::new());
+        while let Some((t, h)) = self.ops.iter().find(|x| !done.contains(*x)).cloned() {
+            done.insert((t.clone(), h)); if self.open(&t) { continue; }
+            let (c, m) = (ctype(&t), mangle(&t));
+            let each = |g: &mut Self, t: &Type, a: String, b: String| if h { format!("h = ct_hash_mix(h, {});", g.hash_code(t, &a)) } else { format!("if (!{}) return false;", g.eq_code(t, &a, &b)) };
+            let mut b = String::new();
+            match &t {
+                Type::List(e) => { let x = each(self, e, "a.d[i]".into(), "b.d[i]".into()); let _ = write!(b, "{} for (int64_t i = 0; i < a.len; i++) {x}", if h { "h = a.len;" } else { "if (a.len != b.len) return false;" }); }
+                Type::User(n) => if let Some(f) = self.structs.get(n).cloned() { for (f, t) in f { let _ = write!(b, "{} ", each(self, &t, format!("a.f_{f}"), format!("b.f_{f}"))); } } else {
+                    b += if h { "h = a.tag; " } else { "if (a.tag != b.tag) return false; " };
+                    for (i, (_, ts)) in self.enums[n].clone().iter().enumerate() { if ts.is_empty() { continue; } let _ = write!(b, "if (a.tag == {i}) {{ "); for (k, t) in ts.iter().enumerate() { let v = if self.boxed(t, n) { "->v" } else { "" }; let _ = write!(b, "{} ", each(self, t, format!("a.u.v{i}.a{k}{v}"), format!("b.u.v{i}.a{k}{v}"))); } b += "} "; }
+                },
+                _ => {}
+            }
+            let sig = if h { format!("static int64_t hash_{m}({c} a)") } else { format!("static bool eq_{m}({c} a, {c} b)") };
+            let _ = writeln!(protos, "{sig};"); let _ = writeln!(out, "{sig} {{ {}{b} return {}; }}", if h { "int64_t h = 0; " } else { "" }, if h { "h" } else { "true" });
+        }
+        protos + &out
+    }
+    /// Records a type, and everything inside it, for output.
+    pub fn know(&mut self, t: &Type) {
+        if self.open(t) { return; }
+        if let Type::List(x) | Type::Secret(x) | Type::Fallible(x) = t { self.know(x); }
+        if matches!(t, Type::Secret(_)) || !self.types.insert(plain(t)) { return; }
+        if let Type::User(n) = t { for p in self.parts(n) { self.know(&p); } }
+    }
+}
+

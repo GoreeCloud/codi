@@ -1,0 +1,3 @@
+// expect: `secret_rate` is private to `bank`
+use parts.bank
+fn main() uses io { print(bank.secret_rate()) }

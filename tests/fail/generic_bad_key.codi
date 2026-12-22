@@ -1,0 +1,2 @@
+// expect: `Map` needs a type that can be used as a key, but Float can't be
+fn main() { let m: Map[Float, Int] = Map.new() }

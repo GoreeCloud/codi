@@ -4,7 +4,7 @@ Usage: tests/fuzz.py [programs] [first seed]. Checks values, leaks, and (with gc
 import copy, os, random, subprocess, sys, tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); CODI = os.path.join(ROOT, 'target/release/codi')
 
-PRELUDE = '''struct Rec { name: Text, tags: List[Text], n: Int }
+PRELUDE = r'''struct Rec { name: Text, tags: List[Text], n: Int }
 enum Shape { Empty, Word(Text), Many(List[Text], Int), Pair(Shape, Shape) }
 fn show(l: List[Text]) -> Text = "[" + l.join(",") + "]"
 fn showg(g: List[List[Text]]) -> Text { var o = ""
@@ -20,6 +20,18 @@ fn keepall(l: List[Text]) -> List[Text] { let o = l
     return o }
 struct Wrap { g: List[List[Text]] }
 fn wrap(g: List[List[Text]]) -> Wrap = Wrap { g: g }
+fn showm(m: Map[Text, List[Text]]) -> Text { var o = "\{"
+    for e in m.entries() { o += e.key + "=" + show(e.value) + ";" }
+    return o + "\}" }
+fn extend(var l: List[Text], more: List[Text]) { for x in more { l.push(x) } }
+fn replace[T](var a: T, b: T) -> T { let old = a
+    a = b
+    return old }
+fn put(var m: Map[Text, List[Text]], k: Text, v: List[Text]) -> Map[Text, List[Text]] { let old = m
+    m.set(k, v)
+    return old }
+fn empty() -> Map[Text, List[Text]] = Map.new()
+fn pick[T](l: List[T], other: T) -> T = l.last().otherwise(other)
 fn first(r: Rec) -> Text = if r.tags.len > 0 { r.tags[0] } else { r.name }
 fn keep(s: Shape, l: List[Text]) -> Shape = match s { Many(x, n) => Shape.Many(x, n + 1), Pair(a, b) => a, _ => Shape.Many(l, l.len) }
 fn may(l: List[Text], n: Int) -> List[Text]! { let held = "h{n}"
@@ -30,11 +42,12 @@ fn may(l: List[Text], n: Int) -> List[Text]! { let held = "h{n}"
 def show(l): return '[' + ','.join(l) + ']'
 def showg(g): return ''.join(map(show, g))
 def showr(r): return f"{r['name']}:{show(r['tags'])}:{r['n']}"
+def showm(m): return '{' + ''.join(f'{k}={show(v)};' for k, v in m.items()) + '}'
 def shows(s): return {'E': lambda: '-', 'W': lambda: s[1], 'M': lambda: show(s[1]) + str(s[2]), 'P': lambda: f'({shows(s[1])} {shows(s[2])})'}[s[0]]()
 def keep(s, l): return ('M', s[1], s[2] + 1) if s[0] == 'M' else s[1] if s[0] == 'P' else ('M', l, len(l))
-SHOW = {'T': lambda c: c, 'L': lambda c: f'show({c})', 'G': lambda c: f'showg({c})', 'R': lambda c: f'showr({c})', 'S': lambda c: f'shows({c})', 'I': lambda c: f'text({c})'}
-PSHOW = {'T': str, 'L': show, 'G': showg, 'R': showr, 'S': shows, 'I': str}
-TY = {'T': 'Text', 'L': 'List[Text]', 'G': 'List[List[Text]]', 'R': 'Rec', 'S': 'Shape', 'I': 'Int'}
+SHOW = {'T': lambda c: c, 'L': lambda c: f'show({c})', 'G': lambda c: f'showg({c})', 'R': lambda c: f'showr({c})', 'S': lambda c: f'shows({c})', 'M': lambda c: f'showm({c})', 'I': lambda c: f'text({c})'}
+PSHOW = {'T': str, 'L': show, 'G': showg, 'R': showr, 'S': shows, 'M': showm, 'I': str}
+TY = {'T': 'Text', 'L': 'List[Text]', 'G': 'List[List[Text]]', 'R': 'Rec', 'S': 'Shape', 'M': 'Map[Text, List[Text]]', 'I': 'Int'}
 class Gen:
     """Builds code and its result together: each method returns Codi source and runs the same step on the model."""
     def __init__(s, seed): s.r = random.Random(seed); s.vars = {}; s.frozen = []; s.out = []; s.k = 0; s.lines = []; s.inexpr = 0; s.recent = []
@@ -69,7 +82,10 @@ class Gen:
                 if n and s.vars[n][1]: return f'{n}.pop()', s.vars[n][1].pop()
             x, y = s.e('T', d + 1); return f'({x} + "xy").slice(1, 2)', (y + 'xy')[1:2]
         if t == 'L':
-            k = 0 if deep else r.randrange(8)
+            k = 0 if deep else r.randrange(11)
+            if k == 8: x, y = s.e('M', d + 1); a, b = s.e('T', d + 1); m, n = s.e('L', d + 1); return f'{P(x)}.get({a}).otherwise({m})', y.get(b, n)
+            if k == 9: x, y = s.e('G', d + 1); a, b = s.e('L', d + 1); return f'pick({x}, {a})', y[-1] if y else b
+            if k == 10: x, y = s.e('M', d + 1); return f'{P(x)}.keys()', list(y)
             if k <= 1:
                 xs = [s.e('T', d + 1) for _ in range(r.randrange(1, 4))]; return '[' + ', '.join(x for x, _ in xs) + ']', [y for _, y in xs]
             if k == 2: x, y = s.e('L', d + 1); return f'same({x})', y
@@ -86,6 +102,11 @@ class Gen:
             xs = [s.e('L', d + 1) for _ in range(r.randrange(1, 3))]; return '[' + ', '.join(x for x, _ in xs) + ']', [y for _, y in xs]
         if t == 'R':
             a, b = s.e('T', d + 1); x, y = s.e('L', d + 1); m, n = s.e('I', d + 1); return f'Rec {{ name: {a}, tags: {x}, n: {m} }}', {'name': b, 'tags': y, 'n': n}
+        if t == 'M':
+            if not deep and (n := s.mut('M')) and r.random() < .4:
+                a, b = s.e('T', d + 1); x, y = s.e('L', d + 1)
+                if n in s.vars: old = copy.deepcopy(s.vars[n][1]); s.vars[n][1][b] = y; return f'put(var {n}, {a}, {x})', old
+            return 'empty()', {}
         k = r.randrange(2) if deep else r.randrange(5)
         if k == 0: return 'Shape.Empty', ('E',)
         if k == 1: x, y = s.e('T', d + 1); return f'Shape.Word({x})', ('W', y)
@@ -95,9 +116,9 @@ class Gen:
     def change(s, d=0):
         """One statement that changes a variable."""
         for _ in range(8):
-            k = s.r.randrange(9); V = s.vars
+            k = s.r.randrange(13); V = s.vars
             if k <= 2:
-                t = s.r.choice('TLGRS'); n = s.mut(t)
+                t = s.r.choice('TLGRSM'); n = s.mut(t)
                 if n: x, y = s.e(t, d); V[n][1] = y; return f'{n} = {x}'
             if k == 3 and (n := s.mut('L')): x, y = s.e('T', d); V[n][1].append(y); return f'{n}.push({x})'
             if k == 4 and (n := s.mut('T')) and len(V[n][1]) < 200: x, y = s.e('T', d); V[n][1] += y; return f'{n} += {x}'
@@ -117,13 +138,19 @@ class Gen:
                 x, y = s.e('L', d)
                 if V[n][1]: i = s.r.randrange(len(V[n][1])); V[n][1][i] = y; return f'{n}[{i}] = {x}'
                 V[n][1].append(y); return f'{n}.push({x})'
+            if k == 9 and (n := s.mut('M')): a, b = s.e('T', d); x, y = s.e('L', d); V[n][1][b] = y; return f'{n}.set({a}, {x})'
+            if k == 10 and (n := s.mut('M')) and V[n][1]: b = s.r.choice(list(V[n][1])); del V[n][1][b]; return f'{n}.remove("{b}")'
+            if k == 11 and (n := s.mut('L')): x, y = s.e('L', d); V[n][1] += y; return f'extend(var {n}, {x})'
+            if k == 12:
+                t = s.r.choice('TLGRSM'); n = s.mut(t)
+                if n: x, y = s.e(t, d); V[n][1] = y; return f'replace(var {n}, {x})'
         return 'let _ = 0'
     def scope(s, f):
         keepv = set(s.vars); f()
         for n in set(s.vars) - keepv: del s.vars[n]
     def stmt(s, d=0):
         k = s.r.randrange(10); L = s.lines
-        if k < 3: t = s.r.choice('TLGRSI'); x, y = s.e(t); n = s.new(); m = s.r.random() < .7; L.append(f'{"var" if m else "let"} {n}: {TY[t]} = {x}'); s.vars[n] = [t, y, m]
+        if k < 3: t = s.r.choice('TLGRSMI'); x, y = s.e(t); n = s.new(); m = s.r.random() < .7; L.append(f'{"var" if m else "let"} {n}: {TY[t]} = {x}'); s.vars[n] = [t, y, m]
         elif k < 6: L.append(s.change())
         elif k == 6 and d < 2:  # match, possibly changing what it reads
             n = s.pick('S')
@@ -154,7 +181,7 @@ class Gen:
         if s.vars:
             n = s.r.choice(list(s.vars)); t, y, _ = s.vars[n]; s.lines.append(f'print({SHOW[t](n)})'); s.out.append(PSHOW[t](y))
     def program(s):
-        for t in 'TLGRS': x, y = s.e(t, 2); n = s.new(); s.lines.append(f'var {n}: {TY[t]} = {x}'); s.vars[n] = [t, y, True]
+        for t in 'TLGRSM': x, y = s.e(t, 2); n = s.new(); s.lines.append(f'var {n}: {TY[t]} = {x}'); s.vars[n] = [t, y, True]
         for _ in range(s.r.randrange(8, 25)): s.stmt()
         for n, (t, y, _) in s.vars.items(): s.lines.append(f'print({SHOW[t](n)})'); s.out.append(PSHOW[t](y))
         return PRELUDE + 'fn main() uses io {\n' + '\n'.join(s.lines) + '\n}\n', '\n'.join(s.out) + '\n'

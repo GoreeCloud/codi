@@ -1,0 +1,3 @@
+// expect: keeps calling itself with bigger types
+fn f[T](x: T, n: Int) { if n > 0 { f([x], n - 1) } }
+fn main() { f(1, 3) }

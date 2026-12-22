@@ -11,6 +11,9 @@ Evidence: `tests/run.sh`, run on Linux x86-64 on 2026-12-22.
 | Secrets | A `Secret` can't be printed, compared or put in text without `expose` | `tests/fail/secret_leak.codi` |
 | Matching | Missing cases do not compile | `tests/fail/missing_case.codi` |
 | Values | Copies are independent; a list can't change while a loop reads it | "lists are values", `tests/fail/loop_change.codi` |
+| Modules | Several files, private by default, loops between modules reported | `tests/modules/`, `tests/fail/module_*.codi` |
+| Generics | Checked where they are written; each use becomes its own fast code | `tests/generics.codi`, `tests/fail/generic_*.codi` |
+| Collections | Option, Map and Set, plus sorting and searching lists | `std/prelude.codi`, `tests/generics.codi` |
 | Memory | Released automatically on every path, including early returns and errors; `--check-memory` proves it for a run | `tests/memory.codi`, `tests/fuzz.py`, `tests/run.sh` |
 | Targets | Native and web builds print identical output for the suite | "native and web agree" |
 
@@ -18,8 +21,10 @@ Evidence: `tests/run.sh`, run on Linux x86-64 on 2026-12-22.
 
 - Reference counts are not safe to share between threads. Codi has no threads yet.
 - A program that stops on an error, such as overflow, exits without releasing memory first. The system reclaims it.
-- One file per program: no modules or packages.
-- No generics, closures, concurrency, networking, maps or foreign calls.
+- No downloadable packages.
+- No closures, interfaces, concurrency, networking or foreign calls.
+- `codi test` runs the tests in the file it is given, not in the modules that file uses.
+- `sorted()` works for Int, Float and Text only, and takes about 5.5 times as long as Rust's.
 - `net`, `env`, `random` and `process` are reserved names with no library behind them.
 - Text positions are byte offsets, so slicing can split a multi-byte character.
 - Very deep recursion ends with a system stack fault rather than a clear message.

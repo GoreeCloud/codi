@@ -1,0 +1,3 @@
+// expect: expected Int, found Text
+fn main() { var m: Map[Text, Int] = Map.new()
+    m.set("a", "b") }

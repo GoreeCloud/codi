@@ -1,7 +1,20 @@
 use crate::lexer::Pos;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum Type { Int, Float, Bool, Text, Nothing, Never, List(Box<Type>), Secret(Box<Type>), Fallible(Box<Type>), User(String) }
+pub enum Type { Int, Float, Bool, Text, Nothing, Never, List(Box<Type>), Secret(Box<Type>), Fallible(Box<Type>),
+    /// A struct or enum. After checking, the name is global and includes type arguments, as in `Map[Text, Int]`.
+    User(String),
+    /// As written: a generic type with its arguments. The checker turns it into `User`.
+    App(String, Vec<Type>),
+    /// A type parameter while a generic definition is checked. The name is unique.
+    Param(String) }
+
+/// Names as people wrote them: no module path for the prelude, no numbering of type parameters.
+pub fn pretty(s: &str) -> String {
+    let mut o = String::new(); let mut c = s.chars().peekable();
+    while let Some(x) = c.next() { if x == '\'' { while c.peek().map_or(false, |d| d.is_ascii_digit()) { c.next(); } } else { o.push(x); } }
+    o.replace("std.prelude.", "")
+}
 
 impl std::fmt::Display for Type {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
@@ -10,7 +23,8 @@ impl std::fmt::Display for Type {
             Type::Nothing => write!(f, "Nothing"), Type::Never => write!(f, "Never"),
             Type::List(t) => write!(f, "List[{t}]"), Type::Secret(t) => write!(f, "Secret[{t}]"),
             Type::Fallible(t) if **t == Type::Nothing => write!(f, "!"),
-            Type::Fallible(t) => write!(f, "{t}!"), Type::User(n) => write!(f, "{n}"),
+            Type::Fallible(t) => write!(f, "{t}!"), Type::User(n) | Type::Param(n) => write!(f, "{}", pretty(n)),
+            Type::App(n, a) => write!(f, "{n}[{}]", a.iter().map(|t| t.to_string()).collect::<Vec<_>>().join(", ")),
         }
     }
 }
@@ -37,6 +51,8 @@ pub enum Kind {
     Field(Box<Expr>, String), Index(Box<Expr>, Box<Expr>),
     If(Box<Expr>, Vec<Stmt>, Option<Vec<Stmt>>), Match(Box<Expr>, Vec<(Pattern, Pos, Vec<Stmt>)>),
     Block(Vec<Stmt>), Try(Box<Expr>), Catch(Box<Expr>, Handler),
+    /// `var x` as an argument: the function may change it.
+    Var(Box<Expr>),
 }
 
 #[derive(Clone, Debug)]
@@ -51,13 +67,26 @@ pub enum StmtKind {
     Break, Continue,
 }
 
+/// A type parameter and what it must support, as in `K: Key`.
+pub type Generic = (String, Vec<(String, Pos)>);
+
 #[derive(Clone, Debug)]
-pub struct Func { pub name: String, pub pos: Pos, pub params: Vec<(String, Type, Pos)>, pub ret: Type, pub uses: Vec<(String, Pos)>, pub body: Vec<Stmt>, pub is_test: bool }
+pub struct Param { pub name: String, pub ty: Type, pub pos: Pos, pub var: bool }
+#[derive(Clone, Debug)]
+pub struct Func { pub name: String, pub pos: Pos, pub generics: Vec<Generic>, pub params: Vec<Param>, pub ret: Type, pub uses: Vec<(String, Pos)>, pub body: Vec<Stmt>, pub is_test: bool, pub public: bool }
+#[derive(Clone, Debug)]
+pub struct Field { pub name: String, pub ty: Type, pub public: bool }
+#[derive(Clone, Debug)]
+pub enum Shape { Struct(Vec<Field>), Enum(Vec<(String, Vec<Type>)>) }
+#[derive(Clone, Debug)]
+pub struct TypeDef { pub name: String, pub pos: Pos, pub generics: Vec<Generic>, pub shape: Shape, pub public: bool }
 
 #[derive(Default, Debug)]
 pub struct Program {
+    pub uses: Vec<(Vec<String>, Pos)>,
     pub funcs: Vec<Func>,
-    pub structs: Vec<(String, Vec<(String, Type)>, Pos)>,
-    pub enums: Vec<(String, Vec<(String, Vec<Type>)>, Pos)>,
-    pub consts: Vec<(String, Expr, Pos)>,
+    pub types: Vec<TypeDef>,
+    pub consts: Vec<(String, Expr, Pos, bool)>,
 }
+/// One source file. The main file has an empty name. `uses` maps the short name to the full one.
+pub struct Module { pub name: String, pub file: String, pub src: String, pub prog: Program, pub uses: Vec<(String, String)> }

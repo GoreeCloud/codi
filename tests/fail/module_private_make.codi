@@ -1,0 +1,3 @@
+// expect: has private fields, so it can't be made here
+use parts.bank
+fn main() { let a = bank.Account { owner: "me" } }

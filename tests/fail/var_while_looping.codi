@@ -1,0 +1,5 @@
+// expect: can't change while a loop is reading it
+fn main() { var m: Map[Text, List[Int]] = Map.new()
+    var l = ["a"]
+    for x in l { grow(var l) } }
+fn grow(var l: List[Text]) { l.push("b") }

@@ -1,0 +1,4 @@
+// expect: can't be changed through two parameters at once
+fn both(var a: Int, var b: Int) { a = b }
+fn main() { var n = 1
+    both(var n, var n) }
