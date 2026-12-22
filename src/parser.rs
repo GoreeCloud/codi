@@ -61,7 +61,7 @@ impl<'a> Parser<'a> {
                     if !self.eat(",") { break; }
                 }
                 self.want(")", "to close the parameters")?;
-                let ret = if self.eat("->") { if self.eat("!") { Type::Fallible(Box::new(Type::Nothing)) } else { let t = self.ty()?; if self.eat("!") { Type::Fallible(Box::new(t)) } else { t } } } else { Type::Nothing };
+                let ret = self.result()?.unwrap_or(Type::Nothing);
                 let uses = self.uses()?;
                 let body = if self.eat("=") {
                     let e = self.expr()?;
@@ -122,6 +122,28 @@ impl<'a> Parser<'a> {
         if g.is_empty() { return err(self.pos(), "name at least one type, as in [T]"); }
         self.want("]", "to close the type names")?; Ok(g)
     }
+    /// `-> Int`, `-> Int!` or `-> !`
+    fn result(&mut self) -> Res<Option<Type>> {
+        if !self.eat("->") { return Ok(None); }
+        if self.eat("!") { return Ok(Some(Type::Fallible(Box::new(Type::Nothing)))); }
+        let t = self.ty()?; Ok(Some(if self.eat("!") { Type::Fallible(Box::new(t)) } else { t }))
+    }
+    /// A function without a name: `fn(a, b) = a < b` or `fn(x: Int) -> Int { ... }`.
+    fn lambda(&mut self) -> Res<Kind> {
+        self.want("fn", "to start a function")?;
+        if let Tok::Id(n) = self.peek() { if !KEYWORDS.contains(&n.as_str()) { return hint(self.pos(), "a function inside another one has no name of its own", format!("store it, as in `let {n} = fn(...) ...`, or move it out of this function")); } }
+        self.want("(", "after `fn`")?; let mut params = vec![];
+        while !self.is(")") {
+            if self.is("var") { return hint(self.pos(), "a function without a name can't change its caller's values", "return the new value instead, or use a named function"); }
+            let pos = self.pos(); let name = self.lower_ident("a parameter name")?; let ty = if self.eat(":") { Some(self.ty()?) } else { None };
+            params.push(LambdaParam { name, ty, pos }); if !self.eat(",") { break; }
+        }
+        self.want(")", "to close the parameters")?;
+        let ret = self.result()?;
+        if self.is("uses") { return hint(self.pos(), "`uses` does not belong here", "a function without a name shares the permissions of the function it is written in; remove this"); }
+        let (body, short) = if self.eat("=") { let e = self.expr()?; (vec![Stmt { pos: e.pos, kind: StmtKind::Expr(e) }], true) } else { (self.block()?, false) };
+        Ok(Kind::Lambda { params, ret, body, short })
+    }
     fn uses(&mut self) -> Res<Vec<(String, Pos)>> {
         let mut u = vec![];
         if self.eat("uses") { loop { let p = self.pos(); let mut n = self.ident("a permission name")?; while self.eat(".") { n = format!("{n}.{}", self.ident("a permission name")?); } u.push((n, p)); if !self.eat(",") { break; } } }
@@ -134,6 +156,12 @@ impl<'a> Parser<'a> {
     }
     fn ty(&mut self) -> Res<Type> {
         self.depth += 1; if self.depth > 200 { return err(self.pos(), "this type is nested too deeply"); }
+        if self.eat("fn") {
+            self.want("(", "after `fn`, as in fn(Int) -> Bool")?; let mut a = vec![];
+            while !self.is(")") { a.push(self.ty()?); if !self.eat(",") { break; } }
+            self.want(")", "to close the types")?;
+            let r = self.result()?.unwrap_or(Type::Nothing); self.depth -= 1; return Ok(Type::Func(a, Box::new(r)));
+        }
         let mut s = self.ident("a type name")?;
         if !upper(&s) { let p = self.pos(); if !self.is(".") { return err(p, format!("`{s}` must start with a capital letter")); } self.next(); s = format!("{s}.{}", self.type_name()?); }
         let mut t = match s.as_str() {
@@ -233,6 +261,7 @@ impl<'a> Parser<'a> {
         loop {
             let pos = self.pos();
             if self.eat("[") { let ix = self.expr()?; self.want("]", "to close the index")?; e = Expr { pos, kind: Kind::Index(Box::new(e), Box::new(ix)) }; }
+            else if self.is("(") { let a = self.args()?; e = Expr { pos, kind: Kind::Apply(Box::new(e), a) }; }
             else if self.eat(".") {
                 let n = self.ident("a field or method name")?;
                 if let (Kind::Name(m), true) = (&e.kind, upper(&n) && self.struct_body(&n)) { let name = format!("{m}.{n}"); e = Expr { pos: e.pos, kind: Kind::Struct(name, self.struct_fields()?) }; continue; }
@@ -325,6 +354,7 @@ impl<'a> Parser<'a> {
                     }
                     Kind::Match(Box::new(s), arms)
                 }
+                "fn" => self.lambda()?,
                 k if KEYWORDS.contains(&k) => return err(pos, format!("expected a value, found `{k}`")),
                 _ => {
                     self.next();

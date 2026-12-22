@@ -1,0 +1,2 @@
+// expect: Int is not a function, so it can't be called
+fn main() { let n = [1][0](2) }

@@ -1,0 +1,6 @@
+// expect: `n` can't be changed here, because this function holds its own copy of it
+fn main() {
+    var n = 1
+    let f = fn() { n = 2 }
+    f()
+}

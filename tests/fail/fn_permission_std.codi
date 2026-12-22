@@ -1,0 +1,7 @@
+// expect: `std.files.list` needs permission to read files, but `main` does not declare it
+use std.files
+
+fn main() uses io {
+    let look = files.list
+    print(look("/").otherwise([]).len)
+}

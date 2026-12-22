@@ -1,6 +1,14 @@
 # Changelogs
 
-## Unreleased: 0.0.5, 2026-12-22
+## Unreleased: 0.0.6, 2026-12-22
+
+- Functions are values. They can be written in place, as in `fn(a, b) = a < b`, stored, passed on and given back.
+- Whoever makes or names a function value needs its permissions, so none can be hidden from `main`.
+- New list functions: `sorted_by`, `map`, `filter`, `find`, `any`, `all` and `fold`. `Option` has `map`.
+- The result of any expression can be called, as in `steps[0](x)`.
+- `docs/FUNCTIONS-AS-VALUES.md` explains all of it.
+
+## 0.0.5, not released, 2026-12-22
 
 - `fs` is now two permissions, `fs.read` and `fs.write`. `fs` still means both, so existing code compiles unchanged.
 - New warnings: a function that asks for `fs` but needs only one half, and a permission listed twice.
@@ -10,7 +18,7 @@
 - Fixed: the compiler could hang on structs that hold the same type twice, many levels deep.
 - New test: `tests/broken.py` damages real files at random and checks that the compiler neither crashes, hangs nor writes C that does not compile.
 
-## Unreleased: 0.0.4, 2026-12-22
+## 0.0.4, not released, 2026-12-22
 
 - `codi format` tidies the layout of code, and `--check` reports what would change.
 - Programs can read arguments, typed input and environment variables, print to the error output, and return an exit code.

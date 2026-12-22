@@ -1,0 +1,3 @@
+// expect: can't tell which types `same` should work with here
+fn same[T](x: T) -> T = x
+fn main() { let f = same }

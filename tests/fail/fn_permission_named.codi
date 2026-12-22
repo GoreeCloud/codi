@@ -1,0 +1,4 @@
+// expect: `save` needs permission to write files, but `main` does not declare it
+fn save(t: Text) -> ! uses fs.write = write_file("x", t)
+fn run(f: fn(Text) -> !) -> ! = f("x")
+fn main() -> ! { try run(save) }

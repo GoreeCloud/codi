@@ -1,0 +1,2 @@
+// expect: this function does not say what it returns
+fn main() { let f = fn(x: Int) { return x } }

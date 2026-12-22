@@ -23,13 +23,13 @@ enum Arg<'a> { Val(V, &'a Expr, usize), Var(String, Type, Option<String>) }
 pub fn qual(module: &str, name: &str) -> String { if module.is_empty() { name.into() } else { format!("{module}.{name}") } }
 /// A unique spelling of a type, used to name instances.
 fn key(t: &Type) -> String {
-    match t { Type::User(n) | Type::Param(n) => n.clone(), Type::List(t) => format!("List[{}]", key(t)), Type::Secret(t) => format!("Secret[{}]", key(t)), Type::Fallible(t) => format!("{}!", key(t)), t => t.to_string() }
+    match t { Type::User(n) | Type::Param(n) => n.clone(), Type::List(t) => format!("List[{}]", key(t)), Type::Secret(t) => format!("Secret[{}]", key(t)), Type::Fallible(t) => format!("{}!", key(t)), Type::Func(a, r) => format!("fn({}) -> {}", a.iter().map(key).collect::<Vec<_>>().join(", "), key(r)), t => t.to_string() }
 }
 fn inst_name(full: &str, args: &[Type]) -> String { if args.is_empty() { full.into() } else { format!("{full}[{}]", args.iter().map(key).collect::<Vec<_>>().join(", ")) } }
 /// Any name as a C identifier, without two names ever meeting.
 pub fn cid(s: &str) -> String {
     let mut o = String::new();
-    for c in s.chars() { match c { '_' => o.push_str("_u"), '.' => o.push_str("_d"), '[' => o.push_str("_l"), ']' => o.push_str("_r"), ',' => o.push_str("_c"), '\'' => o.push_str("_q"), '!' => o.push_str("_f"), ' ' => {} c => o.push(c) } }
+    for c in s.chars() { match c { '_' => o.push_str("_u"), '.' => o.push_str("_d"), '[' => o.push_str("_l"), ']' => o.push_str("_r"), ',' => o.push_str("_c"), '\'' => o.push_str("_q"), '!' => o.push_str("_f"), '(' => o.push_str("_p"), ')' => o.push_str("_e"), '-' => o.push_str("_m"), '>' => o.push_str("_g"), ' ' => {} c => o.push(c) } }
     o
 }
 
@@ -84,6 +84,7 @@ impl Gen {
     pub fn globalize(&mut self, t: &Type, pos: Pos) -> Res<Type> {
         Ok(match t {
             Type::List(t) => Type::List(Box::new(self.globalize(t, pos)?)), Type::Secret(t) => Type::Secret(Box::new(self.globalize(t, pos)?)), Type::Fallible(t) => Type::Fallible(Box::new(self.globalize(t, pos)?)),
+            Type::Func(a, r) => { let mut v = vec![]; for t in a { v.push(self.globalize(t, pos)?); } Type::Func(v, Box::new(self.globalize(r, pos)?)) }
             Type::User(n) => { if let Some(t) = self.tparams.get(n) { return Ok(t.clone()); } let f = self.find_type(n, pos)?; self.apply(&f, vec![], pos)? }
             Type::App(n, a) => { let f = self.find_type(n, pos)?; let mut args = vec![]; for t in a { args.push(self.globalize(t, pos)?); } self.apply(&f, args, pos)? }
             t => t.clone(),
@@ -137,13 +138,14 @@ impl Gen {
         Ok(())
     }
     /// Does this type mention a type parameter that is still open?
-    pub fn open(&self, t: &Type) -> bool { match t { Type::Param(_) => true, Type::List(t) | Type::Secret(t) | Type::Fallible(t) => self.open(t), Type::User(n) => self.insts.get(n).map_or(false, |i| i.1.iter().any(|t| self.open(t))), _ => false } }
-    fn nesting(&self, t: &Type) -> usize { match t { Type::List(t) | Type::Secret(t) | Type::Fallible(t) => 1 + self.nesting(t), Type::User(n) => self.insts.get(n).map_or(0, |i| i.1.iter().map(|t| 1 + self.nesting(t)).max().unwrap_or(0)), _ => 0 } }
-    fn unbound(&self, t: &Type, map: &Binds, keys: &[String]) -> bool { match t { Type::Param(k) => keys.contains(k) && !map.contains_key(k), Type::List(t) | Type::Secret(t) | Type::Fallible(t) => self.unbound(t, map, keys), Type::User(n) => self.insts[n].1.iter().any(|t| self.unbound(t, map, keys)), _ => false } }
+    pub fn open(&self, t: &Type) -> bool { match t { Type::Param(_) => true, Type::List(t) | Type::Secret(t) | Type::Fallible(t) => self.open(t), Type::Func(a, r) => self.open(r) || a.iter().any(|t| self.open(t)), Type::User(n) => self.insts.get(n).map_or(false, |i| i.1.iter().any(|t| self.open(t))), _ => false } }
+    fn nesting(&self, t: &Type) -> usize { match t { Type::List(t) | Type::Secret(t) | Type::Fallible(t) => 1 + self.nesting(t), Type::Func(a, r) => 1 + a.iter().chain([&**r]).map(|t| self.nesting(t)).max().unwrap_or(0), Type::User(n) => self.insts.get(n).map_or(0, |i| i.1.iter().map(|t| 1 + self.nesting(t)).max().unwrap_or(0)), _ => 0 } }
+    fn unbound(&self, t: &Type, map: &Binds, keys: &[String]) -> bool { match t { Type::Param(k) => keys.contains(k) && !map.contains_key(k), Type::List(t) | Type::Secret(t) | Type::Fallible(t) => self.unbound(t, map, keys), Type::Func(a, r) => self.unbound(r, map, keys) || a.iter().any(|t| self.unbound(t, map, keys)), Type::User(n) => self.insts[n].1.iter().any(|t| self.unbound(t, map, keys)), _ => false } }
     fn subst(&mut self, t: &Type, map: &Binds, pos: Pos) -> Res<Type> {
         Ok(match t {
             Type::Param(k) => map.get(k).cloned().unwrap_or_else(|| t.clone()),
             Type::List(t) => Type::List(Box::new(self.subst(t, map, pos)?)), Type::Secret(t) => Type::Secret(Box::new(self.subst(t, map, pos)?)), Type::Fallible(t) => Type::Fallible(Box::new(self.subst(t, map, pos)?)),
+            Type::Func(a, r) => { let mut v = vec![]; for t in a { v.push(self.subst(t, map, pos)?); } Type::Func(v, Box::new(self.subst(r, map, pos)?)) }
             Type::User(n) => { let (f, a) = self.insts[n].clone(); if a.is_empty() { return Ok(t.clone()); } let mut args = vec![]; for t in &a { args.push(self.subst(t, map, pos)?); } self.inst(&f, args, pos)? }
             t => t.clone(),
         })
@@ -151,8 +153,11 @@ impl Gen {
     /// Matches a declared type against a real one, learning what each type parameter stands for.
     fn unify(&self, pat: &Type, t: &Type, map: &mut Binds, keys: &[String]) -> bool {
         match (pat, t) {
+            // A type parameter stands for a value, so it can't be "nothing" or "may fail".
+            (Type::Param(k), Type::Fallible(_) | Type::Nothing | Type::Never) if keys.contains(k) => false,
             (Type::Param(k), _) if keys.contains(k) => match map.get(k) { Some(b) => b == t, None => { map.insert(k.clone(), t.clone()); true } },
             (Type::List(a), Type::List(b)) | (Type::Secret(a), Type::Secret(b)) | (Type::Fallible(a), Type::Fallible(b)) => self.unify(a, b, map, keys),
+            (Type::Func(a, r), Type::Func(b, s)) => a.len() == b.len() && a.iter().zip(b).all(|(p, t)| self.unify(p, t, map, keys)) && self.unify(r, s, map, keys),
             (Type::User(a), Type::User(b)) => { let (x, y) = (&self.insts[a], &self.insts[b]); x.0 == y.0 && x.1.iter().zip(&y.1).all(|(p, t)| self.unify(p, t, map, keys)) }
             _ => pat == t,
         }
@@ -163,6 +168,12 @@ impl Gen {
         let p = self.subst(pat, map, pos)?; self.fit(t, &p, pos)?; err(pos, format!("expected {p}, found {t}"))
     }
     fn typed(&mut self, e: &Expr, pat: &Type, map: &mut Binds, keys: &[String]) -> Res<V> {
+        // What is known so far fills in the parameter types that a function without a name leaves out.
+        if let (Kind::Lambda { .. }, Type::Func(ps, r)) = (&e.kind, pat) {
+            let known = |g: &mut Self, t: &Type| -> Res<Option<Type>> { Ok(if g.unbound(t, map, keys) { None } else { Some(g.subst(t, map, e.pos)?) }) };
+            let mut want = vec![]; for p in ps { want.push(known(self, p)?); } let ret = known(self, r)?;
+            let x = self.lambda(e, Some((want, ret)))?; self.learn(pat, &x.ty, map, keys, e.pos)?; return Ok(x);
+        }
         let x = if self.unbound(pat, map, keys) { self.value(e, None)? } else { let p = self.subst(pat, map, e.pos)?; self.value(e, Some(&p))? };
         self.learn(pat, &x.ty, map, keys, e.pos)?; Ok(x)
     }
@@ -247,16 +258,32 @@ impl Gen {
         let roots: Vec<String> = out.iter().filter_map(|a| if let Arg::Var(_, _, r) = a { r.clone() } else { None }).collect();
         for a in out.iter_mut() { if let Arg::Val(x, e, mark) = a { if self.root(e).map_or(false, |r| roots.contains(&r)) { *mark = 0; self.changed.extend(roots.iter().cloned()); } self.guard(e, x, *mark); } }
         let ret = self.subst(&sig.ret, &map, pos)?;
-        let name = inst_name(full, &targs);
-        // Types this deep, this many calls in, only come from a function that grows them each time round.
-        if name.len() > 4000 || self.steps > 50 && targs.iter().any(|t| self.nesting(t) > 50) { return hint(pos, format!("`{who}` keeps calling itself with bigger types"), "call it with the same types"); }
-        if !targs.is_empty() && !targs.iter().any(|t| self.open(t)) && self.made.insert(name.clone()) { self.queue.push(Inst { full: full.into(), args: targs, name: name.clone(), steps: self.steps + 1 }); }
+        let name = self.instance(full, targs, pos)?;
         // A function that returns or fills in a list may keep storage it was lent.
         let keeps = |g: &Self, t: &Type| g.holds_list(t, &mut BTreeSet::new());
         if keeps(self, &ret) || out.iter().any(|a| matches!(a, Arg::Var(_, t, _) if keeps(self, t))) { for a in &out { let c = match a { Arg::Val(x, ..) => &x.code, Arg::Var(l, ..) => l }; self.shared.insert(c.clone()); } }
         let vals: Vec<A> = out.iter().filter_map(|a| if let Arg::Val(x, ..) = a { Some(self.look(x)) } else { None }).collect();
         let (code, _) = self.seq(&vals, |x| { let mut x = x.iter(); format!("fn_{}({})", cid(&name), out.iter().map(|a| match a { Arg::Val(..) => x.next().unwrap().clone(), Arg::Var(l, ..) => format!("&{l}") }).collect::<Vec<_>>().join(", ")) });
         Ok(vfx(code, ret))
+    }
+    /// The name of a function with its real types, which is written out later.
+    fn instance(&mut self, full: &str, targs: Vec<Type>, pos: Pos) -> Res<String> {
+        let name = inst_name(full, &targs);
+        // Types this deep, this many calls in, only come from a function that grows them each time round.
+        if name.len() > 4000 || self.steps > 50 && targs.iter().any(|t| self.nesting(t) > 50) { return hint(pos, format!("`{}` keeps calling itself with bigger types", pretty(full)), "call it with the same types"); }
+        if !targs.is_empty() && !targs.iter().any(|t| self.open(t)) && self.made.insert(name.clone()) { self.queue.push(Inst { full: full.into(), args: targs, name: name.clone(), steps: self.steps + 1 }); }
+        Ok(name)
+    }
+    /// A named function as a value. Whoever names it needs its permissions, because it can be called from anywhere after that.
+    pub fn func_value(&mut self, full: &str, want: Option<&Type>, pos: Pos) -> Res<V> {
+        let (sig, who) = (self.funcs[full].clone(), pretty(full));
+        if sig.params.iter().any(|p| p.1) { return hint(pos, format!("`{who}` changes its caller's value, so it can't be used as a value itself"), "call it from a function without a name"); }
+        for u in &sig.uses { if !parts(u).is_empty() { self.need(u, &who, pos)?; } }
+        let me = self.fname.clone(); self.calls.entry(me).or_default().push((who.clone(), pos.code()));
+        let open = Type::Func(sig.params.iter().map(|p| p.0.clone()).collect(), Box::new(sig.ret.clone())); let mut map = Binds::new();
+        if !sig.keys.is_empty() && !want.map_or(false, |w| self.unify(&open, w, &mut map, &sig.keys)) { return hint(pos, format!("can't tell which types `{who}` should work with here"), "wrap it and write them down, as in `fn(x: Int) = ...`"); }
+        let targs = self.solved(&map, &sig.keys, &who, pos)?; let t = self.subst(&open, &map, pos)?; let name = self.instance(full, targs, pos)?;
+        Ok(self.wrap_fn(&cid(&name), t))
     }
     /// The open form of a type, and what `want` already says about it.
     fn start(&mut self, full: &str, want: Option<&Type>) -> (String, Vec<String>, Binds) {
@@ -338,6 +365,7 @@ impl Gen {
         if let Type::List(x) | Type::Secret(x) | Type::Fallible(x) = t { self.know(x); }
         if matches!(t, Type::Secret(_)) || !self.types.insert(plain(t)) { return; }
         if let Type::User(n) = t { for p in self.parts(n) { self.know(&p); } }
+        if let Type::Func(a, r) = t { for p in a.iter().chain([&**r]) { self.know(p); } }
     }
 }
 

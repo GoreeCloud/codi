@@ -45,9 +45,9 @@ def showr(r): return f"{r['name']}:{show(r['tags'])}:{r['n']}"
 def showm(m): return '{' + ''.join(f'{k}={show(v)};' for k, v in m.items()) + '}'
 def shows(s): return {'E': lambda: '-', 'W': lambda: s[1], 'M': lambda: show(s[1]) + str(s[2]), 'P': lambda: f'({shows(s[1])} {shows(s[2])})'}[s[0]]()
 def keep(s, l): return ('M', s[1], s[2] + 1) if s[0] == 'M' else s[1] if s[0] == 'P' else ('M', l, len(l))
-SHOW = {'T': lambda c: c, 'L': lambda c: f'show({c})', 'G': lambda c: f'showg({c})', 'R': lambda c: f'showr({c})', 'S': lambda c: f'shows({c})', 'M': lambda c: f'showm({c})', 'I': lambda c: f'text({c})'}
-PSHOW = {'T': str, 'L': show, 'G': showg, 'R': showr, 'S': shows, 'M': showm, 'I': str}
-TY = {'T': 'Text', 'L': 'List[Text]', 'G': 'List[List[Text]]', 'R': 'Rec', 'S': 'Shape', 'M': 'Map[Text, List[Text]]', 'I': 'Int'}
+SHOW = {'T': lambda c: c, 'L': lambda c: f'show({c})', 'G': lambda c: f'showg({c})', 'R': lambda c: f'showr({c})', 'S': lambda c: f'shows({c})', 'M': lambda c: f'showm({c})', 'I': lambda c: f'text({c})', 'F': lambda c: f'show({c}())'}
+PSHOW = {'T': str, 'L': show, 'G': showg, 'R': showr, 'S': shows, 'M': showm, 'I': str, 'F': show}
+TY = {'T': 'Text', 'L': 'List[Text]', 'G': 'List[List[Text]]', 'R': 'Rec', 'S': 'Shape', 'M': 'Map[Text, List[Text]]', 'I': 'Int', 'F': 'fn() -> List[Text]'}
 class Gen:
     """Builds code and its result together: each method returns Codi source and runs the same step on the model."""
     def __init__(s, seed): s.r = random.Random(seed); s.vars = {}; s.frozen = []; s.out = []; s.k = 0; s.lines = []; s.inexpr = 0; s.recent = []
@@ -65,6 +65,12 @@ class Gen:
             for n in set(s.vars) - keepv: del s.vars[n]
             return '{ ' + st + '; ' + x + ' }', y
         deep = d >= 3
+        if t == 'F':  # A stored function. It copies what it uses, so the model only has to remember its answer.
+            if deep: return 'fn() = ["f"]', ['f']
+            return s.fn('L', d, None)
+        if d < 3 and c < 0.58 and s.inexpr < 2:  # a function made and called at once: it is made before its argument is worked out
+            old = copy.deepcopy(s.vars); pt = s.r.choice('TLGRSMF'); a, b = s.e(pt, d + 1); now = s.vars; s.vars = old
+            x, y = s.fn(t, d, (pt, b)); s.vars = now; return f'({x})({a})', y
         if t == 'I':
             if deep or c < .7: n = r.randrange(9); return str(n), n
             x, y = s.e('L', d + 1); return f'{P(x)}.len', len(y)
@@ -82,7 +88,13 @@ class Gen:
                 if n and s.vars[n][1]: return f'{n}.pop()', s.vars[n][1].pop()
             x, y = s.e('T', d + 1); return f'({x} + "xy").slice(1, 2)', (y + 'xy')[1:2]
         if t == 'L':
-            k = 0 if deep else r.randrange(11)
+            k = 0 if deep else r.randrange(16)
+            if k >= 14 or k == 11 and s.pick('F'): x, y = s.e('F', d + 1); return f'{P(x)}()', y
+            if k == 12:
+                x, y = s.e('L', d + 1); v = s.pick('T')
+                if v: w = s.vars[v][1]; return f'{P(x)}.map(fn(z) = z + {v})', [z + w for z in y]
+                return f'{P(x)}.sorted_by(fn(a, b) = a > b)', sorted(y, reverse=True)
+            if k == 13: x, y = s.e('L', d + 1); return f'{P(x)}.filter(fn(z) = z.len > 1)', [z for z in y if len(z) > 1]
             if k == 8: x, y = s.e('M', d + 1); a, b = s.e('T', d + 1); m, n = s.e('L', d + 1); return f'{P(x)}.get({a}).otherwise({m})', y.get(b, n)
             if k == 9: x, y = s.e('G', d + 1); a, b = s.e('L', d + 1); return f'pick({x}, {a})', y[-1] if y else b
             if k == 10: x, y = s.e('M', d + 1); return f'{P(x)}.keys()', list(y)
@@ -113,12 +125,21 @@ class Gen:
         if k == 2: x, y = s.e('L', d + 1); a, b = s.e('I', d + 1); return f'Shape.Many({x}, {a})', ('M', y, b)
         if k == 3: x, y = s.e('S', d + 1); a, b = s.e('S', d + 1); return f'Shape.Pair({x}, {a})', ('P', y, b)
         x, y = s.e('S', d + 1); a, b = s.e('L', d + 1); return f'keep({x}, {a})', keep(y, b)
+    def fn(s, t, d, arg):
+        """A function without a name that gives a value of type `t`. It can read everything around it and change only its own."""
+        keepf, keepv = s.frozen, dict(s.vars); s.frozen = list(s.vars); s.inexpr += 1; head = 'fn()'
+        if arg: p = s.new('p'); s.vars[p] = [arg[0], copy.deepcopy(arg[1]), False]; head = f'fn({p}: {TY[arg[0]]})'
+        if s.r.random() < .5: x, y = s.e(t, d + 1); code = f'{head} = {x}'
+        else:
+            qt = s.r.choice('TLGRSM'); q = s.new('q'); x, y = s.e(qt, d + 1); s.vars[q] = [qt, y, True]; st = [f'var {q}: {TY[qt]} = {x}'] + [s.change(d + 1) for _ in range(s.r.randrange(1, 3))]
+            x, y = s.e(t, d + 1); code = f'{head} -> {TY[t]} {{ ' + '; '.join(st) + f'; return {x} }}'
+        s.frozen = keepf; s.inexpr -= 1; s.vars = {n: v for n, v in s.vars.items() if n in keepv}; return code, y
     def change(s, d=0):
         """One statement that changes a variable."""
         for _ in range(8):
             k = s.r.randrange(13); V = s.vars
             if k <= 2:
-                t = s.r.choice('TLGRSM'); n = s.mut(t)
+                t = s.r.choice('TLGRSMF'); n = s.mut(t)
                 if n: x, y = s.e(t, d); V[n][1] = y; return f'{n} = {x}'
             if k == 3 and (n := s.mut('L')): x, y = s.e('T', d); V[n][1].append(y); return f'{n}.push({x})'
             if k == 4 and (n := s.mut('T')) and len(V[n][1]) < 200: x, y = s.e('T', d); V[n][1] += y; return f'{n} += {x}'
@@ -142,7 +163,7 @@ class Gen:
             if k == 10 and (n := s.mut('M')) and V[n][1]: b = s.r.choice(list(V[n][1])); del V[n][1][b]; return f'{n}.remove("{b}")'
             if k == 11 and (n := s.mut('L')): x, y = s.e('L', d); V[n][1] += y; return f'extend(var {n}, {x})'
             if k == 12:
-                t = s.r.choice('TLGRSM'); n = s.mut(t)
+                t = s.r.choice('TLGRSMF'); n = s.mut(t)
                 if n: x, y = s.e(t, d); V[n][1] = y; return f'replace(var {n}, {x})'
         return 'let _ = 0'
     def scope(s, f):
@@ -150,7 +171,7 @@ class Gen:
         for n in set(s.vars) - keepv: del s.vars[n]
     def stmt(s, d=0):
         k = s.r.randrange(10); L = s.lines
-        if k < 3: t = s.r.choice('TLGRSMI'); x, y = s.e(t); n = s.new(); m = s.r.random() < .7; L.append(f'{"var" if m else "let"} {n}: {TY[t]} = {x}'); s.vars[n] = [t, y, m]
+        if k < 3: t = s.r.choice('TLGRSMIF'); x, y = s.e(t); n = s.new(); m = s.r.random() < .7; L.append(f'{"var" if m else "let"} {n}: {TY[t]} = {x}'); s.vars[n] = [t, y, m]
         elif k < 6: L.append(s.change())
         elif k == 6 and d < 2:  # match, possibly changing what it reads
             n = s.pick('S')
@@ -181,7 +202,7 @@ class Gen:
         if s.vars:
             n = s.r.choice(list(s.vars)); t, y, _ = s.vars[n]; s.lines.append(f'print({SHOW[t](n)})'); s.out.append(PSHOW[t](y))
     def program(s):
-        for t in 'TLGRSM': x, y = s.e(t, 2); n = s.new(); s.lines.append(f'var {n}: {TY[t]} = {x}'); s.vars[n] = [t, y, True]
+        for t in 'TLGRSMF': x, y = s.e(t, 2); n = s.new(); s.lines.append(f'var {n}: {TY[t]} = {x}'); s.vars[n] = [t, y, True]
         for _ in range(s.r.randrange(8, 25)): s.stmt()
         for n, (t, y, _) in s.vars.items(): s.lines.append(f'print({SHOW[t](n)})'); s.out.append(PSHOW[t](y))
         return PRELUDE + 'fn main() uses io {\n' + '\n'.join(s.lines) + '\n}\n', '\n'.join(s.out) + '\n'

@@ -1,0 +1,2 @@
+// expect: `print` is built in, so it can't be used as a value
+fn main() uses io { let f = print }

@@ -1,0 +1,3 @@
+// expect: `add` changes its caller's value, so it can't be used as a value itself
+fn add(var n: Int) { n += 1 }
+fn main() { let f = add }

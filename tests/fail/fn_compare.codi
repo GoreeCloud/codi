@@ -1,0 +1,6 @@
+// expect: can't be compared
+struct B { press: fn() }
+fn main() {
+    let a = B { press: fn() {} }
+    let same = a == a
+}

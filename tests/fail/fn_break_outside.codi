@@ -1,0 +1,2 @@
+// expect: `break` only works inside a loop
+fn main() { while true { let f = fn() { break } } }

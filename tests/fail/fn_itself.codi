@@ -1,0 +1,2 @@
+// expect: there is no function named `f`
+fn main() { let f = fn(n: Int) -> Int = f(n) }

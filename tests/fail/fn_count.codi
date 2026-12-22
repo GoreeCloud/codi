@@ -1,0 +1,2 @@
+// expect: this function should take 2 value(s), but it takes 1
+fn main() { let l = [2, 1].sorted_by(fn(a) = true) }

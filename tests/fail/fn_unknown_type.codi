@@ -1,0 +1,2 @@
+// expect: can't tell what type `x` has here
+fn main() { let f = fn(x) = x }

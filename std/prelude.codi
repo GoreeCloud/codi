@@ -9,6 +9,7 @@ pub fn Option.otherwise[T](o: Option[T], fallback: T) -> T = match o { Some(v) =
 pub fn Option.or_fail[T](o: Option[T], why: Text) -> T! {
     match o { Some(v) => return v, None => fail why }
 }
+pub fn Option.map[T, U](o: Option[T], change: fn(T) -> U) -> Option[U] = match o { Some(v) => Option.Some(change(v)), None => Option.None }
 
 // Keys with values, in the order they were added.
 pub struct Entry[K, V] { pub key: K, pub value: V }
@@ -156,6 +157,54 @@ pub fn List.sorted[T: Order](l: List[T]) -> List[T] {
         width *= 2
     }
     return from
+}
+// Sorts by any rule: `before(a, b)` says whether `a` belongs in front of `b`. Equal values keep their order.
+pub fn List.sorted_by[T](l: List[T], before: fn(T, T) -> Bool) -> List[T] {
+    var from = l
+    var width = 1
+    while width < l.len {
+        var to: List[T] = []
+        var start = 0
+        while start < l.len {
+            let mid = smaller(start + width, l.len)
+            let end = smaller(start + width * 2, l.len)
+            var a = start
+            var b = mid
+            while a < mid or b < end {
+                if b >= end or (a < mid and not before(from[b], from[a])) { to.push(from[a]); a += 1 } else { to.push(from[b]); b += 1 }
+            }
+            start = end
+        }
+        from = to
+        width *= 2
+    }
+    return from
+}
+pub fn List.map[T, U](l: List[T], change: fn(T) -> U) -> List[U] {
+    var out: List[U] = []
+    for x in l { out.push(change(x)) }
+    return out
+}
+pub fn List.filter[T](l: List[T], keep: fn(T) -> Bool) -> List[T] {
+    var out: List[T] = []
+    for x in l { if keep(x) { out.push(x) } }
+    return out
+}
+// The first value that fits.
+pub fn List.find[T](l: List[T], fits: fn(T) -> Bool) -> Option[T] {
+    for x in l { if fits(x) { return Option.Some(x) } }
+    return Option.None
+}
+pub fn List.any[T](l: List[T], fits: fn(T) -> Bool) -> Bool = l.find(fits).is_some()
+pub fn List.all[T](l: List[T], fits: fn(T) -> Bool) -> Bool {
+    for x in l { if not fits(x) { return false } }
+    return true
+}
+// Works through a list from the front, carrying a result along.
+pub fn List.fold[T, U](l: List[T], start: U, step: fn(U, T) -> U) -> U {
+    var so_far = start
+    for x in l { so_far = step(so_far, x) }
+    return so_far
 }
 fn smaller(a: Int, b: Int) -> Int = if a < b { a } else { b }
 
