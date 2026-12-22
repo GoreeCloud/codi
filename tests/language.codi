@@ -124,3 +124,17 @@ test "arguments run left to right" uses io {
     expect pair(note("one", 1), note("two", 2)) == 102
     expect note("three", 3) - note("four", 4) == -1
 }
+
+// `fs` holds both file permissions. The files don't exist, so native and web give the same answers.
+fn look(path: Text) -> Text uses fs.read = read_file(path) catch "nothing"
+fn leave(path: Text) -> Bool uses fs.write {
+    write_file(path, "x") catch { return false }
+    return true
+}
+fn both(path: Text) -> Text uses fs = "{look(path)} {leave(path)}"
+
+test "file permissions come in two halves" uses fs.read, fs.write {
+    expect look("/no/such/folder/file") == "nothing"
+    expect not leave("/no/such/folder/file")
+    expect both("/no/such/folder/file") == "nothing false"
+}

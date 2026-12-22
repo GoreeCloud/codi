@@ -4,12 +4,12 @@
 
 Codi is GoreeCloud's planned default programming language: statically typed, compiled to native code and WebAssembly, with permissions and secrets checked by the compiler.
 
-> **Status: 0.0.4, stage-0 bootstrap compiler.** It runs real programs, but it is not ready for production. The language will change without notice. It has no networking, threads or downloadable packages yet.
+> **Status: 0.0.5, stage-0 bootstrap compiler.** It runs real programs, but it is not ready for production. The language will change without notice. It has no networking, threads or downloadable packages yet.
 
 ```codi
-fn load(path: Text) -> Text! uses fs = read_file(path)
+fn load(path: Text) -> Text! uses fs.read = read_file(path)
 
-fn main() -> ! uses io, fs {
+fn main() -> ! uses io, fs.read {
     let notes = load("notes.txt") catch problem {
         print("starting empty: {problem}")
         ""
@@ -55,6 +55,7 @@ Tested: Linux x86-64, and WebAssembly under Node.js 22. Everything else is plann
 
 [`examples/ucli-file`](examples/ucli-file) is a real tool: the read-only file commands of UCLI Tools, rewritten in Codi. Its output matched the Python version in more than 6,000 comparisons, and it starts about 100 times faster.
 
+- Its only file permission is `fs.read`, so it does not compile if any part of it tries to write. `codi permissions` shows this.
 - `args()`, `read_line()` and `read_input()` read what a program is given. `main` can return an exit code.
 - `use std.files` looks at files and folders and hashes them. `use std.json` reads and writes JSON.
 - `codi format` gives all code one layout. It never changes what a program does.
@@ -64,6 +65,8 @@ Tested: Linux x86-64, and WebAssembly under Node.js 22. Everything else is plann
 Codi releases memory by itself, as soon as the last value using it goes away. There is no garbage collector, no pauses, and nothing to write in your code. Copying a list is cheap: the storage is shared until one copy changes. Values can't refer back to themselves, so nothing is ever missed. `--check-memory` proves it for a run by counting every allocation.
 
 ## Safety note
+
+Reading and writing files are separate permissions: `fs.read` and `fs.write`. `fs` means both, and the compiler points out when one would do.
 
 `uses` permissions are checked at compile time. They are not a sandbox: they do not protect against a modified compiler, or against C code once foreign calls exist.
 

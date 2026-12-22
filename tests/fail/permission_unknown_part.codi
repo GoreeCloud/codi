@@ -1,0 +1,2 @@
+// expect: there is no permission named `fs.delete`
+fn main() uses fs.delete {}

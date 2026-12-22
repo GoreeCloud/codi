@@ -1,0 +1,3 @@
+// expect: `write_file` needs permission to write files, but `save` does not declare it
+fn save(t: Text) -> ! uses fs.read { try write_file("x", t + try read_file("y")) }
+fn main() {}

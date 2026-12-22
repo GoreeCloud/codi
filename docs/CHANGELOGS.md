@@ -1,5 +1,15 @@
 # Changelogs
 
+## Unreleased: 0.0.5, 2026-12-22
+
+- `fs` is now two permissions, `fs.read` and `fs.write`. `fs` still means both, so existing code compiles unchanged.
+- New warnings: a function that asks for `fs` but needs only one half, and a permission listed twice.
+- `codi permissions` shows reading and writing separately.
+- `std.files` and `examples/ucli-file` ask only for `fs.read`.
+- Fixed: a generic function that kept calling itself with bigger types took about 19 seconds to be refused. It now takes milliseconds.
+- Fixed: the compiler could hang on structs that hold the same type twice, many levels deep.
+- New test: `tests/broken.py` damages real files at random and checks that the compiler neither crashes, hangs nor writes C that does not compile.
+
 ## Unreleased: 0.0.4, 2026-12-22
 
 - `codi format` tidies the layout of code, and `--check` reports what would change.

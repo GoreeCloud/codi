@@ -24,7 +24,7 @@ fn main() uses io {
 - **Private by default.** Only names marked `pub` can be used from another file. That includes each field of a struct, so a type can protect its own rules.
 - **Always named.** Things from another module carry its name, so a reader can see where they come from.
 - **No loops.** Two modules can't use each other. The error shows the whole path.
-- **Permissions still count.** A function that needs `uses fs` needs it from every module, and `codi permissions` names the file.
+- **Permissions still count.** A function that needs `uses fs.read` needs it from every module, and `codi permissions` names the file.
 
 ## Generics
 

@@ -17,7 +17,7 @@ pub type Binds = BTreeMap<String, Type>;
 pub struct Sig { pub params: Vec<(Type, bool)>, pub ret: Type, pub uses: Vec<String>, pub keys: Vec<String> }
 #[derive(Clone)]
 pub struct TypeInfo { pub module: String, pub keys: Vec<String>, pub def: TypeDef }
-pub struct Inst { pub full: String, pub args: Vec<Type>, pub name: String }
+pub struct Inst { pub full: String, pub args: Vec<Type>, pub name: String, /** How many generic calls led here. */ pub steps: usize }
 enum Arg<'a> { Val(V, &'a Expr, usize), Var(String, Type, Option<String>) }
 
 pub fn qual(module: &str, name: &str) -> String { if module.is_empty() { name.into() } else { format!("{module}.{name}") } }
@@ -138,6 +138,7 @@ impl Gen {
     }
     /// Does this type mention a type parameter that is still open?
     pub fn open(&self, t: &Type) -> bool { match t { Type::Param(_) => true, Type::List(t) | Type::Secret(t) | Type::Fallible(t) => self.open(t), Type::User(n) => self.insts.get(n).map_or(false, |i| i.1.iter().any(|t| self.open(t))), _ => false } }
+    fn nesting(&self, t: &Type) -> usize { match t { Type::List(t) | Type::Secret(t) | Type::Fallible(t) => 1 + self.nesting(t), Type::User(n) => self.insts.get(n).map_or(0, |i| i.1.iter().map(|t| 1 + self.nesting(t)).max().unwrap_or(0)), _ => 0 } }
     fn unbound(&self, t: &Type, map: &Binds, keys: &[String]) -> bool { match t { Type::Param(k) => keys.contains(k) && !map.contains_key(k), Type::List(t) | Type::Secret(t) | Type::Fallible(t) => self.unbound(t, map, keys), Type::User(n) => self.insts[n].1.iter().any(|t| self.unbound(t, map, keys)), _ => false } }
     fn subst(&mut self, t: &Type, map: &Binds, pos: Pos) -> Res<Type> {
         Ok(match t {
@@ -223,7 +224,7 @@ impl Gen {
     pub fn call_fn<'a>(&mut self, full: &str, mut recv: Option<(V, &'a Expr, usize)>, args: &'a [Expr], want: Option<&Type>, pos: Pos) -> Res<V> {
         let sig = self.funcs[full].clone(); let who = pretty(full); let (me, method) = (self.fname.clone(), recv.is_some() as usize);
         if args.len() + method != sig.params.len() { return err(pos, format!("`{who}` takes {} value(s), but got {}", sig.params.len() - method, args.len())); }
-        for u in &sig.uses { if EFFECTS.iter().any(|e| e.0 == u) { self.need(u, &who, pos)?; } }
+        for u in &sig.uses { if !parts(u).is_empty() { self.need(u, &who, pos)?; } }
         self.calls.entry(me).or_default().push((who.clone(), pos.code()));
         let mut map = Binds::new();
         if let (Some(w), false) = (want, sig.keys.is_empty()) { let r = match &sig.ret { Type::Fallible(t) => (**t).clone(), t => t.clone() }; let mut m = Binds::new(); if self.unify(&r, w, &mut m, &sig.keys) { map = m; } }
@@ -247,8 +248,9 @@ impl Gen {
         for a in out.iter_mut() { if let Arg::Val(x, e, mark) = a { if self.root(e).map_or(false, |r| roots.contains(&r)) { *mark = 0; self.changed.extend(roots.iter().cloned()); } self.guard(e, x, *mark); } }
         let ret = self.subst(&sig.ret, &map, pos)?;
         let name = inst_name(full, &targs);
-        if name.len() > 4000 { return hint(pos, format!("`{who}` keeps calling itself with bigger types"), "call it with the same types"); }
-        if !targs.is_empty() && !targs.iter().any(|t| self.open(t)) && self.made.insert(name.clone()) { self.queue.push(Inst { full: full.into(), args: targs, name: name.clone() }); }
+        // Types this deep, this many calls in, only come from a function that grows them each time round.
+        if name.len() > 4000 || self.steps > 50 && targs.iter().any(|t| self.nesting(t) > 50) { return hint(pos, format!("`{who}` keeps calling itself with bigger types"), "call it with the same types"); }
+        if !targs.is_empty() && !targs.iter().any(|t| self.open(t)) && self.made.insert(name.clone()) { self.queue.push(Inst { full: full.into(), args: targs, name: name.clone(), steps: self.steps + 1 }); }
         // A function that returns or fills in a list may keep storage it was lent.
         let keeps = |g: &Self, t: &Type| g.holds_list(t, &mut BTreeSet::new());
         if keeps(self, &ret) || out.iter().any(|a| matches!(a, Arg::Var(_, t, _) if keeps(self, t))) { for a in &out { let c = match a { Arg::Val(x, ..) => &x.code, Arg::Var(l, ..) => l }; self.shared.insert(c.clone()); } }

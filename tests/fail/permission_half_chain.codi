@@ -1,0 +1,3 @@
+// expect: `both` needs permission to write files, but `main` does not declare it
+fn both() -> ! uses fs { try write_file("x", try read_file("y")) }
+fn main() -> ! uses fs.read { try both() }

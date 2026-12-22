@@ -16,7 +16,7 @@ fn check_name(name: Text) -> ! {
     if bad { fail "invalid relative manifest path" }
 }
 
-pub fn snapshot(root: Text) -> List[Row]! uses fs {
+pub fn snapshot(root: Text) -> List[Row]! uses fs.read {
     let top = paths.clean(root)
     let before = try files.info(top)
     if before.kind != files.Kind.Folder { fail "expected a real directory" }
@@ -32,7 +32,7 @@ pub fn snapshot(root: Text) -> List[Row]! uses fs {
     if encoded.len + encoded.split("\n").len + 1 > TEXT_LIMIT { fail "manifest exceeds 4 MiB output limit" }
     return out
 }
-fn visit(folder: Text, inside: Text, var rows: Map[Text, Row], var count: Int, var total: Int) -> ! uses fs {
+fn visit(folder: Text, inside: Text, var rows: Map[Text, Row], var count: Int, var total: Int) -> ! uses fs.read {
     let names = try files.list(folder)
     count += names.len
     if count > tree.LIMIT { fail "manifest exceeds 10000 entries" }
@@ -108,7 +108,7 @@ fn is_hash(t: Text) -> Bool {
 
 pub struct Difference { pub expected: Int, pub actual: Int, pub missing: List[Text], pub added: List[Text], pub changed: List[Text] }
 
-pub fn verify(root: Text, manifest_path: Text) -> Difference! uses fs {
+pub fn verify(root: Text, manifest_path: Text) -> Difference! uses fs.read {
     let path = paths.clean(manifest_path)
     let info = try files.info(path)
     if info.kind != files.Kind.File { fail "expected a regular file, not a link or special file" }

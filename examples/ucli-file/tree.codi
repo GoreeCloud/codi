@@ -8,7 +8,7 @@ pub const BYTES = 268435456
 pub struct Found { pub path: Text, pub name: Text, pub size: Int }
 
 // Every regular file under `root`. Links and special files are left out.
-pub fn walk(root: Text) -> List[Found]! uses fs {
+pub fn walk(root: Text) -> List[Found]! uses fs.read {
     let top = paths.clean(root)
     if (try files.info(top)).kind != files.Kind.Folder { fail "expected a real directory" }
     var out: List[Found] = []
@@ -16,7 +16,7 @@ pub fn walk(root: Text) -> List[Found]! uses fs {
     try visit(top, var out, var count)
     return out
 }
-fn visit(folder: Text, var out: List[Found], var count: Int) -> ! uses fs {
+fn visit(folder: Text, var out: List[Found], var count: Int) -> ! uses fs.read {
     var folders: List[Text] = []
     for name in try files.list(folder) {
         let path = paths.join(folder, name)
@@ -33,7 +33,7 @@ fn visit(folder: Text, var out: List[Found], var count: Int) -> ! uses fs {
     if count > LIMIT { fail "tree exceeds 10000 entries" }
     for f in folders { try visit(f, var out, var count) }
 }
-fn leads_to_folder(path: Text) -> Bool uses fs {
+fn leads_to_folder(path: Text) -> Bool uses fs.read {
     let info = files.target_info(path) catch { return false }
     return info.kind == files.Kind.Folder
 }
@@ -59,7 +59,7 @@ pub fn largest(all: List[Found], count: Int) -> List[Largest] {
 
 pub struct Group { pub size: Int, pub sha256: Text, pub paths: List[Text] }
 // Files that hold the same bytes, smallest first.
-pub fn duplicates(all: List[Found]) -> List[Group]! uses fs {
+pub fn duplicates(all: List[Found]) -> List[Group]! uses fs.read {
     var sizes: Map[Int, List[Text]] = Map.new()
     for f in all {
         var l = sizes.take(f.size).otherwise([])

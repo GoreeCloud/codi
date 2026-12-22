@@ -18,15 +18,19 @@ fn system(n: &str) -> Option<(&'static str, Vec<Type>, Type, &'static str)> {
     Some(match n {
         "rt_args" => ("rt_args", vec![], l(Text), "env"), "rt_env" => ("rt_env", vec![Text], l(Text), "env"),
         "rt_read_line" => ("rt_read_line", vec![], l(Text), "io"), "rt_read_input" => ("rt_read_input", vec![], f(Text), "io"),
-        "rt_info" => ("rt_info", vec![Text, Bool], f(l(Int)), "fs"), "rt_list" => ("rt_list", vec![Text], f(l(Text)), "fs"),
-        "rt_sha256" => ("rt_sha256", vec![Text, Int], f(l(Text)), "fs"), "rt_bytes" => ("rt_bytes", vec![l(Int)], Text, ""),
+        "rt_info" => ("rt_info", vec![Text, Bool], f(l(Int)), "fs.read"), "rt_list" => ("rt_list", vec![Text], f(l(Text)), "fs.read"),
+        "rt_sha256" => ("rt_sha256", vec![Text, Int], f(l(Text)), "fs.read"), "rt_bytes" => ("rt_bytes", vec![l(Int)], Text, ""),
         "rt_char" => ("rt_char", vec![Text, Int], Int, ""), "rt_number" => ("rt_number", vec![Text], Float, ""),
         _ => return None,
     })
 }
 
-pub const EFFECTS: &[(&str, &str)] = &[("io", "print to the console"), ("fs", "read and write files"), ("clock", "read the time"), ("secrets", "open Secret values"),
+pub const EFFECTS: &[(&str, &str)] = &[("io", "print to the console"), ("fs.read", "read files"), ("fs.write", "write files"), ("clock", "read the time"), ("secrets", "open Secret values"),
     ("net", "use the network"), ("env", "read its arguments and environment"), ("random", "use random numbers"), ("process", "start other programs")];
+/// Short names that stand for several permissions at once.
+const GROUPS: &[(&str, &str)] = &[("fs", "read and write files")];
+/// The single permissions behind a name: `fs` gives `fs.read` and `fs.write`. Empty if there is no such name.
+pub fn parts(u: &str) -> Vec<&'static str> { EFFECTS.iter().map(|e| e.0).filter(|e| *e == u || e.strip_prefix(u).map_or(false, |r| r.starts_with('.'))).collect() }
 
 pub struct Var { pub c: String, pub ty: Type, pub mutable: bool, pub owned: bool }
 /// A generated value. `place`: borrowed from existing storage (Some(true) = a local this function owns). None: owned.
@@ -47,9 +51,9 @@ pub struct Gen {
     pub tparams: HashMap<String, Type>, pub pcons: HashMap<String, Vec<String>>, pub depth: usize,
     pub consts: HashMap<String, (Type, String)>, pub funcs: HashMap<String, Sig>,
     // What to write out: types, == and hash functions, and generic functions with real types.
-    pub types: BTreeSet<Type>, pub ops: BTreeSet<(Type, bool)>, pub sys: BTreeSet<&'static str>, pub made: BTreeSet<String>, pub queue: Vec<Inst>,
+    pub types: BTreeSet<Type>, pub ops: BTreeSet<(Type, bool)>, pub sys: BTreeSet<&'static str>, pub made: BTreeSet<String>, pub queue: Vec<Inst>, pub steps: usize,
     // The function being generated.
-    scopes: Vec<HashMap<String, Var>>, n: usize, ret: Option<Type>, uses: Vec<String>, seen_uses: BTreeSet<String>, loops: usize, frozen: Vec<String>, pub changed: Vec<String>, pub shared: BTreeSet<String>, indexed: BTreeSet<String>, pub fname: String,
+    scopes: Vec<HashMap<String, Var>>, n: usize, ret: Option<Type>, uses: Vec<String>, held: Vec<&'static str>, seen_uses: BTreeSet<&'static str>, loops: usize, frozen: Vec<String>, pub changed: Vec<String>, pub shared: BTreeSet<String>, indexed: BTreeSet<String>, pub fname: String,
     pub calls: BTreeMap<String, Vec<(String, usize)>>, pub reach: BTreeMap<String, Vec<(String, String, usize)>>,
     pub warnings: Vec<Error>,
 }
@@ -94,7 +98,7 @@ pub fn compile(mods: &[Module], tests: bool) -> Result<Output, Vec<Error>> {
     }
     let mut at = 0; let warned = g.warnings.len();
     while errs.is_empty() && at < g.queue.len() {
-        let i = &g.queue[at]; let ((f, m), args, name) = (find[&i.full], i.args.clone(), cid(&i.name)); at += 1;
+        let i = &g.queue[at]; let ((f, m), args, name) = (find[&i.full], i.args.clone(), cid(&i.name)); g.steps = i.steps; at += 1;
         match g.func(f, &format!("fn_{name}"), m, args) { Ok(x) => add(x), Err(e) => errs.push(e) }
     }
     g.warnings.truncate(warned);
@@ -121,9 +125,11 @@ pub const BUILTINS: &[&str] = &["print", "print_error", "clock_ms", "read_file",
 
 impl Gen {
     /// Does this type hold counted storage?
-    pub fn managed(&self, t: &Type) -> bool {
-        match t { Type::Text | Type::List(_) | Type::Param(_) => true, Type::Secret(t) => self.managed(t),
-            Type::User(n) => match self.structs.get(n) { Some(f) => f.iter().any(|(_, t)| self.managed(t)), None => self.enums.get(n).map_or(false, |vs| vs.iter().any(|(_, ts)| ts.iter().any(|t| self.boxed(t, n) || self.managed(t)))) }, _ => false }
+    pub fn managed(&self, t: &Type) -> bool { self.managed_in(t, &mut BTreeSet::new()) }
+    /// `seen`: types already searched. Without it, a struct that holds the same type twice doubles the work at every level.
+    fn managed_in<'a>(&'a self, t: &'a Type, seen: &mut BTreeSet<&'a str>) -> bool {
+        match t { Type::Text | Type::List(_) | Type::Param(_) => true, Type::Secret(t) => self.managed_in(t, seen),
+            Type::User(n) => seen.insert(n) && match self.structs.get(n) { Some(f) => f.iter().any(|(_, t)| self.managed_in(t, seen)), None => self.enums.get(n).map_or(false, |vs| vs.iter().any(|(_, ts)| ts.iter().any(|t| self.boxed(t, n) || self.managed_in(t, seen)))) }, _ => false }
     }
     pub fn holds_list(&self, t: &Type, seen: &mut BTreeSet<String>) -> bool {
         match t { Type::List(_) | Type::Param(_) => true, Type::Secret(t) | Type::Fallible(t) => self.holds_list(t, seen),
@@ -249,9 +255,9 @@ impl Gen {
     fn func(&mut self, f: &Func, cname: &str, module: &str, targs: Vec<Type>) -> Res<(String, String)> {
         self.cur = module.into(); self.depth = 0; self.tparams = f.generics.iter().map(|g| g.0.clone()).zip(targs).collect();
         let ret = self.globalize(&f.ret, f.pos)?; self.know(&ret);
-        for (u, pos) in &f.uses { if !EFFECTS.iter().any(|e| e.0 == u) { return hint(*pos, format!("there is no permission named `{u}`"), format!("choose from: {}", EFFECTS.iter().map(|e| e.0).collect::<Vec<_>>().join(", "))); } }
+        for (u, pos) in &f.uses { if parts(u).is_empty() { return hint(*pos, format!("there is no permission named `{u}`"), format!("choose from: {}. `fs` means both `fs.read` and `fs.write`", EFFECTS.iter().map(|e| e.0).collect::<Vec<_>>().join(", "))); } }
         self.scopes = vec![HashMap::new()]; self.loops = 0; self.frozen.clear(); self.changed.clear(); self.shared.clear(); self.indexed.clear(); self.seen_uses.clear();
-        self.ret = Some(ret.clone()); self.uses = f.uses.iter().map(|u| u.0.clone()).collect();
+        self.ret = Some(ret.clone()); self.uses = f.uses.iter().map(|u| u.0.clone()).collect(); self.held = f.uses.iter().flat_map(|u| parts(&u.0)).collect();
         self.fname = if f.is_test { format!("test \"{}\"", f.name) } else { pretty(&qual(module, &f.name)) };
         let mut ps = vec![];
         for p in &f.params {
@@ -268,7 +274,15 @@ impl Gen {
                 r => return hint(f.pos, format!("`{}` can finish without returning a value of type {r}", f.name), "every path needs a `return`, `fail`, or a covered `match`"),
             }
         }
-        for (u, pos) in &f.uses { if !self.seen_uses.contains(u) { self.warnings.push(Error { pos: *pos, msg: format!("`{}` asks for `{u}` but never needs it", self.fname), hint: Some(format!("remove `{u}` so the function holds fewer permissions")) }); } }
+        for (i, (u, pos)) in f.uses.iter().enumerate() {
+            let all = parts(u); let used: Vec<&str> = all.iter().copied().filter(|p| self.seen_uses.contains(p)).collect();
+            let wider = f.uses.iter().enumerate().find(|(j, o)| { let o = parts(&o.0); *j != i && all.iter().all(|p| o.contains(p)) && (*j < i || o.len() > all.len()) });
+            let (msg, help) = if let Some((_, (o, _))) = wider { (if o == u { format!("`{}` lists `{u}` twice", self.fname) } else { format!("`{}` asks for `{u}`, but `{o}` already includes it", self.fname) }, if o == u { "remove one of them".to_string() } else { format!("keep `{o}`, or list only the parts you need") }) }
+                else if used.is_empty() { (format!("`{}` asks for `{u}` but never needs it", self.fname), format!("remove `{u}` so the function holds fewer permissions")) }
+                else if used.len() < all.len() { (format!("`{}` asks for `{u}` but only needs `{}`", self.fname, used.join("`, `")), format!("write `{}` instead of `{u}` so the function holds fewer permissions", used.join(", "))) }
+                else { continue };
+            self.warnings.push(Error { pos: *pos, msg, hint: Some(help) });
+        }
         Ok((format!("{} {cname}({})", ctype(&ret), if ps.is_empty() { "void".into() } else { ps.join(", ") }), self.settle(&body)))
     }
     fn bind(&mut self, n: &str, ty: Type, mutable: bool, owned: bool, pos: Pos) -> Res<String> {
@@ -280,10 +294,13 @@ impl Gen {
     }
     pub fn var(&self, n: &str) -> Option<&Var> { self.scopes.iter().rev().find_map(|s| s.get(n)) }
     pub fn need(&mut self, u: &str, who: &str, pos: Pos) -> Res<()> {
-        self.seen_uses.insert(u.into());
-        if !self.uses.iter().any(|x| x == u) {
-            let what = EFFECTS.iter().find(|e| e.0 == u).unwrap().1;
-            return hint(pos, format!("`{who}` needs permission to {what}, but `{}` does not declare it", self.fname), format!("add `uses {}` to the signature of `{}`, or remove this call", self.uses.iter().map(String::as_str).chain([u]).collect::<Vec<_>>().join(", "), self.fname));
+        let all = parts(u); self.seen_uses.extend(all.iter().copied());
+        let missing: Vec<&str> = all.iter().copied().filter(|p| !self.held.contains(p)).collect();
+        if !missing.is_empty() {
+            // All of a group is asked for by its short name, and part of it by the part.
+            let whole = missing.len() == all.len(); let u = if whole { u.to_string() } else { missing.join(", ") };
+            let what = GROUPS.iter().find(|g| whole && g.0 == u).map_or_else(|| missing.iter().map(|m| EFFECTS.iter().find(|e| e.0 == *m).unwrap().1).collect::<Vec<_>>().join(" and "), |g| g.1.to_string());
+            return hint(pos, format!("`{who}` needs permission to {what}, but `{}` does not declare it", self.fname), format!("add `uses {}` to the signature of `{}`, or remove this call", self.uses.iter().map(String::as_str).chain([u.as_str()]).collect::<Vec<_>>().join(", "), self.fname));
         }
         Ok(())
     }
@@ -698,7 +715,7 @@ impl Gen {
         if BUILTINS.contains(&n) {
             let count = match n { "clock_ms" => 0, "write_file" | "wrap_add" | "wrap_mul" => 2, _ => 1 };
             if args.len() != count { return err(pos, format!("`{n}` takes {count} value(s), but got {}", args.len())); }
-            let eff = match n { "print" | "print_error" => "io", "clock_ms" => "clock", "read_file" | "write_file" => "fs", "expose" => "secrets", _ => "" };
+            let eff = match n { "print" | "print_error" => "io", "clock_ms" => "clock", "read_file" => "fs.read", "write_file" => "fs.write", "expose" => "secrets", _ => "" };
             if !eff.is_empty() { self.need(eff, n, pos)?; self.reach.entry(me).or_default().push((eff.into(), n.into(), line)); }
             let need = match n { "read_file" | "write_file" => Some(Type::Text), "sqrt" | "to_int" => Some(Type::Float), "to_float" | "wrap_add" | "wrap_mul" => Some(Type::Int), _ => None };
             let (mut a, mut marks) = (vec![], vec![]); for x in args { a.push(self.value(x, need.as_ref())?); marks.push(self.changed.len()); }
