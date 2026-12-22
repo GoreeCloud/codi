@@ -19,6 +19,7 @@ typedef struct { const char *p; int64_t len; ct_buf *o; } ct_text;
 IMPORT("write") void ct_host_write(int fd, const char *p, int len);
 IMPORT("exit") __attribute__((noreturn)) void ct_host_exit(int code);
 IMPORT("clock_ms") double ct_host_clock(void);
+IMPORT("seed") double ct_host_seed(void);
 IMPORT("ftoa") int ct_host_ftoa(double v, char *out);
 extern unsigned char __heap_base;
 static uintptr_t ct_top;
@@ -39,6 +40,7 @@ __int128 __multi3(__int128 a, __int128 b) {
 #include <math.h>
 #include <time.h>
 #include <errno.h>
+#include <unistd.h>
 static void ct_host_write(int fd, const char *p, int64_t len) { fwrite(p, 1, (size_t)len, fd == 2 ? stderr : stdout); }
 __attribute__((noreturn)) static void ct_host_exit(int code) { fflush(stdout); exit(code); }
 #endif
@@ -51,12 +53,14 @@ static int ct_itoa(int64_t v, char *out) {
   while (n) out[k++] = b[--n];
   return k;
 }
-CT_COLD static void ct_trap(const char *what, int line) {
-  char b[24]; int n = ct_itoa(line, b);
+static const char *const ct_files[] = { CT_FILES };
+/* `at` holds the file number and the line. */
+CT_COLD static void ct_trap(const char *what, int at) {
+  char b[24]; int n = ct_itoa(at & 0xfffff, b);
 #ifndef __wasm__
   fflush(stdout);
 #endif
-  ct_err("codi: stopped at line "); ct_host_write(2, b, n); ct_err(": "); ct_err(what); ct_err("\n");
+  ct_err("codi: stopped at "); ct_err(ct_files[at >> 20]); ct_err(", line "); ct_host_write(2, b, n); ct_err(": "); ct_err(what); ct_err("\n");
   ct_host_exit(101);
 }
 #ifdef __wasm__
@@ -136,6 +140,26 @@ static inline int64_t ct_ix(int64_t i, int64_t n, int l) { if (!CT_LIKELY((uint6
 static inline int64_t ct_count(int64_t n, int64_t sz, int l) { int64_t r; if (n < 0 || n > INT64_MAX / 64 / sz) ct_trap("invalid list size", l); r = n * sz; return r; }
 static inline bool ct_text_eq(ct_text a, ct_text b) { return a.len == b.len && memcmp(a.p, b.p, (size_t)a.len) == 0; }
 static inline int ct_text_cmp(ct_text a, ct_text b) { int64_t n = a.len < b.len ? a.len : b.len; int c = memcmp(a.p, b.p, (size_t)n); return c ? c : (a.len > b.len) - (a.len < b.len); }
+/* Keyed hashing for maps. The key is random for each run, so outside data can't be chosen to make keys collide. */
+static uint64_t ct_seed;
+static uint64_t ct_fold(uint64_t a, uint64_t b) { unsigned __int128 r = (unsigned __int128)a * b; return (uint64_t)r ^ (uint64_t)(r >> 64); }
+static __attribute__((noinline)) void ct_make_seed(void) {
+#ifdef __wasm__
+  ct_seed = (uint64_t)ct_host_seed();
+#else
+  if (getentropy(&ct_seed, sizeof ct_seed)) ct_seed = (uint64_t)time(NULL) ^ (uint64_t)(uintptr_t)&ct_seed;
+#endif
+  ct_seed = ct_fold(ct_seed ^ 0xa0761d6478bd642fULL, 0xe7037ed1a0b428dbULL) | 1;
+}
+static inline uint64_t ct_key(void) { if (__builtin_expect(!ct_seed, 0)) ct_make_seed(); return ct_seed; }
+static inline int64_t ct_hash_mix(int64_t h, int64_t x) { return (int64_t)ct_fold((uint64_t)h ^ ct_key(), (uint64_t)x ^ 0x8ebc6af09c88c6e3ULL); }
+static inline int64_t ct_hash_int(int64_t v) { return (int64_t)ct_fold((uint64_t)v ^ ct_key(), 0x9e3779b97f4a7c15ULL ^ (ct_seed >> 7)); }
+static int64_t ct_hash_text(ct_text t) {
+  uint64_t h = ct_key() ^ (uint64_t)t.len; const char *p = t.p; int64_t n = t.len; uint64_t w;
+  for (; n >= 8; n -= 8, p += 8) { memcpy(&w, p, 8); h = ct_fold(h ^ w, 0xe7037ed1a0b428dbULL); }
+  if (n) { w = 0; memcpy(&w, p, (size_t)n); h = ct_fold(h ^ w, 0x8ebc6af09c88c6e3ULL ^ (uint64_t)n); }
+  return (int64_t)ct_fold(h, ct_seed ^ 0x9e3779b97f4a7c15ULL);
+}
 static ct_text ct_cat(int n, const ct_text *t) {
   int64_t len = 0, k = 0; for (int i = 0; i < n; i++) len += t[i].len;
   ct_text r = ct_new_text(len, len); for (int i = 0; i < n; i++) { memcpy(r.o->d + k, t[i].p, (size_t)t[i].len); k += t[i].len; }

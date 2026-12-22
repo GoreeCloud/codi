@@ -1,0 +1,13 @@
+use shapes.circle
+
+const LIMIT = 100
+pub struct Shop { pub title: Text, prices: Map[Text, Int] }
+
+pub fn Shop.new(title: Text) -> Shop = Shop { title: title, prices: Map.new() }
+pub fn Shop.add(var s: Shop, item: Text, price: Int) { s.prices.set(item, price) }
+pub fn Shop.total(s: Shop) -> Int { var t = 0
+    for p in s.prices.values() { t += p }
+    return t }
+pub fn describe(s: Shop) -> Text = s.prices.keys().join("+") + " limit {LIMIT} r {circle.Circle { r: 1.0 }.area()}"
+pub fn first_of[T](l: List[T]) -> T? = l.first()
+pub fn save(s: Shop, path: Text) -> ! uses fs = write_file(path, describe(s))

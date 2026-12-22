@@ -1,0 +1,3 @@
+// expect: write `T: Show` where it is declared
+fn f[T](a: T) -> Text = "{a}"
+fn main() {}

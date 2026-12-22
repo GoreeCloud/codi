@@ -1,0 +1,152 @@
+struct Pair[A, B] { left: A, right: B }
+enum Tree[T] { Leaf, Node(Tree[T], T, Tree[T]) }
+struct Point { x: Int, y: Int }
+enum Suit { Hearts, Spades }
+struct Card { suit: Suit, rank: Int, tags: List[Text] }
+struct Shelf { counts: Map[Text, List[Int]], name: Text }
+
+fn swap[A, B](p: Pair[A, B]) -> Pair[B, A] = Pair { left: p.right, right: p.left }
+fn insert[T: Order](t: Tree[T], v: T) -> Tree[T] = match t {
+    Leaf => Tree.Node(Tree.Leaf, v, Tree.Leaf)
+    Node(l, x, r) => if v < x { Tree.Node(insert(l, v), x, r) } else { Tree.Node(l, x, insert(r, v)) }
+}
+fn walk[T](t: Tree[T], var out: List[T]) {
+    match t { Leaf => {}, Node(l, x, r) => { walk(l, var out); out.push(x); walk(r, var out) } }
+}
+fn listed[T: Show](l: List[T]) -> Text { var o = ""
+    for x in l { o += "{x};" }
+    return o }
+fn repeat[T](v: T, n: Int) -> List[T] = [v; n]
+fn biggest[T: Order](l: List[T]) -> T? {
+    if l.len == 0 { return Option.None }
+    var best = l[0]
+    for x in l { if x > best { best = x } }
+    return Option.Some(best)
+}
+fn Point.moved(p: Point, by: Int) -> Point = Point { x: p.x + by, y: p.y }
+fn Point.shift(var p: Point, by: Int) { p.x += by }
+fn Point.origin() -> Point = Point { x: 0, y: 0 }
+fn bump(var n: Int) { n += 1 }
+fn copy_into(var a: List[Text], b: List[Text]) { a = b }
+fn append_all(var a: List[Text], b: List[Text]) { for x in b { a.push(x) } }
+fn count_words(text: Text) -> Map[Text, Int] {
+    var m: Map[Text, Int] = Map.new()
+    for w in text.split(" ") { m.set(w, m.get(w).otherwise(0) + 1) }
+    return m
+}
+fn find_age(m: Map[Text, Int], who: Text) -> Int! = m.get(who).or_fail("no age for {who}")
+
+test "generic types and functions" {
+    let p = swap(Pair { left: 1, right: "one" })
+    expect p.left == "one" and p.right == 1
+    let q = swap(swap(Pair { left: [1.5], right: Pair { left: true, right: "x" } }))
+    expect q.right.right == "x" and q.left[0] == 1.5
+    var t: Tree[Text] = Tree.Leaf
+    for w in ["pear", "apple", "fig", "apple"] { t = insert(t, w) }
+    var out: List[Text] = []
+    walk(t, var out)
+    expect listed(out) == "apple;apple;fig;pear;"
+    expect listed(repeat(true, 2)) == "true;true;" and listed(repeat(7, 3)) == "7;7;7;"
+    expect biggest([3, 9, 2]).otherwise(0) == 9 and biggest(["b", "c", "a"]).otherwise("") == "c"
+    expect not biggest(repeat(1.0, 0)).is_some()
+}
+test "functions that belong to a type" {
+    var p = Point.origin()
+    p.shift(5)
+    p.shift(1)
+    let q = p.moved(10)
+    expect p.x == 6 and q.x == 16 and q.moved(1).moved(1).x == 18
+}
+test "changing the caller's value" {
+    var n = 1
+    bump(var n)
+    bump(var n)
+    expect n == 3
+    var g = [[1], [2]]
+    bump(var g[1][0])
+    let before = g
+    bump(var g[1][0])
+    expect g[1][0] == 4 and before[1][0] == 3
+    var a = ["x{1}"]
+    let kept = a
+    let b = ["y{2}", "z{3}"]
+    copy_into(var a, b)
+    a[0] = "changed"
+    a.push("more")
+    expect b.join(",") == "y2,z3" and kept.join(",") == "x1" and a.join(",") == "changed,z3,more"
+    append_all(var a, a)
+    expect a.len == 6 and a[5] == "more"
+    copy_into(var a, a)
+    expect a.len == 6
+}
+test "comparing whole values" {
+    expect [1, 2] == [1, 2] and [1, 2] != [1, 3] and [1] != [1, 1]
+    let a = Card { suit: Suit.Spades, rank: 3, tags: ["a", "b"] }
+    var b = a
+    expect a == b
+    b.tags[1] = "c"
+    expect a != b
+    expect Option.Some("x") == Option.Some("{"x"}") and Option.Some(1) != Option.None
+    var t: Tree[Int] = Tree.Leaf
+    for i in [2, 1, 3] { t = insert(t, i) }
+    expect t == insert(insert(insert(Tree.Leaf, 2), 1), 3) and t != Tree.Leaf
+}
+test "missing values" {
+    let none: Text? = Option.None
+    expect none.otherwise("empty") == "empty"
+    let deep: Text?? = Option.Some(none)
+    expect deep.is_some() and not deep.otherwise(Option.Some("x")).is_some()
+    let ages: Map[Text, Int] = Map.new()
+    expect (find_age(ages, "zed") catch e { expect e == "no age for zed"; -1 }) == -1
+}
+test "maps" {
+    let m = count_words("a b a c b a")
+    expect m.len == 3 and m.get("a").otherwise(0) == 3 and m.get("z") == Option.None
+    expect m.keys().join("") == "abc"
+    var big: Map[Int, Text] = Map.new()
+    for i in 0..5000 { big.set(i * 7, "v{i}") }
+    let copy = big
+    for i in 0..5000 { if i % 3 != 0 { expect big.remove(i * 7) } }
+    expect big.len == 1667 and copy.len == 5000 and not big.remove(7)
+    for i in 0..5000 { expect big.has(i * 7) == (i % 3 == 0) and copy.get(i * 7).otherwise("") == "v{i}" }
+    for i in 0..5000 { big.set(i * 7, "w{i}") }
+    expect big.len == 5000 and big.keys()[1] == 21 and big.get(7).otherwise("") == "w1"
+    expect big.take(7) == Option.Some("w1") and big.take(7) == Option.None
+    for e in big.entries() { expect e.value.len > 1 }
+}
+test "maps with rich keys and values" {
+    var where: Map[Point, Text] = Map.new()
+    where.set(Point { x: 1, y: 2 }, "here")
+    expect where.has(Point { x: 1, y: 2 }) and not where.has(Point { x: 2, y: 1 })
+    var by: Map[List[Text], Int] = Map.new()
+    by.set(["a", "b"], 1)
+    by.set(["ab"], 2)
+    expect by.len == 2 and by.get(["ab"]).otherwise(0) == 2
+    var s = Shelf { counts: Map.new(), name: "s" }
+    for w in ["x", "y", "x"] {
+        var l = s.counts.take(w).otherwise([])
+        l.push(w.len + l.len)
+        s.counts.set(w, l)
+    }
+    expect s.counts.get("x").otherwise([]) == [1, 2] and s.counts.keys() == ["y", "x"]
+    let inner: Map[Text, Map[Text, Int]] = Map.new()
+    expect inner.len == 0
+}
+test "sets" {
+    var s = Set.of(["b", "a", "b"])
+    expect s.len == 2 and s.has("a") and s.items() == ["b", "a"]
+    expect s.add("c") and not s.add("c") and s.remove("b") and not s.remove("b")
+    expect s.items() == ["a", "c"]
+}
+test "list helpers" {
+    expect [3, 1, 2].sorted() == [1, 2, 3] and ["b", "B", "a"].sorted() == ["B", "a", "b"]
+    let empty: List[Int] = []
+    expect empty.sorted() == [] and empty.first() == Option.None
+    expect [1, 2, 3].reversed() == [3, 2, 1] and [4, 5].last() == Option.Some(5)
+    expect ["x", "y"].index_of("y") == Option.Some(1) and not [1.5].contains(2.5)
+    var many: List[Int] = []
+    var x = 7
+    for i in 0..2000 { x = (x * 1103515245 + 12345) % 2147483648; many.push(x) }
+    let sorted = many.sorted()
+    for i in 1..sorted.len { expect sorted[i - 1] <= sorted[i] }
+}

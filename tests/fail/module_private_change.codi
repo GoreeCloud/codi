@@ -1,0 +1,4 @@
+// expect: the field `balance` of parts.bank.Account is private
+use parts.bank
+fn main() { var a = bank.open("a")
+    a.balance = 9 }

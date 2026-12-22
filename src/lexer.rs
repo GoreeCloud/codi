@@ -2,7 +2,11 @@
 //! after an operator or comma, and before a line that starts with `.`.
 
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
-pub struct Pos { pub line: usize, pub col: usize }
+pub struct Pos { pub file: usize, pub line: usize, pub col: usize }
+impl Pos {
+    /// File and line in one number, for messages from running programs.
+    pub fn code(&self) -> usize { self.file << 20 | self.line.min((1 << 20) - 1) }
+}
 
 #[derive(Debug, Clone)]
 pub struct Error { pub pos: Pos, pub msg: String, pub hint: Option<String> }
@@ -19,25 +23,25 @@ pub enum StrPart { Lit(String), Code(String, Pos) }
 pub enum Tok { Int(i64), Float(f64), Str(Vec<StrPart>), Id(String), Sym(&'static str), Nl, Eof }
 
 pub const KEYWORDS: &[&str] = &["fn", "struct", "enum", "const", "test", "let", "var", "if", "else", "while", "for", "in",
-    "match", "return", "fail", "try", "catch", "break", "continue", "and", "or", "not", "true", "false", "uses", "expect"];
+    "match", "return", "fail", "try", "catch", "break", "continue", "and", "or", "not", "true", "false", "uses", "expect", "use", "pub"];
 
 // Longest first.
 const SYMS: &[&str] = &["->", "=>", "==", "!=", "<=", ">=", "<<", ">>", "..", "+=", "-=", "*=", "/=", "(", ")", "[", "]", "{", "}",
-    ",", ":", ";", ".", "=", "<", ">", "+", "-", "*", "/", "%", "&", "|", "^", "!"];
+    ",", ":", ";", ".", "=", "<", ">", "+", "-", "*", "/", "%", "&", "|", "^", "!", "?"];
 
 pub fn lex(src: &str, start: Pos) -> Res<Vec<(Tok, Pos)>> {
     let c: Vec<char> = src.chars().collect();
-    let (mut i, mut line, mut col) = (0, start.line, start.col);
+    let (mut i, file, mut line, mut col) = (0, start.file, start.line, start.col);
     let mut out: Vec<(Tok, Pos)> = vec![];
     let mut depth: Vec<char> = vec![];
     'next: while i < c.len() {
         let ch = c[i];
-        let pos = Pos { line, col };
+        let pos = Pos { file, line, col };
         if ch == '\n' {
             let inside = matches!(depth.last(), Some('(') | Some('['));
             let glue = match out.last() {
                 None | Some((Tok::Nl, _)) => true,
-                Some((Tok::Sym(s), _)) => !matches!(*s, ")" | "]" | "}" | "!"),
+                Some((Tok::Sym(s), _)) => !matches!(*s, ")" | "]" | "}" | "!" | "?"),
                 Some((Tok::Id(s), _)) => matches!(s.as_str(), "and" | "or" | "not"),
                 _ => false,
             };
@@ -88,13 +92,13 @@ pub fn lex(src: &str, start: Pos) -> Res<Vec<(Tok, Pos)>> {
                     Some('"') => { i += 1; col += 1; break; }
                     Some('\\') => {
                         let e = match c.get(i + 1) { Some('n') => '\n', Some('t') => '\t', Some('r') => '\r', Some('0') => '\0', Some('"') => '"', Some('\\') => '\\', Some('{') => '{', Some('}') => '}',
-                            _ => return err(Pos { line, col }, "unknown escape; use \\n \\t \\r \\0 \\\" \\\\ \\{ or \\}") };
+                            _ => return err(Pos { file, line, col }, "unknown escape; use \\n \\t \\r \\0 \\\" \\\\ \\{ or \\}") };
                         cur.push(e); i += 2; col += 2;
                     }
                     Some('{') => {
                         if !cur.is_empty() { parts.push(StrPart::Lit(std::mem::take(&mut cur))); }
                         i += 1; col += 1;
-                        let (s, p) = (i, Pos { line, col });
+                        let (s, p) = (i, Pos { file, line, col });
                         let (mut d, mut quoted) = (1, false);
                         while i < c.len() && c[i] != '\n' {
                             match c[i] { '\\' if quoted => { i += 1; col += 1; } '"' => quoted = !quoted, '{' if !quoted => d += 1, '}' if !quoted => { d -= 1; if d == 0 { break; } } _ => {} }
@@ -128,8 +132,8 @@ pub fn lex(src: &str, start: Pos) -> Res<Vec<(Tok, Pos)>> {
         }
         return err(pos, format!("unexpected character `{ch}`"));
     }
-    if !depth.is_empty() { return err(Pos { line, col }, format!("the file ended while `{}` was still open", depth[depth.len() - 1])); }
-    out.push((Tok::Nl, Pos { line, col }));
-    out.push((Tok::Eof, Pos { line, col }));
+    if !depth.is_empty() { return err(Pos { file, line, col }, format!("the file ended while `{}` was still open", depth[depth.len() - 1])); }
+    out.push((Tok::Nl, Pos { file, line, col }));
+    out.push((Tok::Eof, Pos { file, line, col }));
     Ok(out)
 }

@@ -11,6 +11,7 @@ export async function runCodi(source, { write = (fd, text) => console.log(text) 
     },
     exit(code) { flush(1); flush(2); throw Object.assign(new Error(`exit ${code}`), { codiExit: code }); },
     clock_ms: () => performance.now(),
+    seed: () => { const r = crypto.getRandomValues(new Uint32Array(2)); return r[0] * 2 ** 20 + (r[1] >>> 12); },
     ftoa(v, p) {
       let s = String(v);
       if (/^-?\d+$/.test(s)) s += '.0';

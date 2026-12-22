@@ -1,0 +1,3 @@
+// expect: --> tests/fail/parts/broken.codi:1:26
+use parts.broken
+fn main() {}

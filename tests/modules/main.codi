@@ -1,0 +1,21 @@
+use shapes.circle
+use shop
+
+const LIMIT = 3
+
+fn area() -> Text = "mine"
+
+fn main() -> ! uses io, fs {
+    let c = circle.Circle { r: 2.0 }
+    print("area {c.area()} {circle.area(c)} {area()} pi {circle.PI}")
+    let k: circle.Kind = circle.Kind.Named("disc")
+    print(match k { Named(n) => n, Plain => "plain" })
+    var s = shop.Shop.new("corner")
+    s.add("tea", 250)
+    s.add("cake", 400)
+    s.add("tea", 300)
+    print("{s.title} {s.total()} {shop.describe(s)} {LIMIT}")
+    try shop.save(s, "/tmp/codi-modules.txt")
+    print((try read_file("/tmp/codi-modules.txt")).trim())
+    print(shop.first_of(["a", "b"]).otherwise("none"))
+}

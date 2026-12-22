@@ -1,6 +1,15 @@
 # Changelogs
 
-## Unreleased: 0.0.2, 2026-12-22
+## Unreleased: 0.0.3, 2026-12-22
+
+- Modules: `use shapes.circle` brings in `shapes/circle.codi`. Names are private unless marked `pub`.
+- Generic structs, enums and functions, with `Equal`, `Order`, `Key` and `Show` to say what a type must support.
+- `Option`, `Map`, `Set` and list helpers, written in Codi and always available. `Text?` means a value that may be missing.
+- Functions that belong to a type, as in `fn Point.moved(...)`, and `var` parameters that change the caller's value.
+- `==` works on lists, structs and enums.
+- Messages from a stopped program name the file as well as the line.
+
+## 0.0.2, not released, 2026-12-22
 
 - Memory is released automatically through reference counting. Lists share storage until one copy changes.
 - `--check-memory` reports allocations, peak use and leaks, and fails a run that leaks.

@@ -4,7 +4,7 @@
 
 Codi is GoreeCloud's planned default programming language: statically typed, compiled to native code and WebAssembly, with permissions and secrets checked by the compiler.
 
-> **Status: 0.0.2, stage-0 bootstrap compiler.** It runs real programs, but it is not ready for production. The language will change without notice. It has no networking, packages or threads yet.
+> **Status: 0.0.3, stage-0 bootstrap compiler.** It runs real programs, but it is not ready for production. The language will change without notice. It has no networking, threads or downloadable packages yet.
 
 ```codi
 fn load(path: Text) -> Text! uses fs = read_file(path)
@@ -17,6 +17,20 @@ fn main() -> ! uses io, fs {
     print("{notes.len} bytes")
 }
 ```
+
+A program can use several files, and types can be filled in later:
+
+```codi
+use shop
+
+fn main() uses io {
+    var ages: Map[Text, Int] = Map.new()
+    ages.set("Ada", 36)
+    print("{ages.get("Ada").otherwise(0)} {shop.title()}")
+}
+```
+
+[Modules and generics](docs/MODULES-AND-GENERICS.md) explains both.
 
 ## Try it
 

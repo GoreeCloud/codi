@@ -1,0 +1,4 @@
+// expect: `n` can't be changed
+fn bump(var n: Int) { n += 1 }
+fn main() { let n = 1
+    bump(var n) }

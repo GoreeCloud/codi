@@ -1,0 +1,4 @@
+pub struct Account { pub owner: Text, balance: Int }
+struct Ledger { n: Int }
+pub fn open(owner: Text) -> Account = Account { owner: owner, balance: 0 }
+fn secret_rate() -> Int = 3

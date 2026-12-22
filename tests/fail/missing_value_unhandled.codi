@@ -1,0 +1,3 @@
+// expect: `+` can't combine Option[Int] and Int
+fn main() uses io { var m: Map[Text, Int] = Map.new()
+    print(m.get("a") + 1) }

@@ -1,0 +1,2 @@
+// expect: can't tell what `K` is in `Map.new` here
+fn main() { let m = Map.new() }

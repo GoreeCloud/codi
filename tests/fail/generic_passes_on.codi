@@ -1,0 +1,3 @@
+// expect: `List.sorted` needs a type that can be put in order with <, but `T` could be anything
+fn f[T](l: List[T]) -> List[T] = l.sorted()
+fn main() {}

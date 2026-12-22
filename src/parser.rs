@@ -3,9 +3,9 @@ use crate::lexer::*;
 
 pub struct Parser<'a> { t: Vec<(Tok, Pos)>, i: usize, src: &'a [&'a str], depth: usize }
 
-pub fn parse(src: &str) -> Res<Program> {
+pub fn parse(src: &str, file: usize) -> Res<Program> {
     let lines: Vec<&str> = src.lines().collect();
-    let mut p = Parser { t: lex(src, Pos { line: 1, col: 1 })?, i: 0, src: &lines, depth: 0 };
+    let mut p = Parser { t: lex(src, Pos { file, line: 1, col: 1 })?, i: 0, src: &lines, depth: 0 };
     p.program()
 }
 
@@ -41,14 +41,23 @@ impl<'a> Parser<'a> {
             self.nl();
             let pos = self.pos();
             if matches!(self.peek(), Tok::Eof) { return Ok(g); }
+            if self.eat("use") {
+                let mut path = vec![self.lower_ident("a module name")?];
+                while self.eat(".") { path.push(self.lower_ident("a module name")?); }
+                g.uses.push((path, pos)); self.end_line()?; continue;
+            }
+            let public = self.eat("pub");
             if self.eat("fn") {
-                let name = self.lower_ident("a function name")?;
+                let mut name = self.ident("a function name")?;
+                if upper(&name) { self.want(".", "and a method name after the type")?; name = format!("{name}.{}", self.lower_ident("a method name")?); }
+                let generics = self.generics()?;
                 self.want("(", "after the function name")?;
                 let mut params = vec![];
                 while !self.is(")") {
+                    let var = self.eat("var");
                     let p = self.pos(); let n = self.lower_ident("a parameter name")?;
                     self.want(":", "and a type after the parameter name")?;
-                    params.push((n, self.ty()?, p));
+                    params.push(Param { name: n, ty: self.ty()?, pos: p, var });
                     if !self.eat(",") { break; }
                 }
                 self.want(")", "to close the parameters")?;
@@ -59,24 +68,25 @@ impl<'a> Parser<'a> {
                     let k = if ret == Type::Nothing { StmtKind::Expr(e.clone()) } else { StmtKind::Return(Some(e.clone())) };
                     vec![Stmt { pos: e.pos, kind: k }]
                 } else { self.block()? };
-                g.funcs.push(Func { name, pos, params, ret, uses, body, is_test: false });
+                g.funcs.push(Func { name, pos, generics, params, ret, uses, body, is_test: false, public });
             } else if self.eat("test") {
                 let name = match self.next() { Tok::Str(p) => match &p[..] { [StrPart::Lit(s)] => s.clone(), _ => return err(pos, "a test name can't contain `{ }`") }, _ => return err(pos, "write a name in quotes after `test`") };
                 let uses = self.uses()?;
-                g.funcs.push(Func { name, pos, params: vec![], ret: Type::Fallible(Box::new(Type::Nothing)), uses, body: self.block()?, is_test: true });
+                g.funcs.push(Func { name, pos, generics: vec![], params: vec![], ret: Type::Fallible(Box::new(Type::Nothing)), uses, body: self.block()?, is_test: true, public: false });
             } else if self.eat("struct") {
-                let name = self.type_name()?;
+                let name = self.type_name()?; let generics = self.generics()?;
                 self.want("{", "to open the struct")?;
                 let mut f = vec![];
                 loop {
                     self.nl(); if self.eat("}") { break; }
+                    let public = self.eat("pub");
                     let n = self.lower_ident("a field name")?; self.want(":", "and a type after the field name")?;
-                    f.push((n, self.ty()?));
+                    f.push(Field { name: n, ty: self.ty()?, public });
                     self.eat(",");
                 }
-                g.structs.push((name, f, pos));
+                g.types.push(TypeDef { name, pos, generics, shape: Shape::Struct(f), public });
             } else if self.eat("enum") {
-                let name = self.type_name()?;
+                let name = self.type_name()?; let generics = self.generics()?;
                 self.want("{", "to open the enum")?;
                 let mut v = vec![];
                 loop {
@@ -88,15 +98,29 @@ impl<'a> Parser<'a> {
                     self.eat(",");
                 }
                 if v.is_empty() { return err(pos, format!("enum `{name}` has no variants")); }
-                g.enums.push((name, v, pos));
+                g.types.push(TypeDef { name, pos, generics, shape: Shape::Enum(v), public });
             } else if self.eat("const") {
                 let n = self.ident("a constant name")?; self.want("=", "and a value")?;
-                g.consts.push((n, self.expr()?, pos));
+                g.consts.push((n, self.expr()?, pos, public));
             } else {
-                return hint(pos, format!("expected a declaration, found {}", self.show()), "top-level code starts with fn, struct, enum, const or test");
+                return hint(pos, format!("expected a declaration, found {}", self.show()), "top-level code starts with use, pub, fn, struct, enum, const or test");
             }
-            if !matches!(self.peek(), Tok::Nl | Tok::Eof) { return err(self.pos(), format!("expected a new line, found {}", self.show())); }
+            self.end_line()?;
         }
+    }
+    fn end_line(&self) -> Res<()> { if matches!(self.peek(), Tok::Nl | Tok::Eof) { Ok(()) } else { err(self.pos(), format!("expected a new line, found {}", self.show())) } }
+    /// `[T, K: Key, V: Order + Show]`
+    fn generics(&mut self) -> Res<Vec<Generic>> {
+        let mut g: Vec<Generic> = vec![];
+        if !self.eat("[") { return Ok(g); }
+        while !self.is("]") {
+            let p = self.pos(); let n = self.type_name()?; let mut c = vec![];
+            if g.iter().any(|x| x.0 == n) { return err(p, format!("`{n}` is listed twice")); }
+            if self.eat(":") { loop { let p = self.pos(); c.push((self.type_name()?, p)); if !self.eat("+") { break; } } }
+            g.push((n, c)); if !self.eat(",") { break; }
+        }
+        if g.is_empty() { return err(self.pos(), "name at least one type, as in [T]"); }
+        self.want("]", "to close the type names")?; Ok(g)
     }
     fn uses(&mut self) -> Res<Vec<(String, Pos)>> {
         let mut u = vec![];
@@ -109,15 +133,20 @@ impl<'a> Parser<'a> {
         Ok(s)
     }
     fn ty(&mut self) -> Res<Type> {
-        let s = self.type_name()?;
-        Ok(match s.as_str() {
+        self.depth += 1; if self.depth > 200 { return err(self.pos(), "this type is nested too deeply"); }
+        let mut s = self.ident("a type name")?;
+        if !upper(&s) { let p = self.pos(); if !self.is(".") { return err(p, format!("`{s}` must start with a capital letter")); } self.next(); s = format!("{s}.{}", self.type_name()?); }
+        let mut t = match s.as_str() {
             "Int" => Type::Int, "Float" => Type::Float, "Bool" => Type::Bool, "Text" => Type::Text, "Nothing" => Type::Nothing,
             "List" | "Secret" => {
                 self.want("[", &format!("after {s}, as in {s}[Text]"))?; let t = Box::new(self.ty()?); self.want("]", "to close the type")?;
                 if s == "List" { Type::List(t) } else { Type::Secret(t) }
             }
+            _ if self.eat("[") => { let mut a = vec![]; while !self.is("]") { a.push(self.ty()?); if !self.eat(",") { break; } } self.want("]", "to close the type")?; Type::App(s, a) }
             _ => Type::User(s),
-        })
+        };
+        while self.eat("?") { t = Type::App("Option".into(), vec![t]); }
+        self.depth -= 1; Ok(t)
     }
 
     fn block(&mut self) -> Res<Vec<Stmt>> {
@@ -206,6 +235,7 @@ impl<'a> Parser<'a> {
             if self.eat("[") { let ix = self.expr()?; self.want("]", "to close the index")?; e = Expr { pos, kind: Kind::Index(Box::new(e), Box::new(ix)) }; }
             else if self.eat(".") {
                 let n = self.ident("a field or method name")?;
+                if let (Kind::Name(m), true) = (&e.kind, upper(&n) && self.struct_body(&n)) { let name = format!("{m}.{n}"); e = Expr { pos: e.pos, kind: Kind::Struct(name, self.struct_fields()?) }; continue; }
                 e = if self.is("(") { let a = self.args()?; Expr { pos, kind: Kind::Method(Box::new(e), n, a) } } else { Expr { pos, kind: Kind::Field(Box::new(e), n) } };
             } else { return Ok(e); }
         }
@@ -221,10 +251,15 @@ impl<'a> Parser<'a> {
             _ => false,
         }
     }
+    fn struct_fields(&mut self) -> Res<Vec<(String, Expr)>> {
+        self.want("{", "to open the struct")?; let mut f = vec![];
+        loop { self.nl(); if self.eat("}") { break; } let n = self.lower_ident("a field name")?; self.want(":", "and a value after the field name")?; f.push((n, self.expr()?)); if !self.eat(",") { self.nl(); self.want("}", "to close the struct")?; break; } }
+        Ok(f)
+    }
     fn args(&mut self) -> Res<Vec<Expr>> {
         self.want("(", "to open the arguments")?;
         let mut v = vec![];
-        while !self.is(")") { v.push(self.expr()?); if !self.eat(",") { break; } }
+        while !self.is(")") { let p = self.pos(); v.push(if self.eat("var") { Expr { pos: p, kind: Kind::Var(Box::new(self.unary()?)) } } else { self.expr()? }); if !self.eat(",") { break; } }
         self.want(")", "to close the arguments")?;
         Ok(v)
     }
@@ -295,9 +330,7 @@ impl<'a> Parser<'a> {
                     self.next();
                     if self.is("(") { if upper(&s) { return hint(pos, format!("`{s}` is not a function"), "write variants with their enum, as in Shape.Circle(1.0)"); } Kind::Call(s, self.args()?) }
                     else if upper(&s) && self.struct_body(&s) {
-                        self.next(); let mut f = vec![];
-                        loop { self.nl(); if self.eat("}") { break; } let n = self.lower_ident("a field name")?; self.want(":", "and a value after the field name")?; f.push((n, self.expr()?)); if !self.eat(",") { self.nl(); self.want("}", "to close the struct")?; break; } }
-                        Kind::Struct(s, f)
+                        Kind::Struct(s, self.struct_fields()?)
                     } else { Kind::Name(s) }
                 }
             },

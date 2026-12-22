@@ -1,0 +1,3 @@
+// expect: `Map` is not a type in this file
+fn Map.size(n: Int) -> Int = n
+fn main() {}
