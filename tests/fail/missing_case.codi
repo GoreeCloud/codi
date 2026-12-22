@@ -1,0 +1,3 @@
+// expect: does not cover: Square
+enum Shape { Circle, Square }
+fn main() uses io { match Shape.Circle { Circle => print("c") } }

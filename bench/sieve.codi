@@ -1,0 +1,15 @@
+fn main() uses io {
+    let n = 5_000_000
+    var total = 0
+    for round in 0..10 {
+        var prime = [true; n + 1]
+        var i = 2
+        while i * i <= n {
+            if prime[i] { var j = i * i
+                while j <= n { prime[j] = false; j += i } }
+            i += 1
+        }
+        for k in 2..n + 1 { if prime[k] { total += k } }
+    }
+    print(total)
+}

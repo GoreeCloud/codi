@@ -1,0 +1,61 @@
+// A short tour of Codi.
+
+struct Photo { name: Text, bytes: Int, tags: List[Text] }
+
+enum Shape {
+    Circle(Float)
+    Rect(Float, Float)
+    Empty
+}
+
+// One-line functions use `=`.
+fn area(s: Shape) -> Float = match s {
+    Circle(r) => 3.14159 * r * r
+    Rect(w, h) => w * h
+    Empty => 0.0
+}
+
+// `!` marks a function that can fail. The caller has to deal with it.
+fn parse_size(line: Text) -> Int! {
+    let parts = line.split("=")
+    if parts.len != 2 { fail "expected key=value, got '{line}'" }
+    let n = try parts[1].trim().parse_int()
+    if n < 0 { fail "size can't be negative" }
+    return n
+}
+
+fn total(photos: List[Photo]) -> Int {
+    var sum = 0
+    for p in photos { sum += p.bytes }
+    return sum
+}
+
+// An expression tree: enums may contain themselves.
+enum Expr { Num(Int), Add(Expr, Expr), Mul(Expr, Expr) }
+
+fn eval(e: Expr) -> Int = match e {
+    Num(n) => n
+    Add(a, b) => eval(a) + eval(b)
+    Mul(a, b) => eval(a) * eval(b)
+}
+
+fn main() uses io {
+    let photos = [
+        Photo { name: "lake.jpg", bytes: 2_400_000, tags: ["summer", "family"] },
+        Photo { name: "cake.jpg", bytes: 1_100_000, tags: ["birthday"] },
+    ]
+    print("{photos.len} photos, {photos.total()} bytes, first tagged {photos[0].tags.join(" + ")}")
+
+    for s in [Shape.Circle(2.0), Shape.Rect(3.0, 4.5), Shape.Empty] { print("area {s.area()}") }
+
+    for line in ["size= 42", "size=lots", "nonsense"] {
+        let n = parse_size(line) catch problem {
+            print("skipped: {problem}")
+            continue
+        }
+        print("size is {n}")
+    }
+
+    let tree = Expr.Add(Expr.Num(2), Expr.Mul(Expr.Num(5), Expr.Num(8)))
+    print("2 + 5 * 8 = {eval(tree)}")
+}

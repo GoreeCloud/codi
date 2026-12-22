@@ -1,0 +1,3 @@
+// expect: `save` needs permission to read and write files, but `main` does not declare it
+fn save(t: Text) -> ! uses fs { try write_file("x", t) }
+fn main() -> ! uses io { try save("hi") }

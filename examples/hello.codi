@@ -1,0 +1,4 @@
+fn main() uses io {
+    let name = "GoreeCloud"
+    print("Hello from Codi, {name}!")
+}

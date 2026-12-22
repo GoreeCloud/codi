@@ -1,0 +1,21 @@
+// Permissions are part of the signature, and secrets can't leak by accident.
+
+struct Account { user: Text, token: Secret[Text] }
+
+fn load(path: Text) -> Account! uses fs {
+    let parts = (try read_file(path)).trim().split(":")
+    if parts.len != 2 { fail "{path} should look like user:token" }
+    return Account { user: parts[0], token: secret(parts[1]) }
+}
+
+// This function can see the account but has no permission to open the token.
+fn describe(a: Account) -> Text = "signed in as {a.user}"
+
+fn token_length(a: Account) -> Int uses secrets = expose(a.token).len
+
+fn main() -> ! uses io, fs, secrets {
+    try write_file("/tmp/codi-account.txt", "ada:correct-horse\n")
+    let a = try load("/tmp/codi-account.txt")
+    print(a.describe())
+    print("token has {a.token_length()} characters")
+}

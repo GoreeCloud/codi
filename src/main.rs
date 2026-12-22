@@ -1,0 +1,104 @@
+mod ast; mod gen; mod lexer; mod parser;
+use lexer::Error;
+use std::path::{Path, PathBuf};
+use std::process::{exit, Command};
+use std::time::Instant;
+
+const HELP: &str = "Codi 0.0.1 (stage-0 bootstrap compiler)
+
+  codi run <file>            compile and run
+  codi check <file>          check types, errors and permissions
+  codi test <file>           run the tests in a file
+  codi permissions <file>    show what a program is allowed to do, and why
+  codi build <file> [-o out] [--target native|web] [--tests]
+  codi emit-c <file>         show the generated C
+
+Set CODI_CC to choose the C compiler (default: cc; web needs clang).";
+
+fn show(file: &str, src: &str, e: &Error, kind: &str) {
+    let (l, c) = (e.pos.line, e.pos.col);
+    eprintln!("{kind}: {}\n  --> {file}:{l}:{c}", e.msg);
+    if let Some(t) = src.lines().nth(l.wrapping_sub(1)) { let pad: String = t.chars().take(c - 1).map(|x| if x == '\t' { '\t' } else { ' ' }).collect(); eprintln!("{l:4} | {t}\n     | {pad}^"); }
+    if let Some(h) = &e.hint { eprintln!("     = help: {h}"); }
+    eprintln!();
+}
+fn die(m: &str) -> ! { eprintln!("codi: {m}"); exit(2) }
+
+fn main() {
+    // Checking recurses with the source, so give it room.
+    std::thread::Builder::new().stack_size(256 << 20).spawn(cli).expect("start compiler thread").join().unwrap_or_else(|_| exit(2));
+}
+
+fn cli() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let (Some(cmd), file) = (args.first(), args.get(1)) else { println!("{HELP}"); return };
+    if matches!(cmd.as_str(), "help" | "--help" | "-h") { println!("{HELP}"); return; }
+    if matches!(cmd.as_str(), "version" | "--version") { println!("codi 0.0.1 stage-0"); return; }
+    if !["run", "check", "test", "permissions", "build", "emit-c"].contains(&cmd.as_str()) { die(&format!("unknown command `{cmd}`; try `codi help`")); }
+    let Some(file) = file else { die(&format!("`codi {cmd}` needs a file")) };
+    let src = std::fs::read_to_string(file).unwrap_or_else(|e| die(&format!("can't read {file}: {e}")));
+    let start = Instant::now();
+    let prog = parser::parse(&src).unwrap_or_else(|e| { show(file, &src, &e, "error"); exit(1) });
+    let testing = cmd == "test" || args.iter().any(|a| a == "--tests");
+    // `check` accepts files without `main`, such as libraries and test files.
+    let no_main = !prog.funcs.iter().any(|f| f.name == "main" && !f.is_test);
+    let out = gen::compile(&prog, testing || cmd == "check" && no_main).unwrap_or_else(|es| { for e in &es { show(file, &src, e, "error"); } eprintln!("{} error(s)", es.len()); exit(1) });
+    let front = start.elapsed();
+    for w in &out.gen.warnings { show(file, &src, w, "warning"); }
+    match cmd.as_str() {
+        "check" => println!("ok: {} functions, {} lines, checked in {:.2} ms", prog.funcs.len(), src.lines().count(), front.as_secs_f64() * 1e3),
+        "emit-c" => print!("{}", out.c),
+        "permissions" => permissions(file, &prog, &out.gen),
+        _ => {
+            let opt = |n: &str| args.iter().position(|a| a == n).and_then(|i| args.get(i + 1));
+            let web = match opt("--target").map(String::as_str) { None | Some("native") => false, Some("web") => true, Some(t) => die(&format!("unknown target `{t}`; use native or web")) };
+            let build = cmd == "build";
+            let stem = Path::new(file).file_stem().unwrap().to_string_lossy().to_string();
+            let dir = std::env::temp_dir().join(format!("codi-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap_or_else(|e| die(&format!("can't make a build folder: {e}")));
+            let dest = if build { opt("-o").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(if web { format!("{stem}.wasm") } else { stem })) } else { dir.join("program") };
+            let c = dir.join("program.c");
+            std::fs::write(&c, &out.c).unwrap_or_else(|e| die(&format!("can't write the build file: {e}")));
+            cc(&c, &dest, web);
+            if build {
+                let _ = std::fs::remove_dir_all(&dir);
+                if web { let js = dest.with_extension("mjs"); std::fs::write(&js, include_str!("../runtime/codi_web.mjs")).unwrap_or_else(|e| die(&e.to_string())); println!("built {} and {}", dest.display(), js.display()); } else { println!("built {}", dest.display()); }
+            } else {
+                let s = Command::new(&dest).status(); let _ = std::fs::remove_dir_all(&dir);
+                match s { Ok(s) => { if testing { println!("{} test(s) run", out.tests); } match s.code() { Some(c) => exit(c), None => die("the program was stopped by the system (possibly too much recursion)") } } Err(e) => die(&e.to_string()) }
+            }
+        }
+    }
+}
+
+fn cc(src: &Path, dest: &Path, web: bool) {
+    let name = std::env::var("CODI_CC").unwrap_or_else(|_| if web { "clang".into() } else { "cc".into() });
+    let mut c = Command::new(&name);
+    c.args(["-std=gnu11", "-O2", "-w", "-fno-strict-aliasing"]);
+    if web { c.args(["--target=wasm32", "-ffreestanding", "-nostdlib", "-mbulk-memory", "-Wl,--no-entry", "-Wl,-z,stack-size=1048576"]); }
+    c.arg(src).arg("-o").arg(dest);
+    if !web { c.arg("-lm"); }
+    match c.output() {
+        Ok(o) if o.status.success() => {}
+        Ok(o) => { eprintln!("{}", String::from_utf8_lossy(&o.stderr)); die("internal error: the generated C did not compile. This is a Codi bug, not yours.") }
+        Err(e) => die(&format!("can't start the C compiler `{name}`: {e}")),
+    }
+}
+
+fn permissions(file: &str, prog: &ast::Program, g: &gen::Gen) {
+    let Some(m) = prog.funcs.iter().find(|f| f.name == "main" && !f.is_test) else { die("this file has no `main`, so it has no permissions of its own") };
+    println!("{file} is allowed to:");
+    if m.uses.is_empty() { println!("  nothing outside its own memory"); }
+    for (u, _) in &m.uses {
+        println!("  {u:<8} {}", gen::EFFECTS.iter().find(|e| e.0 == u).unwrap().1);
+        // Shortest path from main to a built-in that needs this permission.
+        let (mut queue, mut seen) = (std::collections::VecDeque::from([vec!["main".to_string()]]), std::collections::BTreeSet::new());
+        while let Some(p) = queue.pop_front() {
+            let at = p.last().unwrap();
+            if let Some(r) = g.reach.get(at).and_then(|r| r.iter().find(|r| r.0 == *u)) { println!("           because {} -> {} (line {})", p.join(" -> "), r.1, r.2); break; }
+            if seen.insert(at.clone()) { for (n, _) in g.calls.get(at).into_iter().flatten() { let mut q = p.clone(); q.push(n.clone()); queue.push_back(q); } }
+        }
+    }
+    let no: Vec<&str> = gen::EFFECTS.iter().map(|e| e.0).filter(|e| !m.uses.iter().any(|u| u.0 == *e)).collect();
+    println!("It cannot use: {}", no.join(", "));
+}

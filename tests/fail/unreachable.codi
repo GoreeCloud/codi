@@ -1,0 +1,4 @@
+// expect: this line can never run
+fn f() -> Int { return 1
+    let x = 2 }
+fn main() {}
