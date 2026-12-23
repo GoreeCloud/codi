@@ -14,6 +14,7 @@ Evidence: `tests/run.sh`, run on Linux x86-64 on 2026-12-22.
 | Modules | Several files, private by default, loops between modules reported | `tests/modules/`, `tests/fail/module_*.codi` |
 | Generics | Checked where they are written; each use becomes its own fast code | `tests/generics.codi`, `tests/fail/generic_*.codi` |
 | Collections | Option, Map and Set, plus sorting by any rule, searching and changing lists | `std/prelude.codi`, `tests/generics.codi` |
+| Packages | Folders pinned by hash, with permissions that need agreement; repeatable builds; no network | `tests/packages.py` |
 | Interfaces | Promised by a type, checked there, and asked for by generic code; permissions included | `tests/interfaces/`, `tests/fail/if_*.codi`, `tests/fuzz.py` |
 | Functions as values | Written in place or named; they copy what they use, and can't hide a permission | `tests/closures.codi`, `tests/fail/fn_*.codi`, `tests/fuzz.py` |
 | Formatter | One layout for all code; checks its own result before writing | `tests/format/`, `tests/fuzz.py` |
@@ -27,7 +28,7 @@ Evidence: `tests/run.sh`, run on Linux x86-64 on 2026-12-22.
 
 - Reference counts are not safe to share between threads. Codi has no threads yet.
 - A program that stops on an error, such as overflow, exits without releasing memory first. The system reclaims it.
-- No downloadable packages.
+- Packages are folders on this computer. Nothing is downloaded, and there is no choosing between versions.
 - No concurrency, networking or foreign calls.
 - File permissions cover all files. They can't be limited to one folder.
 - `std.files` does not work on the web target, and has only been tested on Linux.

@@ -22,6 +22,7 @@ warn '`main` asks for `fs` but only needs `fs.read`' 'fn main() -> ! uses io, fs
 warn '`main` asks for `fs.read`, but `fs` already includes it' 'fn main() -> ! uses fs.read, fs { try write_file("x", try read_file("y")) }'
 warn '`main` lists `io` twice' 'fn main() uses io, io { print(1) }'
 for f in std/*.codi examples/*.codi examples/ucli-file/main.codi tests/files.codi tests/modules/main.codi tests/interfaces/main.codi; do $C check $f 2>&1 | grep -A1 warning; done > "$T/o"; [ ! -s "$T/o" ]; ok $? "no code here asks for more than it needs"; cat "$T/o"
+python3 tests/packages.py "${CODI_BROKEN:-150}" "${CODI_SEED:-1}" > "$T/p" 2>&1; ok $? "$(tail -1 "$T/p")"; grep -A3 FAIL "$T/p"
 python3 tests/broken.py "${CODI_BROKEN:-150}" "${CODI_SEED:-1}" > "$T/b" 2>&1; ok $? "$(tail -1 "$T/b")"; grep -A3 FAIL "$T/b"
 $C build examples/ucli-file/main.codi -o "$T/ucli-file" > /dev/null; U=${UCLI_TOOLS:-../UCLI-tools}
 if [ -d "$U/ucli" ]; then python3 tests/ucli.py "$U" "$T/ucli-file" "${CODI_UCLI:-12}" "${CODI_SEED:-1}" > "$T/u" 2>&1; ok $? "$(grep comparisons "$T/u")"; grep -A4 DIFFERENT "$T/u" | head -20; else echo "skip  comparison with Python UCLI (set UCLI_TOOLS to its folder)"; fi

@@ -1,6 +1,7 @@
-mod ast; mod format; mod gen; mod generics; mod lexer; mod parser;
+mod ast; mod format; mod gen; mod generics; mod lexer; mod package; mod parser;
 use ast::Module;
 use lexer::{Error, Pos};
+use package::{Graph, Trouble};
 use std::path::{Path, PathBuf};
 use std::process::{exit, Command};
 use std::time::Instant;
@@ -11,6 +12,7 @@ const HELP: &str = concat!("Codi ", env!("CARGO_PKG_VERSION"), " (stage-0 bootst
   codi check <file>          check types, errors and permissions
   codi test <file>           run the tests in a file
   codi format <files> [--check]   tidy the layout, or only report what would change
+  codi lock [folder] [--check]    record the exact packages in use, or check them
   codi permissions <file>    show what a program is allowed to do, and why
   codi run <file> --check-memory   also prove that all memory was released
   codi build <file> [-o out] [--target native|web] [--tests]
@@ -25,38 +27,115 @@ macro_rules! hacl { ($($f:literal),*) => { &[$(($f, include_str!(concat!("../thi
 const HACL: &[(&str, &str)] = hacl!("Hacl_Hash_SHA2.c", "Hacl_Hash_SHA2.h", "Hacl_Streaming_Types.h", "python_hacl_namespaces.h", "internal/Hacl_Hash_SHA2.h", "internal/Hacl_Streaming_Types.h",
     "include/krml/FStar_UInt128_Verified.h", "include/krml/lowstar_endianness.h", "include/krml/FStar_UInt_8_16_32_64.h", "include/krml/fstar_uint128_struct_endianness.h", "include/krml/internal/target.h", "include/krml/internal/types.h", "include/krml/internal/compat.h");
 
+/// A program's modules. `owner` says which package each one belongs to; it is empty for the program's own files
+/// when there is no package, and for the standard modules.
+struct Program { mods: Vec<Module>, owner: Vec<String>, graph: Option<Graph>, root: PathBuf }
+
+/// The folder of the package that a file belongs to: its own folder or one above it.
+fn package_of(dir: &Path, main: Option<&Path>) -> Option<PathBuf> {
+    let real = |p: &Path| std::fs::canonicalize(if p.as_os_str().is_empty() { Path::new(".") } else { p }).ok(); let mut d = dir.to_path_buf();
+    loop {
+        let f = d.join(package::FILE);
+        if f.is_file() {
+            // Someone else's package file further up, such as one left in /tmp, must not decide what this program loads.
+            #[cfg(unix)] if let (Ok(a), Some(Ok(b))) = (std::fs::metadata(&f), main.map(std::fs::metadata)) { use std::os::unix::fs::MetadataExt; if a.uid() != b.uid() { stop(&format!("{} belongs to someone else, so it was not used", f.display()), "move your program, or remove that file"); } }
+            #[cfg(not(unix))] let _ = main;
+            return Some(d);
+        }
+        real(&d)?.parent()?; d = d.join("..");
+    }
+}
+fn trouble(t: Trouble) -> ! {
+    match t { Trouble::At { file, src, error } => { show(&[Module { name: String::new(), file, src, prog: Default::default(), uses: vec![] }], &error, "error"); exit(1) } Trouble::Plain(m, h) => stop(&m, &h) }
+}
+fn stop(msg: &str, help: &str) -> ! { eprintln!("error: {msg}\n     = help: {help}\n"); exit(1) }
+
 /// The main file, the modules it uses (each one once), and the prelude.
-fn load(main: &str) -> Vec<Module> {
-    let read = |mods: &mut Vec<Module>, name: String, file: String, src: String| -> usize {
-        let i = mods.len(); let prog = parser::parse(&src, i);
-        let m = Module { name, file, src, prog: Default::default(), uses: vec![] }; mods.push(m);
-        match prog { Ok(p) => mods[i].prog = p, Err(e) => { show(mods, &e, "error"); exit(1) } } i
-    };
-    let mut mods = vec![];
+fn load(main: &str) -> Program {
     let src = std::fs::read_to_string(main).unwrap_or_else(|e| die(&format!("can't read {main}: {e}")));
-    let root = Path::new(main).parent().map(Path::to_path_buf).unwrap_or_default();
-    read(&mut mods, String::new(), main.into(), src);
-    read(&mut mods, generics::PRELUDE.into(), "std/prelude.codi".into(), include_str!("../std/prelude.codi").into());
-    // Depth first, so that a module that leads back to itself is reported with its path.
-    fn visit(i: usize, root: &Path, mods: &mut Vec<Module>, stack: &mut Vec<String>, read: &dyn Fn(&mut Vec<Module>, String, String, String) -> usize) {
-        for (path, pos) in mods[i].prog.uses.clone() {
-            let fail = |mods: &Vec<Module>, msg: String, hint: Option<String>| -> ! { show(mods, &Error { pos, msg, hint }, "error"); exit(1) };
-            let (name, short) = (path.join("."), path[path.len() - 1].clone());
-            let std = STD.iter().find(|s| s.0 == name);
-            if path[0] == "std" && std.is_none() { fail(mods, format!("there is no standard module `{name}`"), Some(format!("choose from: {}", STD.iter().map(|s| s.0).collect::<Vec<_>>().join(", ")))); }
-            if let Some(k) = stack.iter().position(|s| *s == name) { fail(mods, format!("`{name}` leads back to itself: {}", stack[k..].iter().chain([&name]).cloned().collect::<Vec<_>>().join(" -> ")), Some("move what they share into a third module".into())); }
-            if mods[i].uses.iter().any(|u| u.0 == short) { fail(mods, format!("`{short}` is already in use here"), None); }
-            mods[i].uses.push((short, name.clone()));
-            if mods.iter().any(|m| m.name == name) { continue; }
-            if let Some((_, text)) = std { let k = read(mods, name.clone(), format!("{}.codi", path.join("/")), text.to_string()); stack.push(name); visit(k, root, mods, stack, read); stack.pop(); continue; }
-            let file = root.join(path.join("/")).with_extension("codi");
-            let src = match std::fs::read_to_string(&file) { Ok(s) => s, Err(e) => fail(mods, format!("can't open the module `{name}`: {e}"), Some(format!("it should be at {}", file.display()))) };
-            let k = read(mods, name.clone(), file.display().to_string(), src);
-            stack.push(name); visit(k, root, mods, stack, read); stack.pop();
+    let dir = Path::new(main).parent().map(Path::to_path_buf).unwrap_or_default();
+    let (graph, root) = match package_of(&dir, Some(Path::new(main))) { Some(d) => { let g = package::graph(&d).unwrap_or_else(|t| trouble(t)); g.check_lock().unwrap_or_else(|t| trouble(t)); (Some(g), d) } None => (None, dir) };
+    let own = graph.as_ref().map_or(String::new(), |g| g.root.clone()); let mut p = Program { mods: vec![], owner: vec![], graph, root };
+    p.read(String::new(), main.into(), src, own);
+    p.read(generics::PRELUDE.into(), "std/prelude.codi".into(), include_str!("../std/prelude.codi").into(), String::new());
+    p.visit(0, &mut vec![]); p.check_allowed(); p
+}
+impl Program {
+    fn read(&mut self, name: String, file: String, src: String, owner: String) -> usize {
+        let i = self.mods.len(); let prog = parser::parse(&src, i);
+        self.mods.push(Module { name, file, src, prog: Default::default(), uses: vec![] }); self.owner.push(owner);
+        match prog { Ok(p) => self.mods[i].prog = p, Err(e) => { show(&self.mods, &e, "error"); exit(1) } } i
+    }
+    /// Loads what a module uses. Depth first, so that a module that leads back to itself is reported with its path.
+    fn visit(&mut self, i: usize, stack: &mut Vec<String>) {
+        for (path, pos) in self.mods[i].prog.uses.clone() {
+            let fail = |p: &Program, msg: String, hint: Option<String>| -> ! { show(&p.mods, &Error { pos, msg, hint }, "error"); exit(1) };
+            let (written, short) = (path.join("."), path[path.len() - 1].clone());
+            let std = STD.iter().find(|s| s.0 == written);
+            if path[0] == "std" && std.is_none() { fail(self, format!("there is no standard module `{written}`"), Some(format!("choose from: {}", STD.iter().map(|s| s.0).collect::<Vec<_>>().join(", ")))); }
+            // Where it comes from: its package, its path in there, and its full name.
+            let (owner, rel, name) = if std.is_some() { (String::new(), path.clone(), written.clone()) } else { self.locate(i, &path).unwrap_or_else(|(m, h)| fail(self, m, Some(h))) };
+            if let Some(k) = stack.iter().position(|s| *s == name) { fail(self, format!("`{name}` leads back to itself: {}", stack[k..].iter().chain([&name]).cloned().collect::<Vec<_>>().join(" -> ")), Some("move what they share into a third module".into())); }
+            if self.mods[i].uses.iter().any(|u| u.0 == short) { fail(self, format!("`{short}` is already in use here"), None); }
+            self.mods[i].uses.push((short, name.clone()));
+            if self.mods.iter().any(|m| m.name == name) { continue; }
+            let inside = format!("{}.codi", rel.join("/"));
+            let (file, src) = if let Some((_, text)) = std { (inside, text.to_string()) }
+                else if let Some(p) = self.graph.as_ref().filter(|g| g.root != owner).map(|g| &g.all[&owner]) {
+                    match p.files.get(&inside) { Some(s) => (format!("{owner}/{inside}"), s.clone()), None => { let all: Vec<String> = p.files.keys().filter_map(|f| f.strip_suffix(".codi")).map(|f| if f == owner { owner.clone() } else { format!("{owner}.{}", f.replace('/', ".")) }).collect(); fail(self, format!("the package `{owner}` has no module `{written}`"), Some(format!("it has: {}", all.join(", ")))) } }
+                } else {
+                    let file = self.root.join(&inside); let or = if self.graph.is_some() { format!(", or be a package listed in {}", package::FILE) } else { String::new() };
+                    match std::fs::read_to_string(&file) { Ok(s) => (file.display().to_string(), s), Err(e) => fail(self, format!("can't open the module `{written}`: {e}"), Some(format!("it should be at {}{or}", file.display()))) }
+                };
+            let k = self.read(name.clone(), file, src, owner);
+            stack.push(name); self.visit(k, stack); stack.pop();
         }
     }
-    visit(0, &root, &mut mods, &mut vec![], &read);
-    mods
+    /// What `use a.b` means in module `i`: a file of its own package, or one of a package it lists.
+    fn locate(&self, i: usize, path: &[String]) -> Result<(String, Vec<String>, String), (String, String)> {
+        let Some(g) = &self.graph else { return Ok((String::new(), path.to_vec(), path.join("."))) };
+        let me = &g.all[&self.owner[i]]; let first = &path[0];
+        let other = me.deps.iter().any(|d| d.name == *first);
+        if other && (if me.name == g.root { self.root.join(format!("{first}.codi")).exists() || self.root.join(first).exists() } else { me.files.keys().any(|f| *f == format!("{first}.codi") || f.starts_with(&format!("{first}/"))) }) { return Err((format!("`{first}` is both a package and a file or folder of `{}`", me.name), "rename the file or folder".into())); }
+        let (owner, mut rel) = if other || *first == me.name { (first.clone(), path[1..].to_vec()) } else { (me.name.clone(), path.to_vec()) };
+        // The module named like its package is the package's front door: `use kit` opens kit/kit.codi.
+        if rel.is_empty() || rel[..] == [owner.clone()] { rel = vec![owner.clone()]; let n = owner.clone(); return Ok((owner, rel, n)); }
+        let name = format!("{owner}.{}", rel.join(".")); Ok((owner, rel, name))
+    }
+    /// What each package needs, counting the packages it uses itself, and one function that needs it.
+    fn needs(&self) -> std::collections::BTreeMap<String, std::collections::BTreeMap<&'static str, String>> {
+        let Some(g) = &self.graph else { return Default::default() }; let mut n: std::collections::BTreeMap<String, std::collections::BTreeMap<&'static str, String>> = g.all.keys().map(|k| (k.clone(), Default::default())).collect();
+        for (m, o) in self.mods.iter().zip(&self.owner) { let Some(mine) = n.get_mut(o) else { continue }; for f in m.prog.funcs.iter().filter(|f| !f.is_test) { for (u, pos) in &f.uses { for p in gen::parts(u) { mine.entry(p).or_insert_with(|| format!("`{}` in {}, line {}", generics::qual(&m.name, &f.name), m.file, pos.line)); } } } }
+        fn add(g: &Graph, k: &str, n: &mut std::collections::BTreeMap<String, std::collections::BTreeMap<&'static str, String>>) { for d in &g.all[k].deps { add(g, &d.name, n); let more = n[&d.name].clone(); for (p, w) in more { n.get_mut(k).unwrap().entry(p).or_insert(w); } } }
+        add(g, &g.root, &mut n); n
+    }
+    /// A package gets only the permissions that the packages using it have agreed to.
+    fn check_allowed(&self) {
+        let Some(g) = &self.graph else { return }; let needs = self.needs(); let mut bad = false;
+        for p in g.all.values() { for d in &p.deps {
+            let may: Vec<&str> = d.allow.iter().flat_map(|a| gen::parts(a)).collect(); let extra: Vec<(&&str, &String)> = needs[&d.name].iter().filter(|(n, _)| !may.contains(*n)).collect(); if extra.is_empty() { continue; }
+            let list = |v: Vec<String>| v.join(", "); let mut all = d.allow.clone(); all.extend(extra.iter().map(|x| x.0.to_string()));
+            let msg = format!("the package `{}` needs {}, which `{}` has not allowed", d.name, list(extra.iter().map(|x| format!("`{}`", x.0)).collect()), p.name);
+            let help = format!("it is needed by {}. If that is right, write: use {} from {:?} allow {}", list(extra.iter().map(|x| x.1.clone()).collect()), d.name, d.path, all.join(", "));
+            show(&[Module { name: String::new(), file: p.file.clone(), src: p.src.clone(), prog: Default::default(), uses: vec![] }], &Error { pos: d.pos, msg, hint: Some(help) }, "error"); bad = true;
+        } }
+        if bad { exit(1) }
+    }
+}
+/// `codi lock`: records the packages in use. With `--check` it only says whether the file is up to date.
+fn lock(args: &[String]) {
+    let check = args.iter().any(|a| a == "--check"); let at = args.iter().find(|a| *a != "--check").map_or(".", String::as_str); let at = Path::new(at);
+    let dir = if at.is_dir() { at.to_path_buf() } else if at.exists() { at.parent().map(Path::to_path_buf).unwrap_or_default() } else { die(&format!("can't find {}", at.display())) };
+    let Some(d) = package_of(&dir, None) else { stop(&format!("there is no {} here or in a folder above", package::FILE), "create one that starts with `package name \"1.0.0\"`") };
+    let g = package::graph(&d).unwrap_or_else(|t| trouble(t));
+    if check { g.check_lock().unwrap_or_else(|t| trouble(t)); println!("{} is up to date", package::LOCK); return; }
+    // A file that can't be read is replaced: the new one is made from the packages themselves.
+    let old = g.locked().ok().flatten().unwrap_or_default(); let text = g.lock_text(); let f = g.lock_file();
+    if std::fs::read_to_string(&f).ok().as_ref() == Some(&text) { println!("{} is up to date", package::LOCK); return; }
+    let tmp = f.with_extension("lock-tmp"); if let Err(e) = std::fs::write(&tmp, &text).and_then(|_| std::fs::rename(&tmp, &f)) { let _ = std::fs::remove_file(&tmp); die(&format!("can't write {}: {e}", f.display())); }
+    for p in g.others() { match old.get(&p.name) { None => println!("added    {} {}", p.name, p.version), Some((v, h)) if *h != p.hash => println!("changed  {} {}", p.name, if *v == p.version { format!("{v}, same version but different code") } else { format!("{v} -> {}", p.version) }), _ => {} } }
+    for n in old.keys().filter(|n| !g.all.contains_key(*n)) { println!("removed  {n}"); }
+    println!("wrote {} with {} package(s)", package::LOCK, g.others().count());
 }
 fn show(mods: &[Module], e: &Error, kind: &str) {
     let (file, src) = (&mods[e.pos.file].file, &mods[e.pos.file].src);
@@ -80,25 +159,26 @@ fn cli() {
     let (Some(cmd), file) = (args.first(), args.get(1)) else { println!("{HELP}"); return };
     if matches!(cmd.as_str(), "help" | "--help" | "-h") { println!("{HELP}"); return; }
     if matches!(cmd.as_str(), "version" | "--version") { println!("codi {} stage-0", env!("CARGO_PKG_VERSION")); return; }
-    if !["run", "check", "test", "permissions", "build", "emit-c", "format"].contains(&cmd.as_str()) { die(&format!("unknown command `{cmd}`; try `codi help`")); }
+    if !["run", "check", "test", "permissions", "build", "emit-c", "format", "lock"].contains(&cmd.as_str()) { die(&format!("unknown command `{cmd}`; try `codi help`")); }
+    if cmd == "lock" { lock(&args[1..]); return; }
     let Some(file) = file else { die(&format!("`codi {cmd}` needs a file")) };
     if cmd == "format" { tidy(&args[1..]); return; }
     let start = Instant::now();
-    let mods = load(file);
+    let program = load(file); let mods = &program.mods;
     let prog = &mods[0].prog;
     let testing = cmd == "test" || args.iter().any(|a| a == "--tests");
     // `check` accepts files without `main`, such as libraries and test files.
     let no_main = !prog.funcs.iter().any(|f| f.name == "main" && !f.is_test);
-    let out = gen::compile(&mods, testing || cmd == "check" && no_main).unwrap_or_else(|es| { for e in &es { show(&mods, e, "error"); } eprintln!("{} error(s)", es.len()); exit(1) });
+    let out = gen::compile(mods, testing || cmd == "check" && no_main).unwrap_or_else(|es| { for e in &es { show(mods, e, "error"); } eprintln!("{} error(s)", es.len()); exit(1) });
     let front = start.elapsed();
-    for w in &out.gen.warnings { show(&mods, w, "warning"); }
+    for w in &out.gen.warnings { show(mods, w, "warning"); }
     match cmd.as_str() {
         "check" => {
             let own: Vec<&Module> = mods.iter().filter(|m| !m.name.starts_with("std.")).collect(); let files = if own.len() > 1 { format!("{} files, ", own.len()) } else { String::new() };
             println!("ok: {files}{} functions, {} lines, checked in {:.2} ms", own.iter().map(|m| m.prog.funcs.len()).sum::<usize>(), own.iter().map(|m| m.src.lines().count()).sum::<usize>(), front.as_secs_f64() * 1e3)
         }
         "emit-c" => print!("{}", out.c),
-        "permissions" => permissions(&mods, &out.gen),
+        "permissions" => { permissions(mods, &out.gen); let needs = program.needs(); if let Some(g) = program.graph.as_ref().filter(|g| g.others().next().is_some()) { println!("Packages:"); for p in g.others() { println!("  {} {} needs {}", p.name, p.version, if needs[&p.name].is_empty() { "nothing".to_string() } else { needs[&p.name].keys().copied().collect::<Vec<_>>().join(", ") }); } } }
         _ => {
             let opt = |n: &str| args.iter().position(|a| a == n).and_then(|i| args.get(i + 1));
             let web = match opt("--target").map(String::as_str) { None | Some("native") => false, Some("web") => true, Some(t) => die(&format!("unknown target `{t}`; use native or web")) };

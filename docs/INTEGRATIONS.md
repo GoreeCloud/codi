@@ -6,7 +6,7 @@ None are implemented. A compiler has no user accounts and sends no telemetry.
 | --- | --- |
 | GoreeCloud UI | Playground and documentation site; later, components that call Codi logic directly |
 | GoreeCloud Mesh | Typed service contracts that generate clients |
-| GoreeCloud Identity | Sign-in for a private package registry only; the compiler works without it |
+| GoreeCloud Identity | Sign-in for a private package registry only, if one is ever built; packages work without it |
 | Open Sync | Optional editor and playground settings; synced data types in the library |
 | Wardveil | Reads permission manifests; blocks releases that gain unapproved powers |
 | GoreeShield | `Secret` and planned `Personal` types for private data |
