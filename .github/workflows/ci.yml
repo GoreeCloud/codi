@@ -2,7 +2,15 @@ name: Codi
 on: { pull_request: {}, push: { branches: [main] } }
 permissions: { contents: read }
 jobs:
+  # `main` asks for this one check, so it stands for all the others.
   test:
+    needs: [suite, android]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: '[ "${{ needs.suite.result }} ${{ needs.android.result }}" = "success success" ]'
+  suite:
     # Phones have ARM processors, so everything is also tested on one.
     strategy: { fail-fast: false, matrix: { os: [ubuntu-24.04, ubuntu-24.04-arm] } }
     runs-on: ${{ matrix.os }}
