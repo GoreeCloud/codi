@@ -195,7 +195,11 @@ static __attribute__((noinline)) void ct_make_seed(void) {
 #ifdef __wasm__
   ct_seed = (uint64_t)ct_host_seed();
 #else
+#ifdef __ANDROID__
+  arc4random_buf(&ct_seed, sizeof ct_seed); /* getentropy needs Android 9 */
+#else
   if (getentropy(&ct_seed, sizeof ct_seed)) ct_seed = (uint64_t)time(NULL) ^ (uint64_t)(uintptr_t)&ct_seed;
+#endif
 #endif
   ct_seed = ct_fold(ct_seed ^ 0xa0761d6478bd642fULL, 0xe7037ed1a0b428dbULL) | 1;
 }
