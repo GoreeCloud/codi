@@ -1,4 +1,4 @@
-mod ast; mod format; mod gen; mod generics; mod lexer; mod library; mod package; mod parser;
+mod ast; mod format; mod gen; mod generics; mod kotlin; mod lexer; mod library; mod package; mod parser;
 use ast::Module;
 use lexer::{Error, Pos};
 use package::{Graph, Trouble};
@@ -16,11 +16,11 @@ const HELP: &str = concat!("Codi ", env!("CARGO_PKG_VERSION"), " (stage-0 bootst
   codi permissions <file>    show what a program is allowed to do, and why
   codi run <file> --check-memory   also prove that all memory was released
   codi build <file> [-o out] [--target native|web] [--tests]
-  codi build <file> --library [-o folder] [--target native|web]   make a library that C, or
-                             JavaScript and TypeScript, can call
+  codi build <file> --library [-o folder] [--target native|web|android] [--kotlin package]
+                             make a library that C, JavaScript, TypeScript or Kotlin can call
   codi emit-c <file>         show the generated C
 
-Set CODI_CC to choose the C compiler (default: cc; web needs clang).");
+Set CODI_CC to choose the C compiler (default: cc; web needs clang). Android needs Google's NDK.");
 
 /// Standard modules, brought in with `use`.
 const STD: &[(&str, &str)] = &[("std.files", include_str!("../std/files.codi")), ("std.json", include_str!("../std/json.codi"))];
@@ -173,9 +173,12 @@ fn cli() {
     let no_main = !prog.funcs.iter().any(|f| f.name == "main" && !f.is_test);
     let library = args.iter().any(|a| a == "--library").then(|| {
         if !matches!(cmd.as_str(), "build" | "emit-c") || testing { die("`--library` goes with `codi build`, without `--tests`"); }
-        let n = Path::new(file).file_stem().unwrap().to_string_lossy().to_string(); if !n.starts_with(|c: char| c.is_ascii_lowercase()) || !n.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') { stop(&format!("a library can't be called `{n}`"), "name the file with small letters, digits and _, because C functions will start with it"); } n
+        let n = Path::new(file).file_stem().unwrap().to_string_lossy().to_string(); if !n.starts_with(|c: char| c.is_ascii_lowercase()) || !n.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') { stop(&format!("a library can't be called `{n}`"), "name the file with small letters, digits and _, because C functions will start with it"); }
+        let kotlin = args.iter().position(|a| a == "--kotlin").map(|i| args.get(i + 1).cloned().unwrap_or_else(|| die("`--kotlin` needs the name of a package, such as com.example.notes")));
+        if let Some(p) = &kotlin { if let Err(e) = kotlin::check_package(p) { stop(&e, "use names of letters and digits with dots between them, such as com.example.notes"); } }
+        library::Lib { name: n, kotlin }
     });
-    let out = gen::compile(mods, library.is_none() && (testing || matches!(cmd.as_str(), "check" | "permissions") && no_main), library.as_deref()).unwrap_or_else(|es| { for e in &es { show(mods, e, "error"); } eprintln!("{} error(s)", es.len()); exit(1) });
+    let out = gen::compile(mods, library.is_none() && (testing || matches!(cmd.as_str(), "check" | "permissions") && no_main), library.as_ref()).unwrap_or_else(|es| { for e in &es { show(mods, e, "error"); } eprintln!("{} error(s)", es.len()); exit(1) });
     let front = start.elapsed();
     for w in &out.gen.warnings { show(mods, w, "warning"); }
     match cmd.as_str() {
@@ -187,7 +190,8 @@ fn cli() {
         "permissions" => { permissions(mods, &out.gen); let needs = program.needs(); if let Some(g) = program.graph.as_ref().filter(|g| g.others().next().is_some()) { println!("Packages:"); for p in g.others() { println!("  {} {} needs {}", p.name, p.version, if needs[&p.name].is_empty() { "nothing".to_string() } else { needs[&p.name].keys().copied().collect::<Vec<_>>().join(", ") }); } } }
         _ => {
             let opt = |n: &str| args.iter().position(|a| a == n).and_then(|i| args.get(i + 1));
-            let web = match opt("--target").map(String::as_str) { None | Some("native") => false, Some("web") => true, Some(t) => die(&format!("unknown target `{t}`; use native or web")) };
+            let target = opt("--target").map_or("native", String::as_str); let web = match target { "native" => false, "web" => true, "android" if library.is_some() => false, "android" => die("`--target android` goes with `--library`; an Android app calls Codi code through one"), t => die(&format!("unknown target `{t}`; use native, web or android")) };
+            if args.iter().any(|a| a == "--kotlin") && (web || library.is_none()) { die("`--kotlin` goes with `--library`, for native or android") }
             let build = cmd == "build";
             let stem = Path::new(file).file_stem().unwrap().to_string_lossy().to_string();
             let dir = std::env::temp_dir().join(format!("codi-{}", std::process::id()));
@@ -195,7 +199,7 @@ fn cli() {
             let dest = if build { opt("-o").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(if web { format!("{stem}.wasm") } else { stem })) } else { dir.join("program") };
             let c = dir.join("program.c");
             std::fs::write(&c, &out.c).unwrap_or_else(|e| die(&format!("can't write the build file: {e}")));
-            if let Some(n) = &library { let r = if web { make_web_library } else { make_library }(n, &dir, &out, opt("-o").map_or(".", String::as_str), args.iter().any(|a| a == "--check-memory")); let _ = std::fs::remove_dir_all(&dir); r.unwrap_or_else(|e| die(&e)); return; }
+            if let Some(l) = &library { let r = if web { make_web_library } else if target == "android" { make_android_library } else { make_library }(&l.name, &dir, &out, opt("-o").map_or(".", String::as_str), args.iter().any(|a| a == "--check-memory")); let _ = std::fs::remove_dir_all(&dir); r.unwrap_or_else(|e| die(&e)); return; }
             let hacl = if out.sha && !web { let h = dir.join("hacl"); for (f, text) in HACL { let p = h.join(f); std::fs::create_dir_all(p.parent().unwrap()).and_then(|_| std::fs::write(&p, text)).unwrap_or_else(|e| die(&format!("can't write the build file: {e}"))); } Some(h) } else { None };
             cc(&c, &dest, web, hacl.as_deref(), args.iter().any(|a| a == "--check-memory"));
             if build {
@@ -246,12 +250,20 @@ fn cc(src: &Path, dest: &Path, web: bool, hacl: Option<&Path>, check_memory: boo
     }
 }
 
-/// Builds libNAME.so, libNAME.a and NAME.h. Only exported functions can be seen from outside, so two libraries get along.
-fn make_library(name: &str, dir: &Path, out: &gen::Output, to: &str, check_memory: bool) -> Result<(), String> {
-    let to = Path::new(to); std::fs::create_dir_all(to).map_err(|e| format!("can't make the folder {}: {e}", to.display()))?; let bad = |e: std::io::Error| format!("can't write the build file: {e}");
-    let cc = std::env::var("CODI_CC").unwrap_or_else(|_| "cc".into()); let ar = std::env::var("CODI_AR").unwrap_or_else(|_| "ar".into()); let flags = std::env::var("CODI_CFLAGS").unwrap_or_default();
-    let run = |mut c: Command, what: &str| match c.output() { Ok(o) if o.status.success() => Ok(()), Ok(o) => Err(format!("{}\n{what} failed", String::from_utf8_lossy(&o.stderr))), Err(e) => Err(format!("can't start `{}`: {e}", c.get_program().to_string_lossy())) };
-    let compile = |src: &Path, obj: &Path, more: &[&Path]| { let mut c = Command::new(&cc); c.args(["-std=gnu11", "-O2", "-w", "-fno-strict-aliasing", "-fPIC", "-fvisibility=hidden"]).args(flags.split_whitespace()); if check_memory { c.arg("-DCT_CHECK_MEMORY"); } for m in more { c.arg("-I").arg(m); } c.arg("-c").arg(src).arg("-o").arg(obj); run(c, "compiling the library") };
+fn folder(p: &Path) -> Result<(), String> { std::fs::create_dir_all(p).map_err(|e| format!("can't make the folder {}: {e}", p.display())) }
+fn put(p: &Path, text: &str) -> Result<(), String> { std::fs::write(p, text).map_err(|e| format!("can't write {}: {e}", p.display())) }
+fn run(mut c: Command, what: &str) -> Result<(), String> {
+    match c.output() { Ok(o) if o.status.success() => Ok(()), Ok(o) => Err(format!("{}\n{what} failed", String::from_utf8_lossy(&o.stderr))), Err(e) => Err(format!("can't start `{}`: {e}", c.get_program().to_string_lossy())) }
+}
+/// The Kotlin file, if there is one.
+fn put_kotlin(out: &gen::Output, to: &Path) -> Result<String, String> {
+    let Some((name, text)) = &out.faces.kt else { return Ok(String::new()) }; let p = to.join(name); put(&p, text)?; Ok(format!(" and {}", p.display()))
+}
+
+/// Compiles a library to object files with a C compiler and its flags. Only exported functions can be seen from outside.
+fn objects(name: &str, dir: &Path, out: &gen::Output, cc: &Path, flags: &[&str], check_memory: bool) -> Result<Vec<PathBuf>, String> {
+    let bad = |e: std::io::Error| format!("can't write the build file: {e}");
+    let compile = |src: &Path, obj: &Path, more: &[&Path]| { let mut c = Command::new(cc); c.args(["-std=gnu11", "-O2", "-w", "-fno-strict-aliasing", "-fPIC", "-fvisibility=hidden"]).args(flags); if check_memory { c.arg("-DCT_CHECK_MEMORY"); } for m in more { c.arg("-I").arg(m); } c.arg("-c").arg(src).arg("-o").arg(obj); run(c, "compiling the library") };
     let mut objs = vec![dir.join(format!("{name}.o"))]; let h = dir.join("hacl"); let inc = h.join("include");
     if out.sha {
         for (f, text) in HACL { let p = h.join(f); std::fs::create_dir_all(p.parent().unwrap()).and_then(|_| std::fs::write(&p, text)).map_err(bad)?; }
@@ -259,22 +271,56 @@ fn make_library(name: &str, dir: &Path, out: &gen::Output, to: &str, check_memor
         let mut names = String::new(); for b in ["224", "256", "384", "512"] { for f in ["malloc", "copy", "reset", "update", "digest", "free", "hash"] { names += &format!("#define Hacl_Hash_SHA2_{f}_{b} {name}_hacl_{f}_{b}\n"); } for f in ["init", "update_nblocks", "update_last", "finish"] { names += &format!("#define Hacl_Hash_SHA2_sha{b}_{f} {name}_hacl_sha{b}_{f}\n"); } }
         std::fs::write(h.join("python_hacl_namespaces.h"), names).map_err(bad)?; let o = dir.join(format!("{name}_sha2.o")); compile(&h.join("Hacl_Hash_SHA2.c"), &o, &[&h, &inc])?; objs.push(o);
     }
-    let more: Vec<&Path> = if out.sha { vec![&h, &inc] } else { vec![] }; compile(&dir.join("program.c"), &objs[0], &more)?;
-    let (so, a, head) = (to.join(format!("lib{name}.so")), to.join(format!("lib{name}.a")), to.join(format!("{name}.h")));
-    let mut c = Command::new(&cc); c.arg("-shared").args(flags.split_whitespace()); if !cfg!(target_os = "macos") { c.arg(format!("-Wl,-soname,lib{name}.so")); } c.args(&objs).arg("-o").arg(&so).args(["-lm", "-pthread"]); run(c, "linking the library")?;
+    let more: Vec<&Path> = if out.sha { vec![&h, &inc] } else { vec![] }; compile(&dir.join("program.c"), &objs[0], &more)?; Ok(objs)
+}
+
+/// Builds libNAME.so, libNAME.a and NAME.h, and NAME.kt if asked.
+fn make_library(name: &str, dir: &Path, out: &gen::Output, to: &str, check_memory: bool) -> Result<(), String> {
+    let to = Path::new(to); folder(to)?; let cc = std::env::var("CODI_CC").unwrap_or_else(|_| "cc".into()); let ar = std::env::var("CODI_AR").unwrap_or_else(|_| "ar".into()); let flags = std::env::var("CODI_CFLAGS").unwrap_or_default(); let flags: Vec<&str> = flags.split_whitespace().collect();
+    let objs = objects(name, dir, out, Path::new(&cc), &flags, check_memory)?; let (so, a, head) = (to.join(format!("lib{name}.so")), to.join(format!("lib{name}.a")), to.join(format!("{name}.h")));
+    let mut c = Command::new(&cc); c.arg("-shared").args(&flags); if !cfg!(target_os = "macos") { c.arg(format!("-Wl,-soname,lib{name}.so")); } c.args(&objs).arg("-o").arg(&so).args(["-lm", "-pthread"]); run(c, "linking the library")?;
     let _ = std::fs::remove_file(&a); let mut c = Command::new(&ar); c.arg("rcs").arg(&a).args(&objs); run(c, "packing the library")?;
-    std::fs::write(&head, &out.faces.c).map_err(|e| format!("can't write {}: {e}", head.display()))?; println!("built {}, {} and {}", so.display(), a.display(), head.display()); Ok(())
+    put(&head, &out.faces.c)?; let kt = put_kotlin(out, to)?; println!("built {}, {}{} {}{kt}", so.display(), a.display(), if kt.is_empty() { " and" } else { "," }, head.display()); Ok(())
+}
+
+/// The oldest Android that the library starts on: 7.0.
+const ANDROID: u32 = 24;
+/// Folder names that Android expects, with the compiler's name for each processor.
+const ABIS: &[(&str, &str)] = &[("arm64-v8a", "aarch64-linux-android"), ("x86_64", "x86_64-linux-android")];
+
+/// Finds clang in the Android NDK: where the usual variables say, or the newest one in the Android SDK.
+fn ndk() -> Result<PathBuf, String> {
+    let var = |n: &str| std::env::var_os(n).filter(|v| !v.is_empty()).map(PathBuf::from); let clang = |ndk: &Path| std::fs::read_dir(ndk.join("toolchains/llvm/prebuilt")).ok()?.flatten().map(|d| d.path().join("bin/clang")).find(|p| p.is_file());
+    for n in ["ANDROID_NDK_HOME", "ANDROID_NDK_ROOT", "ANDROID_NDK"] { if let Some(p) = var(n) { return clang(&p).ok_or(format!("{n} is {}, but there is no NDK with clang in it", p.display())) } }
+    let mut sdks: Vec<PathBuf> = ["ANDROID_HOME", "ANDROID_SDK_ROOT"].iter().filter_map(|n| var(n)).collect(); if let Some(h) = var("HOME") { sdks.push(h.join("Android/Sdk")); sdks.push(h.join("Library/Android/sdk")); }
+    for s in sdks {
+        let mut all: Vec<(Vec<u64>, PathBuf)> = std::fs::read_dir(s.join("ndk")).into_iter().flatten().flatten().map(|d| (d.file_name().to_string_lossy().split('.').map(|x| x.parse().unwrap_or(0)).collect(), d.path())).collect(); all.sort();
+        if let Some(c) = all.iter().rev().find_map(|x| clang(&x.1)) { return Ok(c) }
+    }
+    Err("can't find the Android NDK, which holds the C compiler for Android\nhelp: install it with Android Studio's SDK Manager, or set ANDROID_NDK_HOME to its folder".into())
+}
+
+/// Builds jniLibs/ABI/libNAME.so for phones and the emulator, NAME.h, and NAME.kt if asked.
+fn make_android_library(name: &str, dir: &Path, out: &gen::Output, to: &str, check_memory: bool) -> Result<(), String> {
+    let cc = ndk()?; let to = Path::new(to); let mut made = vec![]; let more = std::env::var("CODI_CFLAGS").unwrap_or_default();
+    for (abi, cpu) in ABIS {
+        let at = to.join("jniLibs").join(abi); folder(&at)?; let so = at.join(format!("lib{name}.so")); let target = format!("--target={cpu}{ANDROID}"); let mut flags = vec![target.as_str()]; flags.extend(more.split_whitespace());
+        let objs = objects(name, dir, out, &cc, &flags, check_memory)?;
+        // Newer phones use memory pages of 16 KB, and refuse a library that is laid out for smaller ones.
+        let mut c = Command::new(&cc); c.args(&flags).arg("-shared").arg(format!("-Wl,-soname,lib{name}.so")).args(["-Wl,-z,max-page-size=16384", "-Wl,--no-undefined", "-Wl,-s"]).args(&objs).arg("-o").arg(&so).args(["-lm", "-llog"]); run(c, "linking the library")?; made.push(so.display().to_string());
+    }
+    let head = to.join(format!("{name}.h")); put(&head, &out.faces.c)?; let kt = put_kotlin(out, to)?; println!("built {}{} {}{kt}", made.join(", "), if kt.is_empty() { " and" } else { "," }, head.display()); Ok(())
 }
 
 /// Builds NAME.wasm, NAME.mjs and NAME.d.mts, for browsers and Node.
 fn make_web_library(name: &str, dir: &Path, out: &gen::Output, to: &str, check_memory: bool) -> Result<(), String> {
-    let to = Path::new(to); std::fs::create_dir_all(to).map_err(|e| format!("can't make the folder {}: {e}", to.display()))?;
+    let to = Path::new(to); folder(to)?;
     let cc = std::env::var("CODI_CC").unwrap_or_else(|_| "clang".into()); let file = |e: &str| to.join(format!("{name}.{e}")); let mut c = Command::new(&cc);
     // The stack comes first in memory, so one that grows too large hits the edge instead of the program's data.
     c.args(["-std=gnu11", "-O2", "-w", "-fno-strict-aliasing", "--target=wasm32", "-ffreestanding", "-nostdlib", "-mbulk-memory", "-fvisibility=hidden", "-Wl,--no-entry", "-Wl,--export-dynamic", "-Wl,--export=__stack_pointer", "-Wl,-z,stack-size=1048576", "-Wl,--stack-first"]);
     if check_memory { c.arg("-DCT_CHECK_MEMORY"); } c.args(std::env::var("CODI_CFLAGS").unwrap_or_default().split_whitespace()).arg(dir.join("program.c")).arg("-o").arg(file("wasm"));
     match c.output() { Ok(o) if o.status.success() => {} Ok(o) => return Err(format!("{}\ncompiling the library failed", String::from_utf8_lossy(&o.stderr))), Err(e) => return Err(format!("can't start `{cc}`: {e}")) }
-    for (e, text) in [("mjs", &out.faces.js), ("d.mts", &out.faces.ts)] { std::fs::write(file(e), text).map_err(|x| format!("can't write {}: {x}", file(e).display()))?; }
+    for (e, text) in [("mjs", &out.faces.js), ("d.mts", &out.faces.ts)] { put(&file(e), text)?; }
     println!("built {}, {} and {}", file("wasm").display(), file("mjs").display(), file("d.mts").display()); Ok(())
 }
 

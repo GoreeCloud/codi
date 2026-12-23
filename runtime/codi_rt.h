@@ -46,7 +46,21 @@ __int128 __multi3(__int128 a, __int128 b) {
 #include <errno.h>
 #include <unistd.h>
 static int ct_argc; static char **ct_argv;
+#if defined(__ANDROID__) && defined(CT_LIBRARY)
+/* An Android app has nowhere to print, so lines go to the system's log under the library's name. Long ones are cut between
+   characters, because the log has room for about 4000 bytes in each entry. */
+#include <android/log.h>
+static void ct_host_write(int fd, const char *p, int64_t len) {
+  static char line[2][3001]; static int n[2]; int e = fd == 2;
+  for (int64_t i = 0; i <= len; i++) {
+    bool end = i < len && p[i] == '\n'; if (i == len && !end) break;
+    if (end || (n[e] > 2990 && (p[i] & 0xC0) != 0x80)) { line[e][n[e]] = 0; __android_log_write(e ? ANDROID_LOG_ERROR : ANDROID_LOG_INFO, CT_LIBRARY, line[e]); n[e] = 0; if (end) continue; }
+    if (n[e] < 3000) line[e][n[e]++] = p[i] ? p[i] : ' ';
+  }
+}
+#else
 static void ct_host_write(int fd, const char *p, int64_t len) { fwrite(p, 1, (size_t)len, fd == 2 ? stderr : stdout); }
+#endif
 __attribute__((noreturn)) static void ct_host_exit(int code) { fflush(stdout); exit(code); }
 #endif
 
