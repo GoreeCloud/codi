@@ -68,7 +68,7 @@ pub struct Gen {
     pub calls: BTreeMap<String, Vec<(String, usize)>>, pub reach: BTreeMap<String, Vec<(String, String, usize)>>,
     pub warnings: Vec<Error>,
 }
-pub struct Output { pub c: String, /** The C header of a library. */ pub header: String, pub gen: Gen, pub tests: usize, pub sha: bool }
+pub struct Output { pub c: String, /** What other languages see of a library. */ pub faces: crate::library::Faces, pub gen: Gen, pub tests: usize, pub sha: bool }
 
 pub fn cstr(s: &str) -> String {
     let mut o = String::from("\"");
@@ -115,7 +115,7 @@ pub fn compile(mods: &[Module], tests: bool, library: Option<&str>) -> Result<Ou
     g.warnings.truncate(warned);
     for (head, body) in &g.lambdas { protos.push_str(head); bodies.push_str(body); }
     if !errs.is_empty() { errs.sort_by_key(|e| (e.pos.file, e.pos.line, e.pos.col)); return Err(errs); }
-    let (exports, header) = crate::library::write(&mut g, &mods[0], library).map_err(|e| vec![e])?;
+    let (exports, faces) = crate::library::write(&mut g, &mods[0], library).map_err(|e| vec![e])?;
     let entry = if library.is_some() { exports } else if tests {
         format!("static int ct_test(const char *name, ty_FN r) {{\n  int64_t n = 0; while (name[n]) n++;\n  ct_text parts[4] = {{ r.e ? CT_T(\"FAIL  \") : CT_T(\"ok    \"), {{ name, n, 0 }}, r.e ? CT_T(\"\\n        \") : CT_T(\"\"), r.e ? *r.e : CT_T(\"\") }};\n  CT_CLEAN(drop_T) ct_text t = ct_cat(4, parts); ct_print(t); if (!r.e) return 0; CT_CLEAN(drop_T) ct_text e = ct_take_error(r.e); return 1;\n}}\n#ifdef __wasm__\n__attribute__((export_name(\"codi_main\")))\n#endif\nint main(int argc, char **argv) {{\n#ifndef __wasm__\n  ct_argc = argc; ct_argv = argv;\n#endif\n  int failed = 0;\n{test_calls}  ct_memory_report(); ct_host_exit(failed ? 1 : 0);\n}}\n")
     } else {
@@ -131,7 +131,7 @@ pub fn compile(mods: &[Module], tests: bool, library: Option<&str>) -> Result<Ou
     let sys = if g.sys.is_empty() { String::new() } else { g.sys.iter().map(|s| format!("#define CT_USE_{s}\n")).collect::<String>() + include_str!("../runtime/codi_sys.h") };
     let types = match g.emit_types() { Ok(t) => t, Err(e) => return Err(vec![e]) };
     let files: Vec<String> = mods.iter().map(|m| cstr(&m.file)).collect();
-    Ok(Output { header, c: format!("{}#define CT_FILES {}\n{}\n{types}\n{sys}\n{protos}\n{bodies}\n{entry}", if library.is_some() { "#define CT_LIBRARY\n" } else { "" }, files.join(", "), include_str!("../runtime/codi_rt.h")), sha: g.sys.contains("rt_sha256"), gen: g, tests: ntests })
+    Ok(Output { faces, c: format!("{}#define CT_FILES {}\n{}\n{types}\n{sys}\n{protos}\n{bodies}\n{entry}", if library.is_some() { "#define CT_LIBRARY\n" } else { "" }, files.join(", "), include_str!("../runtime/codi_rt.h")), sha: g.sys.contains("rt_sha256"), gen: g, tests: ntests })
 }
 
 pub const BUILTINS: &[&str] = &["print", "print_error", "clock_ms", "read_file", "write_file", "sqrt", "to_float", "to_int", "text", "secret", "expose", "wrap_add", "wrap_mul"];

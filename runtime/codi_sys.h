@@ -28,7 +28,9 @@ static ty_LT rt_env(ct_text name) {
 #ifdef CT_USE_rt_read_line
 static ty_LT rt_read_line(void) {
   ty_LT r = { 0 };
-#ifndef __wasm__
+#ifdef __wasm__
+  int n = ct_host_input_take(1); if (n >= 0) { ct_text t = ct_new_text(n, n); ct_host_input_copy(t.o->d); push_LT(&r, t); }
+#else
   fflush(stdout); ct_text t = ct_new_text(0, 64); int c; bool any = false;
   while ((c = getc(stdin)) != EOF) { any = true; if (c == '\n') break; char b = (char)c; ct_append(&t, (ct_text){ &b, 1, 0 }); }
   if (any) push_LT(&r, t); else drop_T(&t);
@@ -40,7 +42,8 @@ static ty_LT rt_read_line(void) {
 static ty_FT rt_read_input(void) {
   ty_FT r = { 0 };
 #ifdef __wasm__
-  r.e = ct_fail(CT_T("typed input is not available on the web target"));
+  int n = ct_host_input_take(0);
+  if (n < 0) r.e = ct_fail(CT_T("this page gave the program no typed input")); else { r.v = ct_new_text(n, n); ct_host_input_copy(r.v.o->d); }
 #else
   fflush(stdout); r.v = ct_new_text(0, 4096); char b[4096]; size_t n;
   while ((n = fread(b, 1, sizeof b, stdin)) > 0) ct_append(&r.v, (ct_text){ b, (int64_t)n, 0 });

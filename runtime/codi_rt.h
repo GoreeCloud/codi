@@ -22,6 +22,9 @@ IMPORT("clock_ms") double ct_host_clock(void);
 IMPORT("number") double ct_host_number(const char *p, int len);
 IMPORT("seed") double ct_host_seed(void);
 IMPORT("ftoa") int ct_host_ftoa(double v, char *out);
+IMPORT("input_take") int ct_host_input_take(int line);
+IMPORT("input_copy") void ct_host_input_copy(char *out);
+IMPORT("stop") __attribute__((noreturn)) void ct_host_stop(const char *why, int len);
 extern unsigned char __heap_base;
 static uintptr_t ct_top;
 void *memcpy(void *d, const void *s, size_t n) { __asm__("local.get %0\nlocal.get %1\nlocal.get %2\nmemory.copy 0, 0" :: "r"(d), "r"(s), "r"(n)); return d; }
@@ -59,14 +62,28 @@ static const char *const ct_files[] = { CT_FILES };
 /* `at` holds the file number and the line. */
 #ifdef CT_LIBRARY
 /* In a library the caller goes on: the reason is kept, and the exported function that was called returns. */
+static char ct_why[400]; static int ct_why_len;
+static int ct_len(const char *s) { int n = 0; while (s[n]) n++; return n; }
+#ifdef __wasm__
+/* On the web the host throws an exception, and JavaScript puts the stack back. There are no threads, so no lock. */
+#define CT_LOCK() ((void)0)
+#define CT_UNLOCK() ((void)0)
+#define CT_CAUGHT() 0
+#define CT_LEAVE() ct_host_stop(ct_why, ct_why_len)
+#else
 #include <setjmp.h>
 #include <pthread.h>
-static pthread_mutex_t ct_lock = PTHREAD_MUTEX_INITIALIZER; static jmp_buf ct_stop; static char ct_why[400]; static int ct_why_len;
+static pthread_mutex_t ct_lock = PTHREAD_MUTEX_INITIALIZER; static jmp_buf ct_stop;
+#define CT_LOCK() pthread_mutex_lock(&ct_lock)
+#define CT_UNLOCK() pthread_mutex_unlock(&ct_lock)
+#define CT_CAUGHT() _setjmp(ct_stop)
+#define CT_LEAVE() _longjmp(ct_stop, 1)
+#endif
 static void ct_say(const char *s, int n) { while (n-- > 0 && ct_why_len < (int)sizeof ct_why) ct_why[ct_why_len++] = *s++; }
 CT_COLD static void ct_trap(const char *what, int at) {
   char b[24]; int n = ct_itoa(at & 0xfffff, b); ct_why_len = 0;
-  if (at) { const char *f = ct_files[at >> 20]; ct_say("stopped at ", 11); ct_say(f, (int)strlen(f)); ct_say(", line ", 7); ct_say(b, n); ct_say(": ", 2); }
-  ct_say(what, (int)strlen(what)); _longjmp(ct_stop, 1);
+  if (at) { const char *f = ct_files[at >> 20]; ct_say("stopped at ", 11); ct_say(f, ct_len(f)); ct_say(", line ", 7); ct_say(b, n); ct_say(": ", 2); }
+  ct_say(what, ct_len(what)); CT_LEAVE();
 }
 #else
 CT_COLD static void ct_trap(const char *what, int at) {

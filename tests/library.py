@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Builds Codi libraries and calls them from C, C++ and Python. Usage: tests/library.py"""
-import ctypes as c, hashlib, os, shutil, subprocess, sys, tempfile, threading
+"""Builds Codi libraries and calls them from C, C++, Python, JavaScript, TypeScript and a web page. Usage: tests/library.py"""
+import ctypes as c, hashlib, http.server, json, os, re, shutil, subprocess, sys, tempfile, threading
 from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent; CODI = ROOT / 'target/release/codi'; SRC = 'tests/library/notes.codi'
 done = bad = 0
@@ -13,7 +13,7 @@ def run(*a, **env):
     except subprocess.TimeoutExpired: return subprocess.CompletedProcess(a, 99, '', 'no answer after 120 seconds')
 def build(to, src=SRC, *more, **env): r = run(CODI, 'build', src, '--library', '-o', to, *more, **env); ok(r.returncode == 0, f'builds {src}', r); return r
 
-with tempfile.TemporaryDirectory() as t:
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t:
     t = Path(t); want = (ROOT / 'tests/library/expected.txt').read_text(); probe = t / 'probe.c'; probe.write_text('int main(void) { return 0; }\n')
     SAN = '-fsanitize=address,undefined -fno-sanitize-recover=all -O1'; TSAN = '-fsanitize=thread -O1'
     for name, cc, use, lang, flags in (('C', 'gcc', 'gcc', 'c', ''), ('C, address sanitizer', 'gcc', 'gcc', 'c', SAN), ('C, thread sanitizer', 'gcc', 'gcc', 'c', TSAN), ('C++ with clang', 'clang', 'clang++', 'c++', '')):
@@ -46,8 +46,56 @@ with tempfile.TemporaryDirectory() as t:
     r = run('gcc', '-I', two, t / 'two.c', two / 'libnotes.a', two / 'libother.a', '-lm', '-pthread', '-o', t / 'two.out'); ok(r.returncode == 0, 'two libraries link together', r.stderr); r = run(t / 'two.out'); ok(r.stdout == '3 4', 'and both work', r)
     x, y = t / 'x', t / 'y'; build(x); build(y); ok(all((x / n).read_bytes() == (y / n).read_bytes() for n in ('libnotes.so', 'libnotes.a', 'notes.h')), 'building twice gives the same files')
 
-    r = run(CODI, 'permissions', SRC); ok('as a library, is allowed to:' in r.stdout and 'fs.read' in r.stdout and 'It cannot use: io, fs.write' in r.stdout, 'permissions work for a library', r)
+    r = run(CODI, 'permissions', SRC); ok('as a library, is allowed to:' in r.stdout and 'fs.read' in r.stdout and 'because say -> print' in r.stdout and 'It cannot use: fs.write, clock' in r.stdout, 'permissions work for a library', r)
     for n, s, w in (('Bad-Name.codi', 'export fn f() {}\n', "a library can't be called `Bad-Name`"), ('none.codi', 'fn f() {}\n', 'this file exports nothing')):
         (t / n).write_text(s); r = run(CODI, 'build', t / n, '--library', '-o', t / 'no'); ok(r.returncode == 1 and w in r.stderr and 'help:' in r.stderr, f'refused: {w}', r)
-    r = run(CODI, 'build', SRC, '--library', '--target', 'web'); ok(r.returncode == 2 and 'not possible yet' in r.stderr, 'no web library yet', r)
+
+    # The web: Node, TypeScript's checker, and a page in Chrome.
+    w = t / 'web'; build(w, SRC, '--target', 'web', '--check-memory'); [shutil.copy(ROOT / 'tests/library' / f, w / g) for f, g in (('use.mjs', 'use.mjs'), ('use.ts', 'use.mts'))]
+    (w / 'node.mjs').write_text('''import * as lib from './notes.mjs'; import { test } from './use.mjs';
+const all = [], make = WebAssembly.instantiate; WebAssembly.instantiate = async (...a) => { const r = await make(...a); all.push((r.instance ?? r).exports); return r; };
+const r = await test(lib, (o) => lib.load(undefined, o)); const n = await lib.load(), x = all.at(-1);
+for (let i = 0; i < 20000; i++) { const b = n.Book.parse(`t${i}\\nline`); b.addLine('more'); b.line(0); try { n.number('x'); } catch {} b.free(); } const live = Number(x.notes_blocks()), size = x.memory.buffer.byteLength;
+let forgotten = 0; if (globalThis.gc) { for (let i = 0; i < 500; i++) n.Book.new('left'); forgotten = Number(x.notes_blocks()); for (let i = 0; i < 20 && Number(x.notes_blocks()); i++) { gc(); await new Promise((f) => setTimeout(f, 10)); } }
+console.log(JSON.stringify({ ...r, live, size, forgotten, left: Number(x.notes_blocks()) }));
+''')
+    r = run('node', '--expose-gc', w / 'node.mjs'); j = json.loads(r.stdout) if r.returncode == 0 else {}
+    ok(j and not j['bad'] and j['done'] > 65, f"Node: {j.get('done')} checks", r.stderr + '\n'.join(j.get('bad', []))); ok(j.get('live') == 0 and j.get('size', 1 << 30) < 3 << 20, 'Node: 20,000 rounds give all memory back', j); ok(j.get('forgotten') and j.get('left') == 0, 'Node: forgotten objects are released', j)
+    if shutil.which('tsc'):
+        for how in (['--module', 'nodenext'], ['--module', 'esnext', '--moduleResolution', 'bundler']): r = run('tsc', '--strict', '--noEmit', '--target', 'esnext', '--lib', 'esnext,dom', *how, w / 'use.mts'); ok(r.returncode == 0, f'TypeScript accepts and refuses the right things ({how[-1]})', r.stdout)
+    else: print('skip  TypeScript: no tsc here')
+    chrome = next((c for c in ('google-chrome', 'chromium', 'chromium-browser') if shutil.which(c)), None)
+    if chrome:
+        (w / 'page.html').write_text('<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src \'self\'; script-src \'self\' \'wasm-unsafe-eval\'"><title>t</title><script type="module" src="page.mjs"></script>')
+        (w / 'page.mjs').write_text("import * as lib from './notes.mjs'; import { test } from './use.mjs'; const show = (s) => fetch('done', { method: 'POST', body: s });\ntry { const r = await test(lib, (o) => lib.load(undefined, o)); const bytes = await lib.load(await fetch('notes.wasm')), named = await lib.load('notes.wasm'); show(`${r.done} done; ${r.bad.length} bad; ${bytes.hello()} ${named.hello()}; ${r.bad.join(' / ')}`); } catch (e) { show(`threw ${e}`); }\n")
+        class Quiet(http.server.SimpleHTTPRequestHandler):
+            extensions_map = {**http.server.SimpleHTTPRequestHandler.extensions_map, '.mjs': 'text/javascript', '.wasm': 'application/wasm'}
+            def __init__(s, *a): super().__init__(*a, directory=str(w))
+            def log_message(s, *a): pass
+            def do_POST(s): answer.append(s.rfile.read(int(s.headers['Content-Length'])).decode()); s.send_response(204); s.end_headers(); ready.set()
+        answer, ready = [], threading.Event(); srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Quiet); threading.Thread(target=srv.serve_forever, daemon=True).start()
+        # The page says when it is done, however long that takes on a busy machine.
+        b = subprocess.Popen([chrome, '--headless=new', '--no-sandbox', '--disable-gpu', '--no-first-run', '--disable-background-networking', '--disable-component-update', f'--user-data-dir={t / "profile"}', '--remote-debugging-port=0', f'http://127.0.0.1:{srv.server_port}/page.html'], env={**os.environ, 'no_proxy': '127.0.0.1'}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        ready.wait(90); os.killpg(b.pid, 15); b.wait(20); srv.shutdown(); got = answer[0] if answer else 'the page never answered'
+        ok(re.fullmatch(r'\d+ done; 0 bad; hello hello; ', got), 'Chrome: the same checks in a page with a strict policy', got)
+    else: print('skip  Chrome: not here')
+    x, y = t / 'wx', t / 'wy'; build(x, SRC, '--target', 'web'); build(y, SRC, '--target', 'web'); ok(all((x / n).read_bytes() == (y / n).read_bytes() for n in ('notes.wasm', 'notes.mjs', 'notes.d.mts')), 'building twice gives the same web files')
+    for n, s, w_ in (('a.codi', 'struct D { n: Int }\nexport fn D.constructor(d: D) -> Int = d.n\n', 'which every object already has'), ('b.codi', 'export fn a_b() {}\nexport fn aB() {}\n', 'would both be `a_b` in C'), ('c.codi', 'export fn _a1() {}\nexport fn b__c() {}\nexport fn b_c() {}\n', 'would both be `bC` in JavaScript')):
+        (t / n).write_text(s); r = run(CODI, 'build', t / n, '--library', '--target', 'web', '-o', t / 'no'); ok(r.returncode == 1 and w_ in r.stderr and 'help:' in r.stderr, f'refused: {w_}', r)
+
+    # A function that needs much stack for each call must hit the edge of memory, not the program's own data.
+    f = [f'n{i}' for i in range(80)]; p = t / 'wide.codi'
+    p.write_text('struct Wide { ' + ', '.join(f'{x}: Int' for x in f) + ' }\nfn next(var w: Wide, n: Int) { w.n7 = n\n    w.n60 = w.n7 + 1 }\nfn fall(n: Int, w: Wide) -> Int { var mine = w\n    next(var mine, n)\n    return if n == 0 { mine.n60 } else { fall(n - 1, mine) + mine.n7 } }\n'
+        'export fn wide(n: Int) -> Int = fall(n, Wide { ' + ', '.join(f'{x}: 1' for x in f) + ' })\nexport fn hello() -> Text = "a text that is built into the program, and has to stay as it is"\n')
+    build(t / 'wide', p, '--target', 'web'); (t / 'wide.mjs').write_text("import { load } from './wide/wide.mjs'; const w = await load(), a = w.hello(), out = [String(w.wide(10n))]; for (const n of [1000n, 1700n, 5000n, 1000000n]) { try { w.wide(n); out.push('answer'); } catch (e) { out.push(e.stopped); } out.push(w.hello() === a); } console.log(out.join(' '));\n")
+    r = run('node', t / 'wide.mjs'); ok(r.stdout.startswith('56 ') and 'false' not in r.stdout and 'true true' in r.stdout, 'a stack that grows too large leaves the data alone', r)
+
+    # Typed input and too much recursion in ordinary web programs, next to the native ones.
+    p = t / 'read.codi'; p.write_text('fn main() uses io {\n    print(read_line().otherwise("none"))\n    print(read_line().otherwise("none"))\n    print("[{read_input() catch why { why }}]")\n    print(read_line().otherwise("none"))\n}\n'); run(CODI, 'build', p, '-o', t / 'read'); run(CODI, 'build', p, '--target', 'web', '-o', t / 'read.wasm')
+    for s in ('', 'one', 'one\n', 'one\ntwo\nthree\nfour', '\n\n\n', 'ä\n🙂\n\ufeffz', 'a\r\nb\r\n', 'x' * 200000 + '\ny\n'):
+        a, b = (subprocess.run(c_, input=s.encode(), capture_output=True, timeout=60).stdout for c_ in ([str(t / 'read')], ['node', str(t / 'read.mjs')])); ok(a == b and a, f'native and web read the same: {s[:12]!r}', (a[:200], b[:200]))
+    (t / 'run.mjs').write_text("import { runCodi } from './read.mjs'; import fs from 'node:fs'; const f = fs.readFileSync(new URL('./read.wasm', import.meta.url)); for (const input of [undefined, 'q', new Uint8Array([65, 10, 66])]) { const l = []; await runCodi(f, { input, write: (d, s) => l.push(s) }); console.log(l.join('|')); }\n")
+    r = run('node', t / 'run.mjs'); ok(r.stdout == 'none|none|[this page gave the program no typed input]|none\nq|none|[]|none\nA|B|[]|none\n', 'runCodi takes text or bytes, and says so without input', r)
+    p = t / 'fall.codi'; p.write_text('fn fall(n: Int, t: Text) -> Int { let m = "{t}{n % 10}"\n    return if n == 0 { m.len } else { fall(n - 1, m.slice(1, m.len)) + m.len } }\nfn main() uses io { print("start")\n    print(fall(9000000000, "x")) }\n'); run(CODI, 'build', p, '--target', 'web', '-o', t / 'fall.wasm')
+    r = run('node', t / 'fall.mjs'); ok(r.returncode == 101 and r.stdout == 'start\n' and 'the calls went too deep' in r.stderr, 'too much recursion in a web program is reported', r)
 print(f'{done} library checks, {bad} failed'); sys.exit(bad > 0)
