@@ -141,11 +141,11 @@ static int ct_db_may(void *db, int what, const char *a, const char *b, const cha
 }
 /* Long work looks now and then whether anybody still wants it. */
 static int ct_db_go_on(void *db) { (void)db; return !ct_wanted(); }
-/* Another program is using the file. */
+/* Another program is using the file. It may leave only short gaps, so this looks often: every 10 ms would miss most of them. */
 static int ct_db_again(void *p, int n) {
   ct_db *db = p; int64_t now = ct_clock(); if (!n) db->since = now;
   if (!ct_wanted() || now - db->since >= db->wait) return 0;
-  struct timespec t = { 0, (n < 5 ? 1 + n : 10) * 1000000L }; nanosleep(&t, NULL); return 1;
+  struct timespec t = { 0, n < 5 ? 1000000L : 2000000L }; nanosleep(&t, NULL); return 1;
 }
 static ct_text *ct_sql_says(ct_db *db, int code, const char *sql, int64_t len) {
   if ((code & 255) == CT_SQL_INTERRUPT && !ct_wanted()) return ct_fail(CT_UNWANTED);

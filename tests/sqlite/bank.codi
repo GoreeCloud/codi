@@ -34,7 +34,7 @@ fn main() -> ! uses io, fs, env {
     let count = try a[2].parse_int()
     let at_once = try a[3].parse_int()
     try sqlite.open(a[0], fn(db) -> ! {
-        try set_up(db)
+        try set_up(db.waiting(60000))
         var todo: List[Int] = []
         for i in first..first + count { todo.push(i) }
         let done = try tasks.map_at_most(at_once, todo, fn(n) -> Int! {
