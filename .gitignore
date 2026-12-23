@@ -2,5 +2,5 @@ target/
 *.wasm
 *.mjs
 !runtime/*.mjs
-!tests/library/*.mjs
+!tests/**/*.mjs
 __pycache__/

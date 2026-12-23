@@ -1,0 +1,228 @@
+// Calculations in a document: whole numbers, true and false, and text. Nothing can be read, written or repeated.
+use meta
+use scan
+
+pub const LIMIT = "calculation resource limit exceeded"
+const SYNTAX = "invalid calculation syntax"
+const TYPE = "calculation type mismatch"
+const ARITHMETIC = "invalid or overflowing integer arithmetic"
+const LARGEST = 9223372036854775807
+
+pub enum Value { Number(Int), Flag(Bool), Words(Text) }
+pub struct Variable { pub name: Text, pub value: Value }
+enum Sign { Number(Int), Words(Text), Name(Text), Other(Text) }
+struct Reader { signs: List[Sign], at: Int, known: Map[Text, Value] }
+
+pub fn shown(v: Value) -> Text = match v { Number(n) => text(n), Flag(b) => text(b), Words(t) => t }
+fn same_kind(a: Value, b: Value) -> Bool = match a {
+    Number(n) => match b { Number(m) => true, _ => false }
+    Flag(n) => match b { Flag(m) => true, _ => false }
+    Words(n) => match b { Words(m) => true, _ => false }
+}
+// Lines without their ends. A last line end does not start another line.
+pub fn lines(t: Text) -> List[Text] {
+    var out = t.split("\n")
+    if out[out.len - 1] == "" { let gone = out.pop() }
+    for i in 0..out.len { if out[i].ends_with("\r") { out[i] = out[i].slice(0, out[i].len - 1) } }
+    return out
+}
+fn is_word(t: Text) -> Bool {
+    if t == "" or t.len > 32 or scan.digit(t.byte(0)) { return false }
+    for i in 0..t.len { if not (scan.word(t.byte(i)) or t.byte(i) == 95) { return false } }
+    return true
+}
+pub fn is_name(t: Text) -> Bool = is_word(t) and t != "true" and t != "false" and t != "if" and t != "let" and t != "show"
+fn trimmed(t: Text) -> Text {
+    var from = 0
+    var to = t.len
+    while from < to and scan.blank(t.byte(from)) { from += 1 }
+    while to > from and scan.blank(t.byte(to - 1)) { to -= 1 }
+    return t.slice(from, to)
+}
+
+// Runs a program of `let name = ...` and `show ...`, and gives what it shows. Every line has to work.
+pub fn run(program: Text, given: List[Variable]) -> List[Value]! {
+    if program.len > 8192 { fail LIMIT }
+    var known: Map[Text, Value] = Map.new()
+    for v in given { known.set(v.name, v.value) }
+    var out: List[Value] = []
+    var size = 0
+    var count = 0
+    for raw in lines(program) {
+        let line = trimmed(raw)
+        if line == "" { continue }
+        if count == 64 { fail LIMIT }
+        count += 1
+        if line.starts_with("let ") {
+            let rest = line.slice(4, line.len)
+            let k = rest.find(" = ")
+            if k < 0 or not is_name(rest.slice(0, k)) { fail SYNTAX }
+            let name = rest.slice(0, k)
+            if known.has(name) { fail "duplicate calculation variable" }
+            known.set(name, try value(rest.slice(k + 3, rest.len), known))
+        } else if line.starts_with("show ") {
+            let v = try value(line.slice(5, line.len), known)
+            size += shown(v).len + 1
+            if size > 8192 { fail LIMIT }
+            out.push(v)
+        } else { fail SYNTAX }
+    }
+    if out.len == 0 { fail "calculation requires a show statement" }
+    return out
+}
+fn value(t: Text, known: Map[Text, Value]) -> Value! {
+    var r = Reader { signs: try signs(t), at: 0, known: known }
+    let v = try part(var r, 1, 0)
+    if r.at < r.signs.len { fail SYNTAX }
+    return v
+}
+fn signs(t: Text) -> List[Sign]! {
+    if t.len > 2048 { fail LIMIT }
+    var out: List[Sign] = []
+    var i = 0
+    while i < t.len {
+        let c = t.byte(i)
+        if scan.blank(c) { i += 1; continue }
+        if out.len == 256 { fail LIMIT }
+        let from = i
+        if scan.digit(c) {
+            while scan.digit(scan.at(t, i)) { i += 1 }
+            out.push(Sign.Number(t.slice(from, i).parse_int() catch why { fail ARITHMETIC }))
+        } else if scan.letter(c) or c == 95 {
+            while scan.word(scan.at(t, i)) or scan.at(t, i) == 95 { i += 1 }
+            if i - from > 32 { fail SYNTAX }
+            out.push(Sign.Name(t.slice(from, i)))
+        } else if c == 34 {
+            var inside = ""
+            i += 1
+            while true {
+                let b = scan.at(t, i)
+                if b < 0 { fail SYNTAX }
+                if b == 34 { i += 1; break }
+                if b == 92 {
+                    let next = scan.at(t, i + 1)
+                    if next != 34 and next != 92 { fail SYNTAX }
+                    inside += t.slice(i + 1, i + 2)
+                    i += 2
+                } else {
+                    var end = i + 1
+                    while end < t.len and t.byte(end) & 192 == 128 { end += 1 }
+                    let letter = t.slice(i, end)
+                    if meta.has_control(letter) { fail SYNTAX }
+                    inside += letter
+                    i = end
+                }
+                if inside.len > 1024 { fail LIMIT }
+            }
+            out.push(Sign.Words(inside))
+        } else {
+            let two = if i + 2 <= t.len { t.slice(i, i + 2) } else { "" }
+            if two == "==" or two == "!=" or two == "<=" or two == ">=" or two == "&&" or two == "||" { i += 2 } else {
+                if not "+-*/%<>!(),".contains(t.slice(i, i + 1)) { fail SYNTAX }
+                i += 1
+            }
+            out.push(Sign.Other(t.slice(from, i)))
+        }
+    }
+    return out
+}
+fn next(var r: Reader) -> Sign! {
+    if r.at == r.signs.len { fail SYNTAX }
+    r.at += 1
+    return r.signs[r.at - 1]
+}
+fn want(var r: Reader, t: Text) -> ! { if (try next(var r)) != Sign.Other(t) { fail SYNTAX } }
+fn strength(t: Text) -> Int = match t { "||" => 1, "&&" => 2, "==" => 3, "!=" => 3, "<" => 4, "<=" => 4, ">" => 4, ">=" => 4, "+" => 5, "-" => 5, "*" => 6, "/" => 6, "%" => 6, _ => 0 }
+
+// A value, and the signs after it that bind at least as strongly as `least`.
+fn part(var r: Reader, least: Int, deep: Int) -> Value! {
+    if deep > 32 { fail LIMIT }
+    var left = try first(var r, deep)
+    while r.at < r.signs.len {
+        let sign = match r.signs[r.at] { Other(t) => t, _ => "" }
+        let s = strength(sign)
+        if s == 0 or s < least { break }
+        r.at += 1
+        left = try join(sign, left, try part(var r, s + 1, deep + 1))
+    }
+    return left
+}
+fn first(var r: Reader, deep: Int) -> Value! {
+    match try next(var r) {
+        Number(n) => return Value.Number(n)
+        Words(t) => return Value.Words(t)
+        Name(t) => {
+            if t == "true" or t == "false" { return Value.Flag(t == "true") }
+            if t != "if" { return r.known.get(t).or_fail("unknown calculation variable") }
+            try want(var r, "(")
+            let holds = try part(var r, 1, deep + 1)
+            try want(var r, ",")
+            let yes = try part(var r, 1, deep + 1)
+            try want(var r, ",")
+            let no = try part(var r, 1, deep + 1)
+            try want(var r, ")")
+            if not same_kind(yes, no) { fail TYPE }
+            match holds { Flag(b) => return if b { yes } else { no }, _ => fail TYPE }
+        }
+        Other(t) => {
+            if t == "(" {
+                let v = try part(var r, 1, deep + 1)
+                try want(var r, ")")
+                return v
+            }
+            if t == "-" { match try part(var r, 7, deep + 1) { Number(n) => return Value.Number(try minus(0, n)), _ => fail TYPE } }
+            if t == "!" { match try part(var r, 7, deep + 1) { Flag(b) => return Value.Flag(not b), _ => fail TYPE } }
+            fail SYNTAX
+        }
+    }
+}
+fn join(sign: Text, a: Value, b: Value) -> Value! {
+    if sign == "==" or sign == "!=" {
+        if not same_kind(a, b) { fail TYPE }
+        return Value.Flag((a == b) == (sign == "=="))
+    }
+    match a {
+        Number(x) => match b {
+            Number(y) => match sign {
+                "<" => return Value.Flag(x < y)
+                "<=" => return Value.Flag(x <= y)
+                ">" => return Value.Flag(x > y)
+                ">=" => return Value.Flag(x >= y)
+                "+" => return Value.Number(try plus(x, y))
+                "-" => return Value.Number(try minus(x, y))
+                "*" => return Value.Number(try times(x, y))
+                "/" => { if y == 0 or y == -1 and x < -LARGEST { fail ARITHMETIC }; return Value.Number(x / y) }
+                "%" => { if y == 0 or y == -1 and x < -LARGEST { fail ARITHMETIC }; return Value.Number(x % y) }
+                _ => fail TYPE
+            }
+            _ => fail TYPE
+        }
+        Flag(x) => match b {
+            Flag(y) => {
+                if sign != "&&" and sign != "||" { fail TYPE }
+                return Value.Flag(if sign == "&&" { x and y } else { x or y })
+            }
+            _ => fail TYPE
+        }
+        _ => fail TYPE
+    }
+}
+// A result that is too large is an error of the document, not of this program.
+fn plus(a: Int, b: Int) -> Int! {
+    let c = wrap_add(a, b)
+    if (a ^ c) & (b ^ c) < 0 { fail ARITHMETIC }
+    return c
+}
+fn minus(a: Int, b: Int) -> Int! {
+    let c = wrap_add(a, wrap_add(wrap_mul(b, -1), 0))
+    if (a ^ b) & (a ^ c) < 0 { fail ARITHMETIC }
+    return c
+}
+fn times(a: Int, b: Int) -> Int! {
+    if a == 0 or b == 0 { return 0 }
+    if a == -1 { return minus(0, b) }
+    if b == -1 { return minus(0, a) }
+    let c = wrap_mul(a, b)
+    if c / b != a { fail ARITHMETIC }
+    return c
+}

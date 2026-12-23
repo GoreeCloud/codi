@@ -1,0 +1,102 @@
+// Writes a document as plain HTML: no links, no images and no HTML of the author's, only their text.
+use blocks
+use inline
+use scan
+
+pub const LIMIT = 4194304
+pub struct Writer { pub out: Text, pub fresh: Bool }
+
+pub fn new() -> Writer = Writer { out: "", fresh: true }
+// Markup of our own.
+pub fn put(var w: Writer, t: Text) {
+    if t.len == 0 { return }
+    w.out += t
+    w.fresh = t.byte(t.len - 1) == 10
+}
+// Text of the author's, which can never become markup.
+pub fn words(var w: Writer, t: Text) {
+    var plain = 0
+    for i in 0..t.len {
+        let c = t.byte(i)
+        if c == 38 or c == 60 or c == 62 {
+            w.out += t.slice(plain, i)
+            w.out += if c == 38 { "&amp;" } else if c == 60 { "&lt;" } else { "&gt;" }
+            plain = i + 1
+        }
+    }
+    w.out += t.slice(plain, t.len)
+    w.fresh = t.len > 0 and t.byte(t.len - 1) == 10
+}
+// Starts a block on a line of its own.
+pub fn block(var w: Writer, t: Text) {
+    if not w.fresh { w.out += "\n" }
+    put(var w, t)
+}
+fn attribute(t: Text) -> Text = t.split("&").join("&amp;").split("<").join("&lt;").split(">").join("&gt;").split("\"").join("&quot;").split("'").join("&#39;")
+
+pub fn line(var w: Writer, tokens: List[inline.Token]) {
+    for token in tokens {
+        match token {
+            Text(t) => words(var w, t)
+            Code(t) => {
+                put(var w, "<code>")
+                words(var w, t)
+                put(var w, "</code>")
+            }
+            Html(t) => words(var w, t)
+            Soft => put(var w, "\n")
+            Hard => put(var w, "<br />\n")
+            Open(m) => put(var w, match m { Emphasis => "<em>", Strong => "<strong>", Strike => "<del>" })
+            Close(m) => put(var w, match m { Emphasis => "</em>", Strong => "</strong>", Strike => "</del>" })
+            Image => words(var w, "[Image: ")
+            ImageEnd => words(var w, "]")
+            Link => {}
+            LinkEnd => {}
+            Run(n) => {}
+        }
+    }
+}
+// Code as text. Every line has an end, unless the source stops in the middle of the last one.
+pub fn code_text(src: Text, lines: List[blocks.Line]) -> Text = if lines.len == 0 { "" } else if lines[lines.len - 1].to == src.len { blocks.content(src, lines) } else { blocks.content(src, lines) + "\n" }
+
+pub fn start(var w: Writer, n: blocks.Node) {
+    match n.kind {
+        Quote => block(var w, "<blockquote>\n")
+        Items(sign, first) => block(var w, if first < 0 { "<ul>\n" } else if first == 1 { "<ol>\n" } else { "<ol start=\"{first}\">\n" })
+        Item(indent) => { block(var w, "<li>"); task(var w, n.task) }
+        Heading(level) => block(var w, "<h{level}>")
+        Rule => block(var w, "<hr />\n")
+        Table(letters) => put(var w, "<table>")
+        _ => {}
+    }
+}
+pub fn end(var w: Writer, n: blocks.Node) {
+    match n.kind {
+        Quote => put(var w, "</blockquote>\n")
+        Items(sign, first) => put(var w, if first < 0 { "</ul>\n" } else { "</ol>\n" })
+        Item(indent) => put(var w, "</li>\n")
+        Table(letters) => put(var w, "</tbody></table>\n")
+        _ => {}
+    }
+}
+pub fn task(var w: Writer, state: Int) {
+    if state > 0 { put(var w, if state == 1 { "<input disabled=\"\" type=\"checkbox\"/>\n" } else { "<input disabled=\"\" type=\"checkbox\" checked=\"\"/>\n" }) }
+}
+pub fn code(var w: Writer, info: Text, t: Text) {
+    let name = info.split(" ")[0]
+    block(var w, if name == "" { "<pre><code>" } else { "<pre><code class=\"language-{attribute(name)}\">" })
+    words(var w, t)
+    put(var w, "</code></pre>\n")
+}
+// One line of a table. Missing parts are left empty, and extra ones are left out.
+pub fn row(var w: Writer, cells: List[List[inline.Token]], letters: Text, head: Bool) {
+    put(var w, if head { "<thead><tr>" } else { "<tr>" })
+    let name = if head { "th" } else { "td" }
+    for i in 0..letters.len {
+        let side = letters.byte(i)
+        put(var w, "<{name}" + if side == 108 { " style=\"text-align: left\">" } else if side == 99 { " style=\"text-align: center\">" } else if side == 114 { " style=\"text-align: right\">" } else { ">" })
+        if i < cells.len { line(var w, cells[i]) }
+        put(var w, "</{name}>")
+    }
+    put(var w, if head { "</tr></thead><tbody>\n" } else { "</tr>\n" })
+}

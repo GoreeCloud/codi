@@ -1,0 +1,639 @@
+// The first half of the parser: turns lines into a tree of blocks. The text inside them is left for `inline`.
+use scan
+
+// Part of one line of the source. `pad` spaces belong in front, where a tab was only partly used up. In a paragraph, -1
+// marks a line that can't be the head of a table.
+pub struct Line { pub from: Int, pub to: Int, pub pad: Int }
+pub enum Kind {
+    Document
+    Quote
+    // The sign after or instead of the number, and the first number.
+    Items(Int, Int)
+    // How far its content is indented.
+    Item(Int)
+    Paragraph
+    Heading(Int)
+    Rule
+    Fenced(Text)
+    Indented
+    Html
+    // One letter for each column: l, c, r or -.
+    Table(Text)
+    Row
+}
+pub struct Node {
+    pub kind: Kind
+    pub parent: Int
+    pub children: List[Int]
+    pub lines: List[Line]
+    pub from: Int
+    pub to: Int
+    // No blank line between the parts of a list.
+    pub tight: Bool
+    // For an item, or the text in it: 1 for an empty box, 2 for a ticked one.
+    pub task: Int
+}
+pub struct Tree { pub nodes: List[Node], pub labels: Set[Text] }
+
+// Where reading is on a line. `left` counts the columns that remain of a tab.
+struct Cursor { at: Int, column: Int, left: Int }
+struct Fence { sign: Int, size: Int, indent: Int }
+struct Parser {
+    src: Text
+    extended: Bool
+    nodes: List[Node]
+    // From the document down to the innermost block that can hold others.
+    open: List[Int]
+    // The paragraph, code or HTML that takes the next line, or 0.
+    leaf: Int
+    fence: Fence
+    // What ends the open HTML block, or an empty text for a blank line.
+    html_end: Text
+    blank: Bool
+    labels: Set[Text]
+    // The place in `open` of the outermost quote, or a large number.
+    quote: Int
+    // A byte on this line that a rule can't have, so that nothing before it needs another look.
+    no_rule: Int
+}
+
+const MOST = 1000000000
+
+fn step(p: Parser, var c: Cursor) -> Bool {
+    if c.left > 0 { c.left -= 1; c.column += 1; return true }
+    let b = scan.at(p.src, c.at)
+    if b == 9 { c.left = 3 - c.column % 4 } else if b != 32 { return false }
+    c.at += 1
+    c.column += 1
+    return true
+}
+// Uses up to `most` columns of space, and says how many there were.
+fn spaces(p: Parser, var c: Cursor, most: Int) -> Int {
+    var n = 0
+    while n < most and step(p, var c) { n += 1 }
+    return n
+}
+// Only space is left on the line.
+fn rest_blank(p: Parser, at: Int, end: Int) -> Bool {
+    for i in at..end { if not scan.blank(p.src.byte(i)) { return false } }
+    return true
+}
+fn skip(p: Parser, at: Int, end: Int) -> Int {
+    var i = at
+    while i < end and scan.blank(p.src.byte(i)) { i += 1 }
+    return i
+}
+
+pub fn parse(src: Text, extended: Bool) -> Tree {
+    var p = Parser { src: src, extended: extended, nodes: [], open: [], leaf: 0, fence: Fence { sign: 0, size: 0, indent: 0 }, html_end: "", blank: false, labels: Set.new(), quote: MOST, no_rule: -1 }
+    p.nodes.push(Node { kind: Kind.Document, parent: -1, children: [], lines: [], from: 0, to: src.len, tight: false, task: 0 })
+    p.open.push(0)
+    var from = 0
+    while from < src.len {
+        var to = from
+        while to < src.len and src.byte(to) != 10 and src.byte(to) != 13 { to += 1 }
+        line(var p, from, to)
+        from = if to < src.len and src.byte(to) == 13 and scan.at(src, to + 1) == 10 { to + 2 } else { to + 1 }
+    }
+    close(var p, 1, src.len)
+    return Tree { nodes: p.nodes, labels: p.labels }
+}
+
+// The text of a block, with one line end between lines.
+pub fn content(src: Text, lines: List[Line]) -> Text {
+    if lines.len == 1 and lines[0].pad == 0 { return src.slice(lines[0].from, lines[0].to) }
+    var out = ""
+    for i in 0..lines.len {
+        if i > 0 { out += "\n" }
+        for k in 0..lines[i].pad { out += " " }
+        out += src.slice(lines[i].from, lines[i].to)
+    }
+    return out
+}
+
+// Ends the open leaf and every block from `keep` on.
+fn close(var p: Parser, keep: Int, at: Int) {
+    end_leaf(var p, at)
+    while p.open.len > keep {
+        let n = p.open.pop()
+        p.nodes[n].to = at
+    }
+    if p.quote >= keep { p.quote = MOST }
+}
+fn end_leaf(var p: Parser, at: Int) {
+    if p.leaf == 0 { return }
+    let n = p.leaf
+    p.leaf = 0
+    p.nodes[n].to = at
+    match p.nodes[n].kind {
+        Paragraph => {
+            take_labels(var p, n)
+            if p.nodes[n].lines.len == 0 { let gone = p.nodes[p.nodes[n].parent].children.pop() }
+        }
+        Indented => {
+            // Blank lines at the end are not part of the code.
+            while p.nodes[n].lines.len > 0 and rest_blank(p, p.nodes[n].lines[p.nodes[n].lines.len - 1].from, p.nodes[n].lines[p.nodes[n].lines.len - 1].to) { let gone = p.nodes[n].lines.pop() }
+        }
+        _ => {}
+    }
+}
+// Adds a block inside the innermost open one. A list is no longer tight if a blank line came before.
+fn add(var p: Parser, kind: Kind, from: Int) -> Int {
+    var parent = p.open[p.open.len - 1]
+    let item = match kind { Item(n) => true, _ => false }
+    match p.nodes[parent].kind {
+        Items(a, b) => {
+            if item { if p.blank { p.nodes[parent].tight = false } } else {
+                close(var p, p.open.len - 1, from)
+                parent = p.open[p.open.len - 1]
+            }
+        }
+        _ => {}
+    }
+    match p.nodes[parent].kind { Item(n) => { if p.blank { p.nodes[p.nodes[parent].parent].tight = false } }, _ => {} }
+    p.blank = false
+    let n = p.nodes.len
+    p.nodes.push(Node { kind: kind, parent: parent, children: [], lines: [], from: from, to: from, tight: true, task: 0 })
+    p.nodes[parent].children.push(n)
+    return n
+}
+
+fn line(var p: Parser, from: Int, to: Int) {
+    var c = Cursor { at: from, column: 0, left: 0 }
+    var kept = 1
+    var solid = skip(p, from, to)
+    p.no_rule = -1
+    if solid == to and p.leaf == 0 {
+        // A blank line ends quotes and an item that is still empty, and nothing else.
+        let last = p.open.len - 1
+        let empty = match p.nodes[p.open[last]].kind { Item(n) => p.nodes[p.open[last]].children.len == 0, _ => false }
+        if p.quote < p.open.len { close(var p, p.quote, from) } else if empty { close(var p, last, from) }
+        p.blank = true
+        return
+    }
+    while kept < p.open.len {
+        let before = c
+        var goes_on = false
+        match p.nodes[p.open[kept]].kind {
+            Items(a, b) => goes_on = true
+            Quote => {
+                let n = spaces(p, var c, 3)
+                if c.left == 0 and scan.at(p.src, c.at) == 62 {
+                    c.at += 1
+                    c.column += 1
+                    let used = step(p, var c)
+                    solid = skip(p, c.at, to)
+                    goes_on = true
+                }
+            }
+            Item(indent) => {
+                let n = spaces(p, var c, indent)
+                goes_on = if solid == to { p.nodes[p.open[kept]].children.len > 0 } else { n == indent }
+            }
+            _ => {}
+        }
+        if not goes_on { c = before; break }
+        kept += 1
+    }
+    let all = kept == p.open.len
+    if p.leaf != 0 and more_code(var p, var c, to, all) { return }
+    if rest_blank(p, c.at, to) {
+        close(var p, kept, from)
+        p.blank = match p.nodes[p.open[p.open.len - 1]].kind { Quote => false, _ => true }
+        return
+    }
+    let paragraph = p.leaf != 0
+    var fresh = false
+    var box = 0
+    var margin = c
+    var deep = false
+    while true {
+        let before = c
+        margin = c
+        let indent = spaces(p, var c, 4)
+        if indent == 4 {
+            if p.leaf != 0 { c = before; deep = true; break }
+            close(var p, if fresh { p.open.len } else { kept }, from)
+            let n = add(var p, Kind.Indented, c.at)
+            p.nodes[n].lines.push(Line { from: c.at, to: to, pad: c.left })
+            p.leaf = n
+            return
+        }
+        let here = p.leaf != 0
+        if here and all {
+            if p.extended and table(var p, c.at, to) { return }
+            if under_heading(var p, c.at, to) { return }
+        }
+        let b = scan.at(p.src, c.at)
+        let keep = if fresh { p.open.len } else { kept }
+        if b == 62 {
+            close(var p, keep, from)
+            let n = add(var p, Kind.Quote, c.at)
+            if p.quote == MOST { p.quote = p.open.len }
+            p.open.push(n)
+            fresh = true
+            c.at += 1
+            c.column += 1
+            let used = step(p, var c)
+            if rest_blank(p, c.at, to) { return }
+            continue
+        }
+        if (b == 42 or b == 45 or b == 95) and is_rule(var p, c.at, to) {
+            close(var p, keep, from)
+            let n = add(var p, Kind.Rule, c.at)
+            p.nodes[n].to = to
+            return
+        }
+        if (b == 42 or b == 45 or b == 43 or scan.digit(b)) and item(var p, var c, to, indent, keep, here and all) {
+            fresh = true
+            let n = p.open[p.open.len - 1]
+            if rest_blank(p, c.at, to) { return }
+            if p.extended { box = task(p, var c, to) }
+            if box > 0 {
+                if not rest_blank(p, c.at, to) { break }
+                p.nodes[n].task = box
+                return
+            }
+            continue
+        }
+        if start_leaf(var p, before, c, b, to, indent, keep, here) { return }
+        break
+    }
+    // Nothing starts here, so it is text: more of the open paragraph, or a new one.
+    if p.leaf == 0 {
+        c.at = skip(p, c.at, to)
+        close(var p, if fresh { p.open.len } else { kept }, from)
+        p.leaf = add(var p, Kind.Paragraph, c.at)
+        p.nodes[p.leaf].task = box
+    }
+    // The space in front only matters inside HTML, where it is kept.
+    let first = p.nodes[p.leaf].lines.len == 0
+    let n = p.leaf
+    p.nodes[n].lines.push(Line { from: if first { c.at } else { margin.at }, to: to, pad: if deep or paragraph and not fresh and not all { -1 } else { 0 } })
+}
+
+// Gives the line to open code or HTML, if it belongs there.
+fn more_code(var p: Parser, var c: Cursor, to: Int, all: Bool) -> Bool {
+    let n = p.leaf
+    let blank = rest_blank(p, c.at, to)
+    match p.nodes[n].kind {
+        Fenced(info) => {
+            if not all { end_leaf(var p, c.at); return false }
+            p.blank = false
+            var d = c
+            if spaces(p, var d, 4) < 4 and scan.at(p.src, d.at) == p.fence.sign {
+                let size = scan.run(p.src, d.at)
+                if size >= p.fence.size and rest_blank(p, d.at + size, to) { end_leaf(var p, to); return true }
+            }
+            let used = spaces(p, var c, p.fence.indent)
+            p.nodes[n].lines.push(Line { from: c.at, to: to, pad: c.left })
+            return true
+        }
+        Html => {
+            if not all or blank and p.html_end == "" { end_leaf(var p, c.at); return false }
+            p.blank = false
+            p.nodes[n].lines.push(Line { from: c.at, to: to, pad: c.left })
+            if p.html_end != "" and ends_html(p, c.at, to) { end_leaf(var p, to) }
+            return true
+        }
+        Indented => {
+            if not all { end_leaf(var p, c.at); return false }
+            if blank {
+                let used = spaces(p, var c, 4)
+                p.nodes[n].lines.push(Line { from: if c.at > to { to } else { c.at }, to: to, pad: c.left })
+                p.blank = true
+                return true
+            }
+            var d = c
+            if spaces(p, var d, 4) == 4 {
+                p.nodes[n].lines.push(Line { from: d.at, to: to, pad: d.left })
+                p.blank = false
+                return true
+            }
+            end_leaf(var p, c.at)
+            return false
+        }
+        Table(letters) => {
+            let first = skip(p, c.at, to)
+            if not all or blank or other_block(var p, first, to) or cells(p.src, Line { from: first, to: to, pad: 0 }).len == 0 { end_leaf(var p, c.at); return false }
+            row(var p, n, Line { from: first, to: to, pad: 0 })
+            return true
+        }
+        _ => return false
+    }
+}
+fn is_rule(var p: Parser, at: Int, to: Int) -> Bool {
+    let sign = p.src.byte(at)
+    if p.no_rule > at and p.src.byte(p.no_rule) != sign { return false }
+    var n = 0
+    for i in at..to {
+        let b = p.src.byte(i)
+        if b == sign { n += 1 } else if not scan.blank(b) { p.no_rule = i; return false }
+    }
+    return n >= 3
+}
+
+// Starts a list item, and a list around it unless one is open.
+fn item(var p: Parser, var c: Cursor, to: Int, indent: Int, keep: Int, interrupts: Bool) -> Bool {
+    var i = c.at
+    var first = 0
+    while i < to and scan.digit(p.src.byte(i)) {
+        first = first * 10 + p.src.byte(i) - 48
+        i += 1
+        if i - c.at > 9 { return false }
+    }
+    let number = i > c.at
+    if i == to { return false }
+    let sign = p.src.byte(i)
+    if number and sign != 46 and sign != 41 { return false }
+    i += 1
+    if i < to and not scan.blank(p.src.byte(i)) { return false }
+    let empty = rest_blank(p, i, to)
+    // In the middle of a paragraph only a clear start counts.
+    if interrupts and (empty or number and first != 1) { return false }
+    let from = c.at
+    close(var p, keep, from)
+    let top = p.open[p.open.len - 1]
+    var same = false
+    match p.nodes[top].kind { Items(s, f) => { if s == sign { same = true } else { close(var p, p.open.len - 1, from) } }, _ => {} }
+    if not same {
+        let list = add(var p, Kind.Items(sign, if number { first } else { -1 }), from)
+        p.open.push(list)
+    }
+    let wide = i - from
+    c.at = i
+    c.column += wide
+    var after = c
+    var gap = spaces(p, var after, 5)
+    if empty or gap == 5 {
+        gap = 1
+        let used = step(p, var c)
+    } else { c = after }
+    let n = add(var p, Kind.Item(indent + wide + gap), from)
+    p.open.push(n)
+    return true
+}
+// `[ ]` or `[x]` at the start of an item: 1, 2, or 0 if there is no box.
+fn task(p: Parser, var c: Cursor, to: Int) -> Int {
+    var d = c
+    let used = spaces(p, var d, 3)
+    if d.left > 0 or scan.at(p.src, d.at) != 91 or d.at + 3 >= to + 1 or scan.at(p.src, d.at + 2) != 93 { return 0 }
+    let mark = p.src.byte(d.at + 1)
+    if not (scan.blank(mark) or mark == 120 or mark == 88) or not scan.space(scan.at(p.src, d.at + 3)) { return 0 }
+    c.at = d.at + 3
+    c.left = 0
+    c.column = d.column + 3
+    return if scan.blank(mark) { 1 } else { 2 }
+}
+
+// Starts a heading, code or HTML. `before` is where the line's own space begins.
+fn start_leaf(var p: Parser, before: Cursor, c: Cursor, b: Int, to: Int, indent: Int, keep: Int, interrupts: Bool) -> Bool {
+    let from = c.at
+    if b == 35 {
+        let level = scan.run(p.src, from)
+        if level > 6 or from + level < to and not scan.blank(p.src.byte(from + level)) { return false }
+        close(var p, keep, from)
+        let n = add(var p, Kind.Heading(level), from)
+        let first = skip(p, from + level, to)
+        var end = to
+        while end > first and scan.blank(p.src.byte(end - 1)) { end -= 1 }
+        // Signs at the end belong to the heading's mark if there is a space before them.
+        var k = end
+        while k > first and p.src.byte(k - 1) == 35 { k -= 1 }
+        if k == first or scan.blank(p.src.byte(k - 1)) { end = k }
+        while end > first and scan.blank(p.src.byte(end - 1)) { end -= 1 }
+        p.nodes[n].lines.push(Line { from: first, to: end, pad: 0 })
+        p.nodes[n].to = to
+        return true
+    }
+    if b == 96 or b == 126 {
+        let size = scan.run(p.src, from)
+        let info = p.src.slice(from + size, to)
+        if size < 3 or b == 96 and info.contains("`") { return false }
+        close(var p, keep, from)
+        p.leaf = add(var p, Kind.Fenced(scan.unescape(info.trim())), from)
+        p.fence = Fence { sign: b, size: size, indent: indent }
+        return true
+    }
+    if b == 60 {
+        let end = html_start(p, from, to, not interrupts)
+        if end == "no" { return false }
+        close(var p, keep, from)
+        let n = add(var p, Kind.Html, from)
+        p.nodes[n].lines.push(Line { from: before.at, to: to, pad: before.left })
+        p.html_end = end
+        p.leaf = n
+        if end != "" and ends_html(p, from, to) { end_leaf(var p, to) }
+        return true
+    }
+    return false
+}
+const TAGS = " address article aside base basefont blockquote body caption center col colgroup dd details dialog dir div dl dt fieldset figcaption figure footer form frame frameset h1 h2 h3 h4 h5 h6 head header hr html iframe legend li link main menu menuitem nav noframes ol optgroup option p param search section summary table tbody td tfoot th thead title tr track ul "
+// What will end an HTML block that starts here, or `no` if none does.
+fn html_start(p: Parser, from: Int, to: Int, any_tag: Bool) -> Text {
+    let t = p.src
+    for name in ["script", "pre", "style", "textarea"] {
+        let k = from + 1 + name.len
+        if k <= to and scan.starts_any_case(t, from + 1, name) and (k == to or scan.blank(t.byte(k)) or t.byte(k) == 62) { return "</" }
+    }
+    if scan.starts(t, from, "<!--") { return "-->" }
+    if scan.starts(t, from, "<?") { return "?>" }
+    if scan.starts(t, from, "<![CDATA[") { return "]]>" }
+    if scan.starts(t, from, "<!") and scan.letter(scan.at(t, from + 2)) { return ">" }
+    var k = from + 1
+    if scan.at(t, k) == 47 { k += 1 }
+    let first = k
+    var name = ""
+    while k < to and scan.word(t.byte(k)) {
+        name += t.slice(k, k + 1)
+        k += 1
+    }
+    if k > first and TAGS.contains(" {lower(name)} ") and (k == to or scan.blank(t.byte(k)) or t.byte(k) == 62 or t.byte(k) == 47 and scan.at(t, k + 1) == 62) { return "" }
+    if any_tag {
+        // Any complete tag, if nothing else is on the line.
+        let line = t.slice(from, to)
+        let end = scan.tag_end(line, 0)
+        if end > 0 and rest_blank(p, from + end, to) { return "" }
+    }
+    return "no"
+}
+fn lower(t: Text) -> Text {
+    var out: List[Int] = []
+    for i in 0..t.len { out.push(if t.byte(i) >= 65 and t.byte(i) <= 90 { t.byte(i) + 32 } else { t.byte(i) }) }
+    return Text.from_bytes(out) catch ""
+}
+// Any of the four tags ends a script, style or the like, even if it is not the one that began it.
+fn ends_html(p: Parser, from: Int, to: Int) -> Bool {
+    let last = to - p.html_end.len
+    var i = from
+    while i <= last {
+        if scan.starts(p.src, i, p.html_end) {
+            if p.html_end != "</" { return true }
+            for tag in ["script>", "pre>", "style>", "textarea>"] { if i + 2 + tag.len <= to and scan.starts_any_case(p.src, i + 2, tag) { return true } }
+        }
+        i += 1
+    }
+    return false
+}
+
+// A line of `=` or `-` under a paragraph makes it a heading.
+fn under_heading(var p: Parser, at: Int, to: Int) -> Bool {
+    let b = p.src.byte(at)
+    if b != 61 and b != 45 or not rest_blank(p, at + scan.run(p.src, at), to) { return false }
+    let n = p.leaf
+    take_labels(var p, n)
+    // Only link addresses were there, so the line itself is the text.
+    if p.nodes[n].lines.len == 0 { return false }
+    p.leaf = 0
+    p.nodes[n].kind = Kind.Heading(if b == 61 { 1 } else { 2 })
+    p.nodes[n].to = to
+    return true
+}
+
+// Takes link addresses such as `[name]: /page "title"` from the start of a paragraph.
+fn take_labels(var p: Parser, n: Int) {
+    if p.nodes[n].task > 0 or p.nodes[n].lines.len == 0 or scan.at(p.src, p.nodes[n].lines[0].from) != 91 { return }
+    // A name is short, so a look at the first lines saves joining all of a long text for nothing.
+    var few: List[Line] = []
+    var size = 0
+    for l in p.nodes[n].lines { few.push(l); size += l.to - l.from + 1; if size > 4200 { break } }
+    let start = content(p.src, few)
+    let name_end = scan.label_end(start, 0)
+    if name_end < 0 or scan.at(start, name_end) != 58 { return }
+    let t = content(p.src, p.nodes[n].lines)
+    var at = 0
+    var used = 0
+    while at < t.len {
+        while at < t.len and scan.blank(t.byte(at)) { at += 1 }
+        let rest = t.slice(at, t.len)
+        let end = if scan.at(rest, 0) == 91 { definition_end(rest) } else { -1 }
+        if end < 0 { break }
+        p.labels.add(scan.label(rest.slice(1, scan.label_end(rest, 0) - 1)))
+        used += 1
+        for i in 0..end { if rest.byte(i) == 10 { used += 1 } }
+        at += end
+        while at < t.len and t.byte(at) != 10 { at += 1 }
+        at += 1
+    }
+    if used == 0 { return }
+    var rest: List[Line] = []
+    for i in used..p.nodes[n].lines.len { rest.push(p.nodes[n].lines[i]) }
+    if rest.len > 0 { rest[0].from = skip(p, rest[0].from, rest[0].to) }
+    p.nodes[n].lines = rest
+}
+fn definition_end(t: Text) -> Int {
+    var i = scan.label_end(t, 0)
+    if i < 0 or scan.at(t, i) != 58 { return -1 }
+    i += 1
+    while scan.space(scan.at(t, i)) { i += 1 }
+    let end = scan.address_end(t, i)
+    if end <= i { return -1 }
+    var k = end
+    while scan.blank(scan.at(t, k)) { k += 1 }
+    let alone = k == t.len or t.byte(k) == 10
+    if k < t.len and t.byte(k) == 10 { k += 1 }
+    while scan.blank(scan.at(t, k)) { k += 1 }
+    if k > end {
+        var close = scan.title_end(t, k)
+        if close > 0 {
+            while scan.blank(scan.at(t, close)) { close += 1 }
+            if close == t.len or t.byte(close) == 10 { return close }
+        }
+    }
+    return if alone { end } else { -1 }
+}
+
+// The line under a table's names, such as `| --- | :-: |`: one letter for each column, or an empty text.
+fn columns(p: Parser, from: Int, to: Int) -> Text {
+    var out = ""
+    var i = from
+    var pipe = false
+    if scan.at(p.src, i) == 124 { i += 1; pipe = true }
+    var start = true
+    var dash = false
+    var side = "-"
+    var any = false
+    while i < to {
+        let b = p.src.byte(i)
+        if b == 58 {
+            if start and side == "-" { side = "l" } else if not start and side == "l" { side = "c" } else if not start and side == "-" { side = "r" }
+            start = false
+        } else if b == 45 { start = false; dash = true; any = true } else if b == 124 {
+            if not dash { return "" }
+            start = true
+            pipe = true
+            out += side
+            side = "-"
+            dash = false
+        } else if b != 32 { return "" }
+        i += 1
+    }
+    if not start { out += side }
+    return if pipe and any { out } else { "" }
+}
+// The parts of a table line. A sign after a backslash does not end a part.
+pub fn cells(src: Text, l: Line) -> List[Line] {
+    var out: List[Line] = []
+    var i = l.from
+    while i < l.to {
+        if src.byte(i) == 124 { i += 1 }
+        while i < l.to and scan.blank(src.byte(i)) { i += 1 }
+        if i == l.to { break }
+        let from = i
+        while i < l.to and not (src.byte(i) == 124 and (i == from or src.byte(i - 1) != 92)) { i += 1 }
+        var to = i
+        while to > from and scan.blank(src.byte(to - 1)) { to -= 1 }
+        out.push(Line { from: from, to: to, pad: 0 })
+    }
+    return out
+}
+fn pipes(p: Parser, l: Line) -> Int {
+    var n = 0
+    for i in l.from..l.to { if p.src.byte(i) == 124 and (i == l.from or p.src.byte(i - 1) != 92) { n += 1 } }
+    return n
+}
+// Turns the last line of the open paragraph into the head of a table, if this line fits under it, or adds a row.
+fn table(var p: Parser, at: Int, to: Int) -> Bool {
+    let n = p.leaf
+    let b = p.src.byte(at)
+    if b != 124 and b != 45 and b != 58 { return false }
+    let letters = columns(p, at, to)
+    if letters == "" { return false }
+    if p.nodes[n].lines.len == 0 { return false }
+    var head = p.nodes[n].lines[p.nodes[n].lines.len - 1]
+    head.from = skip(p, head.from, head.to)
+    // A backslash at the end belongs to the line end, so the text goes on.
+    var slashes = 0
+    while head.to - slashes > head.from and p.src.byte(head.to - slashes - 1) == 92 { slashes += 1 }
+    if slashes % 2 == 1 or pipes(p, head) == 0 or head.pad < 0 or cells(p.src, head).len != letters.len { return false }
+    if p.src.byte(head.from) != 124 {
+        // Without a sign in front, the names have to be the first line of the text.
+        if p.nodes[n].lines.len > 1 { take_labels(var p, n) }
+        if p.nodes[n].lines.len != 1 { return false }
+    }
+    var gone = p.nodes[n].lines.pop()
+    end_leaf(var p, head.from)
+    let t = add(var p, Kind.Table(letters), head.from)
+    p.leaf = t
+    row(var p, t, head)
+    return true
+}
+fn row(var p: Parser, table: Int, l: Line) {
+    let n = p.nodes.len
+    p.nodes.push(Node { kind: Kind.Row, parent: table, children: [], lines: cells(p.src, l), from: l.from, to: l.to, tight: true, task: 0 })
+    p.nodes[table].children.push(n)
+}
+// Something other than text or a table starts here.
+fn other_block(var p: Parser, at: Int, to: Int) -> Bool {
+    let b = p.src.byte(at)
+    if b == 62 or (b == 42 or b == 45 or b == 95) and is_rule(var p, at, to) { return true }
+    if b == 35 { let n = scan.run(p.src, at); return n < 7 and (at + n == to or scan.blank(p.src.byte(at + n))) }
+    if b == 96 or b == 126 { let n = scan.run(p.src, at); return n > 2 and (b == 126 or not p.src.slice(at + n, to).contains("`")) }
+    if b == 60 { return html_start(p, at, to, false) != "no" }
+    var i = at
+    while i < to and scan.digit(p.src.byte(i)) { i += 1 }
+    if i - at > 9 or i == to { return false }
+    let sign = p.src.byte(i)
+    let marked = if i > at { sign == 46 or sign == 41 } else { sign == 42 or sign == 45 or sign == 43 }
+    return marked and (i + 1 == to or scan.blank(p.src.byte(i + 1)))
+}

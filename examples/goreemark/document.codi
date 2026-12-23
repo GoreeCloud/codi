@@ -1,0 +1,153 @@
+// A GoreeMark or Markdown document: checked, taken apart, and written as HTML.
+use blocks
+use calc
+use html
+use inline
+use meta
+use parts
+use scan
+use unicode
+
+pub const MARKER = "<!-- goreemark:0.1 -->"
+pub const MOST_BYTES = 262144
+const MOST_EVENTS = 100000
+
+// One GoreeMark component, and where it stands in the source.
+pub struct Component { pub name: Text, pub from: Int, pub to: Int, pub node: Int, pub part: parts.Part }
+pub struct Document {
+    pub src: Text
+    // GoreeMark, and not only Markdown.
+    pub extended: Bool
+    // Where the text begins, after the marker and the details.
+    pub body: Int
+    pub details: List[meta.Detail]
+    pub tree: blocks.Tree
+    // For each block, the text in it. Table rows have one for each part.
+    pub texts: List[List[List[inline.Token]]]
+    pub components: List[Component]
+}
+
+fn line_of(src: Text, at: Int) -> Int {
+    var n = 1
+    for i in 0..at { if src.byte(i) == 10 { n += 1 } }
+    return n
+}
+
+pub fn read(src: Text) -> Document! {
+    if src.len > MOST_BYTES { fail "source exceeds byte limit" }
+    if unicode.invalid_at(src) >= 0 { fail "source is not UTF-8" }
+    for i in 0..src.len {
+        let c = src.byte(i)
+        if c < 32 and c != 9 and c != 10 and c != 13 or c == 127 or c == 194 and src.byte(i + 1) < 160 { fail "unsupported control character" }
+    }
+    let first = src.find("\n")
+    let line = if first < 0 { src } else if first > 0 and src.byte(first - 1) == 13 { src.slice(0, first - 1) } else { src.slice(0, first) }
+    let extended = line == MARKER
+    if not extended and line.starts_with("<!-- goreemark:") { fail "unsupported GoreeMark version" }
+    var head = meta.Head { details: [], end: 0 }
+    if extended { head = try meta.read(src, if first < 0 { src.len } else { first + 1 }) }
+    let body = src.slice(head.end, src.len)
+    let tree = blocks.parse(body, extended)
+    if tree.nodes.len > MOST_EVENTS { fail "document exceeds event limit" }
+    var d = Document { src: src, extended: extended, body: head.end, details: head.details, tree: tree, texts: [], components: [] }
+    var events = 0
+    var counts = parts.Counts { calculations: 0, visuals: 0, forms: 0, images: 0 }
+    for n in 0..tree.nodes.len {
+        var cells: List[List[inline.Token]] = []
+        let node = tree.nodes[n]
+        events += 2
+        match node.kind {
+            Paragraph => cells.push(inline.parse(blocks.content(body, node.lines), tree.labels, extended))
+            Heading(level) => cells.push(inline.parse(blocks.content(body, node.lines), tree.labels, extended))
+            Row => { for l in node.lines { cells.push(inline.parse(body.slice(l.from, l.to).split("\\|").join("|"), tree.labels, extended)) } }
+            Fenced(info) => {
+                events += node.lines.len
+                if extended and info.starts_with("gmd:") {
+                    let at = head.end + node.from
+                    let name = parts.name(info)
+                    if name == "" { fail "invalid GoreeMark component at line {line_of(src, at)}" }
+                    let part = parts.read(info, html.code_text(body, node.lines), var counts) catch why { fail why.split("@").join("{line_of(src, at)}") }
+                    d.components.push(Component { name: name, from: at, to: head.end + node.to, node: n, part: part })
+                }
+            }
+            Indented => events += node.lines.len
+            Html => events += node.lines.len
+            _ => {}
+        }
+        for c in cells { events += c.len }
+        if events > MOST_EVENTS { fail "document exceeds event limit" }
+        d.texts.push(cells)
+    }
+    return d
+}
+
+const TOP = "<!doctype html>\n<html><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\""
+const REST = " base-uri 'none'; form-action 'none'\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>GoreeMark document</title>"
+
+// A page that stands on its own. It loads nothing and runs nothing.
+pub fn page(d: Document) -> Text! {
+    var styled = false
+    for c in d.components { if parts.is_layout(c.part) { styled = true } }
+    let top = TOP + "default-src 'none';" + (if styled { " style-src 'sha256-{parts.STYLE_HASH}';" } else { "" }) + REST + (if styled { "<style>{parts.STYLE}</style>" } else { "" }) + "</head><body>\n"
+    let bottom = "</body></html>\n"
+    let inside = body(d)
+    if top.len + inside.len + bottom.len > html.LIMIT { fail "rendered output exceeds byte limit" }
+    return top + inside + bottom
+}
+// Only what goes between the page's body tags.
+pub fn body(d: Document) -> Text {
+    var w = html.new()
+    let src = d.src.slice(d.body, d.src.len)
+    // Blocks can sit inside each other tens of thousands deep, so this keeps its own list of where it is.
+    var path = [0]
+    var next = [0]
+    var component = 0
+    while path.len > 0 {
+        let here = path[path.len - 1]
+        let k = next[next.len - 1]
+        if k == 0 { html.start(var w, d.tree.nodes[here]) }
+        if k == d.tree.nodes[here].children.len {
+            html.end(var w, d.tree.nodes[here])
+            let gone = path.pop()
+            let done = next.pop()
+            continue
+        }
+        next[next.len - 1] = k + 1
+        let n = d.tree.nodes[here].children[k]
+        let node = d.tree.nodes[n]
+        match node.kind {
+            Paragraph => {
+                // In a tight list the text stands without a paragraph around it.
+                var bare = false
+                match d.tree.nodes[here].kind {
+                    Item(indent) => {
+                        bare = d.tree.nodes[d.tree.nodes[here].parent].tight
+                    }
+                    _ => {}
+                }
+                if not bare { html.block(var w, "<p>") }
+                html.task(var w, node.task)
+                html.line(var w, d.texts[n][0])
+                if not bare { html.put(var w, "</p>\n") }
+            }
+            Heading(level) => {
+                html.start(var w, node)
+                html.task(var w, node.task)
+                html.line(var w, d.texts[n][0])
+                html.put(var w, "</h{level}>\n")
+            }
+            Rule => html.start(var w, node)
+            Fenced(info) => {
+                if component < d.components.len and d.components[component].node == n {
+                    parts.write(var w, d.components[component].part)
+                    component += 1
+                } else { html.code(var w, info, html.code_text(src, node.lines)) }
+            }
+            Indented => html.code(var w, "", html.code_text(src, node.lines))
+            Html => html.words(var w, html.code_text(src, node.lines))
+            Row => match d.tree.nodes[here].kind { Table(letters) => html.row(var w, d.texts[n], letters, k == 0), _ => {} }
+            _ => { path.push(n); next.push(0) }
+        }
+    }
+    return w.out
+}

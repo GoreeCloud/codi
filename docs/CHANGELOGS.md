@@ -1,6 +1,11 @@
 # Changelogs
 
-## Unreleased: 0.0.12, 2026-12-22
+## Unreleased: 0.0.13, 2026-12-23
+
+- `examples/goreemark` holds the GoreeMark parser and HTML writer, written in Codi. One source runs on Linux, on the web and on Android.
+- Hosted tests compare it with GoreeMark's Rust version and with every example of the CommonMark specification.
+
+## 0.0.12, not released, 2026-12-22
 
 - `"2.5".parse_float()` turns text into a `Float`, with the same answer natively and on the web.
 - `Text.from_bytes([72, 105])` makes text from any bytes, for example to write a binary file.

@@ -1,0 +1,31 @@
+// Three commands of GoreeMark, written in Codi. Output and exit codes match the Rust version.
+use document
+use std.files
+
+const HELP = "usage: goreemark <command> <file>\n\n  validate   check a document\n  inspect    list its components and where they are\n  render     write it as an HTML page\n\nReads only. Nothing is changed, and nothing is sent anywhere."
+
+fn main() -> Int uses io, env, fs.read {
+    let a = args()
+    if a.len != 2 or not ["validate", "inspect", "render"].contains(a[0]) { print_error(HELP); return 1 }
+    let out = answer(a[0], a[1]) catch why { print_error("error: {why}"); return 1 }
+    print(out.slice(0, out.len - 1))
+    return 0
+}
+// Every answer ends with a line end, which `print` adds itself.
+fn answer(command: Text, path: Text) -> Text! uses fs.read {
+    let info = try files.info(path)
+    if info.kind != files.Kind.File { fail "input must be a regular, non-symlink file" }
+    if info.size > document.MOST_BYTES { fail "input exceeds byte limit" }
+    let src = try read_file(path)
+    let d = try document.read(src)
+    let profile = if d.extended { "GoreeMark01" } else { "Markdown" }
+    match command {
+        "validate" => return "valid {profile} ({src.len} bytes)\n"
+        "render" => return document.page(d)
+        _ => {
+            var out = "profile={profile}\nbytes={src.len}\ncomponents={d.components.len}\n"
+            for c in d.components { out += "{c.name} {c.from}..{c.to}\n" }
+            return out
+        }
+    }
+}

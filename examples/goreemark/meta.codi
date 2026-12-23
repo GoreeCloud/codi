@@ -1,0 +1,76 @@
+// The details at the top of a GoreeMark document: its title, language and so on. They are never shown or run.
+use scan
+use unicode
+
+const OPEN = "<!-- gmd:meta"
+const MOST = 8192
+const BAD = "invalid GoreeMark metadata"
+const KEYS = " title description language author tags id "
+
+pub struct Detail { pub key: Text, pub value: Text }
+pub struct Head { pub details: List[Detail], pub end: Int }
+
+// No spaces at the ends, and no control characters.
+pub fn clean(t: Text) -> Bool {
+    if t == "" { return true }
+    if unicode.is_white(unicode.code_at(t, 0)) or unicode.is_white(unicode.code_before(t, t.len)) { return false }
+    return not has_control(t)
+}
+pub fn has_control(t: Text) -> Bool {
+    for i in 0..t.len { if t.byte(i) < 32 or t.byte(i) == 127 or t.byte(i) == 194 and t.byte(i + 1) < 160 { return true } }
+    return false
+}
+
+fn known(name: Text) -> Bool = name != "" and not name.contains(" ") and KEYS.contains(" {name} ")
+// A random UUID in small letters. Other kinds can hold a time or the name of a computer.
+fn is_id(t: Text) -> Bool {
+    if t.len != 36 { return false }
+    for i in 0..36 {
+        let c = t.byte(i)
+        let small = c >= 97 and c <= 102
+        let good = if i == 8 or i == 13 or i == 18 or i == 23 { c == 45 } else if i == 14 { c == 52 } else if i == 19 { c == 56 or c == 57 or c == 97 or c == 98 } else { scan.digit(c) or small }
+        if not good { return false }
+    }
+    return true
+}
+// Such as `en` or `pt-BR`.
+fn is_language(t: Text) -> Bool {
+    for part in t.split("-") {
+        if part == "" or part.len > 8 { return false }
+        for i in 0..part.len { if not scan.word(part.byte(i)) { return false } }
+    }
+    return true
+}
+
+// Reads the details that start at `from`. Without any, the text begins there.
+pub fn read(src: Text, from: Int) -> Head! {
+    var details: List[Detail] = []
+    var at = from
+    var first = true
+    while at < src.len {
+        var to = at
+        while to < src.len and src.byte(to) != 10 { to += 1 }
+        let next = if to < src.len { to + 1 } else { to }
+        let line = src.slice(at, if to > at and src.byte(to - 1) == 13 { to - 1 } else { to })
+        at = next
+        if first {
+            if line != OPEN { return Head { details: [], end: from } }
+            first = false
+            continue
+        }
+        if at - from > MOST { fail BAD }
+        if line == "-->" {
+            if details.len == 0 { fail BAD }
+            return Head { details: details, end: at }
+        }
+        let colon = line.find(": ")
+        if colon < 0 { fail BAD }
+        let key = line.slice(0, colon)
+        let value = line.slice(colon + 2, line.len)
+        if not known(key) or value == "" or value.len > 1024 or not clean(value) or value.contains("--") or details.any(fn(d) = d.key == key) { fail BAD }
+        if key == "id" and not is_id(value) or key == "language" and not is_language(value) { fail BAD }
+        details.push(Detail { key: key, value: value })
+    }
+    if first { return Head { details: [], end: from } }
+    fail BAD
+}
