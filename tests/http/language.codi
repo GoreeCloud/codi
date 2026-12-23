@@ -67,7 +67,7 @@ test "an answer can be too large, and nobody may be there" uses net, clock {
     try open(fn(at) -> ! {
         var q = http.ask("GET", at + "/large")
         q.most = 29
-        expect why_not(q).ends_with("is damaged: more than 29 bytes would come")
+        expect why_not(q).ends_with("is larger than 29 bytes; `most` sets that limit")
         q.most = 30
         expect (try q.send()).body.len == 30
         expect why_not(http.ask("GET", at.split("http").join("https"))).ends_with(": what comes back is not encrypted")

@@ -172,7 +172,7 @@ fn read_request(c: net.Connection, line: Text, most: Int) -> Asked! {
         if expects.len > 1 or lower(expects[0]) != "100-continue" { fail "417 this can't be done" }
         if now and size != 0 { try c.send("HTTP/1.1 100 Continue\r\n\r\n") }
     }
-    let body = if size == CHUNKED { try read_chunks(c, most, 413) } else { try c.read_exactly(if size < 0 { 0 } else { size }) }
+    let body = if size == CHUNKED { try read_chunks(c, most) } else { try c.read_exactly(if size < 0 { 0 } else { size }) }
     let request = Request { method: part[0], path: if path == "*" and part[0] == "OPTIONS" { path } else { try clean_path(path) }, query: if mark < 0 { "" } else { target.slice(mark + 1, target.len) }, headers: headers, body: body, from: c.address() }
     return Asked { request: request, keep: now and not has_word(headers, "connection", "close") }
 }
@@ -208,7 +208,7 @@ fn body_size(headers: List[Header], now: Bool) -> Int! {
     if lengths.len > 1 or not is_number(lengths[0]) { fail "400 its length is not clear" }
     return try lengths[0].parse_int()
 }
-fn read_chunks(c: net.Connection, most: Int, too_large: Int) -> Text! {
+fn read_chunks(c: net.Connection, most: Int) -> Text! {
     var all = ""
     while true {
         let line = (try strict_line(c, 1024, 400)).otherwise("")
@@ -220,7 +220,7 @@ fn read_chunks(c: net.Connection, most: Int, too_large: Int) -> Text! {
             let rest = try read_headers(c)
             return all
         }
-        if size > most - all.len { fail "{too_large} the body is too large" }
+        if size > most - all.len { fail "413 the body is too large" }
         all += try c.read_exactly(size)
         if (try c.read_exactly(2)) != "\r\n" { fail "400 a piece is longer than it says" }
     }
@@ -293,6 +293,7 @@ pub fn Question.send(q: Question) -> Response! uses net.connect, clock {
         c.send(out + q.body) catch why { broke = why }
         return read_response(c, q.method, q.most) catch why {
             let bad = status_in(why)
+            if bad == 413 { fail "the answer of {at.name} is larger than {q.most} bytes; `most` sets that limit" }
             fail if broke != "" { broke } else { if bad > 0 { "the answer of {at.name} is damaged: {why.slice(4, why.len)}" } else { why } }
         }
     }))
@@ -306,8 +307,8 @@ fn read_response(c: net.Connection, method: Text, most: Int) -> Response! {
         let headers = try read_headers(c)
         if status < 200 { continue }
         let size = if method == "HEAD" or status == 204 or status == 304 { 0 } else { try body_size(headers, line.starts_with("HTTP/1.1")) }
-        if size > most { fail "400 more than {most} bytes would come" }
-        let body = if size == CHUNKED { try read_chunks(c, most, 400) } else { if size == NONE { try c.read_all(most) } else { try c.read_exactly(size) } }
+        if size > most { fail "413 the answer is too large" }
+        let body = if size == CHUNKED { try read_chunks(c, most) } else { if size == NONE { try c.read_all(most) } else { try c.read_exactly(size) } }
         return Response { status: status, headers: headers, body: body }
     }
     fail "400 it never comes to the point"
