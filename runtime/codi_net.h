@@ -18,7 +18,9 @@
 #define CT_SOCKS 16384
 #define CT_PIECE 65536
 /* `below`: the one that this task opened before, plus one. `busy`: who is reading (1) and sending (2) at the moment. */
-typedef struct { int64_t id; int below, busy; char *held; int64_t at, len, cap; } ct_sock;
+struct ct_tls; static void ct_tls_free(struct ct_tls *t); static void ct_ctx_free(void *ctx);
+/* `tls`: the encryption, if it has one. `ctx`: for a listener, the certificate that it shows. */
+typedef struct { int64_t id; int below, busy; char *held; int64_t at, len, cap; struct ct_tls *tls; void *ctx; } ct_sock;
 static ct_sock ct_socks[CT_SOCKS]; static int64_t ct_serial;
 
 static void ct_quiet(int fd) {
@@ -41,11 +43,11 @@ static int ct_socket(int family) {
 static int64_t ct_open(int fd) {
   int64_t id = __atomic_add_fetch(&ct_serial, 1, __ATOMIC_RELAXED) * CT_SOCKS + fd; ct_sock *s = &ct_socks[fd];
   /* Whoever had this place before is done with it. */
-  (void)__atomic_load_n(&s->id, __ATOMIC_ACQUIRE); s->below = ct_opened; s->busy = 0; s->held = NULL; s->at = s->len = s->cap = 0; __atomic_store_n(&s->id, id, __ATOMIC_RELEASE); ct_opened = fd + 1; return id;
+  (void)__atomic_load_n(&s->id, __ATOMIC_ACQUIRE); s->below = ct_opened; s->busy = 0; s->held = NULL; s->at = s->len = s->cap = 0; s->tls = NULL; s->ctx = NULL; __atomic_store_n(&s->id, id, __ATOMIC_RELEASE); ct_opened = fd + 1; return id;
 }
 /* The place of a connection, or NULL if it is closed. */
 static ct_sock *ct_sock_of(int64_t id) { ct_sock *s = id > 0 ? &ct_socks[id % CT_SOCKS] : NULL; return s && __atomic_load_n(&s->id, __ATOMIC_ACQUIRE) == id ? s : NULL; }
-static void ct_shut(int fd) { ct_sock *s = &ct_socks[fd]; ct_opened = s->below; char *held = s->held; s->held = NULL; __atomic_store_n(&s->id, 0, __ATOMIC_RELEASE); close(fd); ct_free(held); }
+static void ct_shut(int fd) { ct_sock *s = &ct_socks[fd]; ct_opened = s->below; char *held = s->held; struct ct_tls *tls = s->tls; void *ctx = s->ctx; s->held = NULL; s->tls = NULL; s->ctx = NULL; __atomic_store_n(&s->id, 0, __ATOMIC_RELEASE); ct_tls_free(tls); ct_ctx_free(ctx); close(fd); ct_free(held); }
 static void ct_close_down_to(int mark) { while (ct_opened != mark && ct_opened) ct_shut(ct_opened - 1); }
 
 static ct_rope *ct_hold_rope(void) {
@@ -74,6 +76,126 @@ static int ct_net_wait(int fd, short what, int also, int64_t until) {
   }
   ct_let_go(w); return r;
 }
+
+/* Encryption comes from the system's own OpenSSL 3, so a repair there reaches every program without building it again. It is
+   opened when it is first needed, and programs that never need it work without it. `tests/net/openssl.c` compares the numbers
+   below with OpenSSL's own. */
+#include <dlfcn.h>
+#include <arpa/inet.h>
+#define CT_SSL_LIST(X) \
+  X(void *, TLS_client_method, (void)) X(void *, TLS_server_method, (void)) X(void *, SSL_CTX_new, (void *)) X(void, SSL_CTX_free, (void *)) X(long, SSL_CTX_ctrl, (void *, int, long, void *)) \
+  X(void, SSL_CTX_set_security_level, (void *, int)) X(int, SSL_CTX_set_cipher_list, (void *, const char *)) X(uint64_t, SSL_CTX_set_options, (void *, uint64_t)) X(int, SSL_CTX_set_num_tickets, (void *, size_t)) \
+  X(void, SSL_CTX_set_verify, (void *, int, void *)) X(int, SSL_CTX_set_default_verify_paths, (void *)) X(void *, SSL_CTX_get_cert_store, (const void *)) X(int, SSL_CTX_use_certificate, (void *, void *)) \
+  X(int, SSL_CTX_use_PrivateKey, (void *, void *)) X(int, SSL_CTX_check_private_key, (const void *)) X(void *, SSL_new, (void *)) X(void, SSL_free, (void *)) X(void, SSL_set_bio, (void *, void *, void *)) \
+  X(long, SSL_ctrl, (void *, int, long, void *)) X(int, SSL_set1_host, (void *, const char *)) X(void, SSL_set_hostflags, (void *, unsigned)) X(void *, SSL_get0_param, (void *)) X(int, SSL_connect, (void *)) \
+  X(int, SSL_accept, (void *)) X(int, SSL_read, (void *, void *, int)) X(int, SSL_write, (void *, const void *, int)) X(int, SSL_shutdown, (void *)) X(int, SSL_get_error, (const void *, int)) X(long, SSL_get_verify_result, (const void *))
+#define CT_CRYPTO_LIST(X) \
+  X(void *, BIO_meth_new, (int, const char *)) X(int, BIO_meth_set_read, (void *, int (*)(void *, char *, int))) X(int, BIO_meth_set_write, (void *, int (*)(void *, const char *, int))) \
+  X(int, BIO_meth_set_ctrl, (void *, long (*)(void *, int, long, void *))) X(void *, BIO_new, (const void *)) X(void, BIO_set_data, (void *, void *)) X(void *, BIO_get_data, (void *)) X(void, BIO_set_init, (void *, int)) \
+  X(void, BIO_set_flags, (void *, int)) X(void, BIO_clear_flags, (void *, int)) X(void *, BIO_new_mem_buf, (const void *, int)) X(int, BIO_free, (void *)) \
+  X(void *, PEM_read_bio_X509, (void *, void **, int (*)(char *, int, int, void *), void *)) X(void *, PEM_read_bio_PrivateKey, (void *, void **, int (*)(char *, int, int, void *), void *)) \
+  X(void, X509_free, (void *)) X(void, EVP_PKEY_free, (void *)) X(int, X509_STORE_add_cert, (void *, void *)) X(int, X509_STORE_set_flags, (void *, unsigned long)) X(int, X509_VERIFY_PARAM_set1_ip_asc, (void *, const char *)) \
+  X(const char *, X509_verify_cert_error_string, (long)) X(void, ERR_clear_error, (void)) X(unsigned long, ERR_get_error, (void)) X(const char *, ERR_reason_error_string, (unsigned long))
+#define CT_ONE(ret, name, args) ret (*name) args;
+static struct { CT_SSL_LIST(CT_ONE) CT_CRYPTO_LIST(CT_ONE) } ct_ssl;
+#undef CT_ONE
+enum { CT_TLS_1_2 = 0x0303, CT_SET_MODE = 33, CT_SET_CACHE = 44, CT_SET_NAME = 55, CT_ADD_CHAIN = 89, CT_SET_LEAST = 123, CT_MODES = 1 | 2 | 16, CT_VERIFY_PEER = 1, CT_NO_PARTIAL_WILDCARDS = 4, CT_NEVER_SUBJECT = 32,
+  CT_PARTIAL_CHAIN = 0x80000, CT_WANT_READ = 2, CT_WANT_WRITE = 3, CT_SYSTEM = 5, CT_ENDED = 6, CT_BIO_READ = 1, CT_BIO_WRITE = 2, CT_BIO_RETRY = 8, CT_BIO_FLUSH = 11, CT_BIO_SOURCE = 0x400 };
+#define CT_NO_TICKET ((uint64_t)1 << 14)
+#define CT_NO_COMPRESSION ((uint64_t)1 << 17)
+#define CT_NO_RENEGOTIATION ((uint64_t)1 << 30)
+struct ct_tls { void *ssl; pthread_mutex_t lock; int fd; bool broken, cut; };
+
+/* OpenSSL reads and writes through these, because its own way would let a lost connection stop the whole program. */
+static int ct_bio_read(void *b, char *to, int room) {
+  struct ct_tls *t = ct_ssl.BIO_get_data(b); ssize_t n; do n = recv(t->fd, to, (size_t)room, 0); while (n < 0 && errno == EINTR);
+  ct_ssl.BIO_clear_flags(b, CT_BIO_READ | CT_BIO_WRITE | CT_BIO_RETRY); if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) ct_ssl.BIO_set_flags(b, CT_BIO_READ | CT_BIO_RETRY); if (!n) t->cut = true; return (int)n;
+}
+static int ct_bio_write(void *b, const char *from, int len) {
+  struct ct_tls *t = ct_ssl.BIO_get_data(b); ssize_t n; do n = send(t->fd, from, (size_t)len, MSG_NOSIGNAL); while (n < 0 && errno == EINTR);
+  ct_ssl.BIO_clear_flags(b, CT_BIO_READ | CT_BIO_WRITE | CT_BIO_RETRY); if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) ct_ssl.BIO_set_flags(b, CT_BIO_WRITE | CT_BIO_RETRY); return (int)n;
+}
+static long ct_bio_ctrl(void *b, int what, long n, void *p) { (void)b; (void)n; (void)p; return what == CT_BIO_FLUSH; }
+static int ct_no_password(char *to, int room, int writing, void *p) { (void)to; (void)room; (void)writing; (void)p; return -1; }
+
+static pthread_once_t ct_ssl_once = PTHREAD_ONCE_INIT; static bool ct_ssl_there; static void *ct_ssl_bio, *ct_ssl_system;
+/* What every use of encryption has in common: nothing older than TLS 1.2, and only ways that keep old conversations closed
+   when a key gets lost later. Nothing is remembered between connections. */
+static void *ct_ssl_new(bool serves) {
+  void *c = ct_ssl.SSL_CTX_new(serves ? ct_ssl.TLS_server_method() : ct_ssl.TLS_client_method()); if (!c) return NULL;
+  ct_ssl.SSL_CTX_set_security_level(c, 2); ct_ssl.SSL_CTX_set_options(c, CT_NO_TICKET | CT_NO_COMPRESSION | CT_NO_RENEGOTIATION); ct_ssl.SSL_CTX_ctrl(c, CT_SET_MODE, CT_MODES, NULL); ct_ssl.SSL_CTX_ctrl(c, CT_SET_CACHE, 0, NULL);
+  if (ct_ssl.SSL_CTX_ctrl(c, CT_SET_LEAST, CT_TLS_1_2, NULL) == 1 && ct_ssl.SSL_CTX_set_cipher_list(c, "ECDHE+AESGCM:ECDHE+CHACHA20") == 1 && ct_ssl.SSL_CTX_set_num_tickets(c, 0) == 1) { if (!serves) ct_ssl.SSL_CTX_set_verify(c, CT_VERIFY_PEER, NULL); return c; }
+  ct_ssl.SSL_CTX_free(c); return NULL;
+}
+static void ct_ssl_open(void) {
+  void *s = dlopen("libssl.so.3", RTLD_NOW | RTLD_LOCAL), *c = dlopen("libcrypto.so.3", RTLD_NOW | RTLD_LOCAL); if (!s || !c) return;
+#define CT_ONE(ret, name, args) if (!(*(void **)&ct_ssl.name = dlsym(from, #name))) return;
+  { void *from = s; CT_SSL_LIST(CT_ONE) } { void *from = c; CT_CRYPTO_LIST(CT_ONE) }
+#undef CT_ONE
+  ct_ssl_bio = ct_ssl.BIO_meth_new(127 | CT_BIO_SOURCE, "codi"); if (!ct_ssl_bio) return;
+  ct_ssl.BIO_meth_set_read(ct_ssl_bio, ct_bio_read); ct_ssl.BIO_meth_set_write(ct_ssl_bio, ct_bio_write); ct_ssl.BIO_meth_set_ctrl(ct_ssl_bio, ct_bio_ctrl);
+  ct_ssl_system = ct_ssl_new(false); ct_ssl_there = ct_ssl_system && ct_ssl.SSL_CTX_set_default_verify_paths(ct_ssl_system) == 1; ct_ssl.ERR_clear_error();
+}
+static ct_text *ct_ssl_ready(void) { pthread_once(&ct_ssl_once, ct_ssl_open); return ct_ssl_there ? NULL : ct_fail(CT_T("this system has no OpenSSL 3, which encrypted connections need")); }
+/* What OpenSSL says went wrong first. */
+static const char *ct_ssl_why(const char *otherwise) { unsigned long e = ct_ssl.ERR_get_error(); const char *w = e ? ct_ssl.ERR_reason_error_string(e) : NULL; ct_ssl.ERR_clear_error(); return w ? w : otherwise; }
+static ct_text *ct_two(const char *a, const char *b) { ct_text p[2] = { { a, (int64_t)strlen(a), 0 }, { b, (int64_t)strlen(b), 0 } }; return ct_fail(ct_cat(2, p)); }
+
+/* Gives a connection its encryption, and lets both sides agree on it. */
+static void ct_tls_free(struct ct_tls *t) { if (!t) return; ct_ssl.SSL_free(t->ssl); ct_ssl.ERR_clear_error(); pthread_mutex_destroy(&t->lock); free(t); }
+static struct ct_tls *ct_tls_new(int fd, void *ctx) {
+  struct ct_tls *t = calloc(1, sizeof *t); void *b = NULL; if (!t) return NULL; t->fd = fd; pthread_mutex_init(&t->lock, NULL); t->ssl = ct_ssl.SSL_new(ctx);
+  if (t->ssl) b = ct_ssl.BIO_new(ct_ssl_bio); if (!b) { ct_tls_free(t); return NULL; }
+  ct_ssl.BIO_set_data(b, t); ct_ssl.BIO_set_init(b, 1); ct_ssl.SSL_set_bio(t->ssl, b, b); return t;
+}
+/* 1 when it is done, 0 if it failed, and -2 if it is not wanted any more. */
+static int ct_tls_agree(struct ct_tls *t, bool serves) {
+  for (;;) {
+    if (!ct_wanted()) return -2;
+    ct_ssl.ERR_clear_error(); int r = serves ? ct_ssl.SSL_accept(t->ssl) : ct_ssl.SSL_connect(t->ssl); if (r == 1) return 1;
+    int e = ct_ssl.SSL_get_error(t->ssl, r); if (e != CT_WANT_READ && e != CT_WANT_WRITE) { t->broken = true; return 0; }
+    if (ct_net_wait(t->fd, e == CT_WANT_READ ? POLLIN : POLLOUT, -1, 0) == CT_NOT_WANTED) return -2;
+  }
+}
+/* Reads or writes a piece. Gives how much, 0 at a proper end, -1 for a lost connection, -2 if it is not wanted, -3 if the
+   other side is gone without having said that this was all, and -4 if the encryption does not fit. */
+static int64_t ct_tls_move(struct ct_tls *t, char *to, const char *from, int64_t len) {
+  if (len > 1 << 20) len = 1 << 20;
+  for (;;) {
+    if (!ct_wanted()) return -2;
+    pthread_mutex_lock(&t->lock); if (t->broken) { pthread_mutex_unlock(&t->lock); return -3; }
+    ct_ssl.ERR_clear_error(); errno = 0; int n = to ? ct_ssl.SSL_read(t->ssl, to, (int)len) : ct_ssl.SSL_write(t->ssl, from, (int)len), lost = errno, e = n > 0 ? 0 : ct_ssl.SSL_get_error(t->ssl, n); if (e == 1 || e == CT_SYSTEM) t->broken = true;
+    bool cut = t->cut; pthread_mutex_unlock(&t->lock);
+    if (n > 0) return n; if (e == CT_ENDED) return 0;
+    if (e != CT_WANT_READ && e != CT_WANT_WRITE) { errno = lost; return cut ? -3 : e == CT_SYSTEM && lost ? -1 : -4; }
+    if (ct_net_wait(t->fd, e == CT_WANT_READ ? POLLIN : POLLOUT, -1, 0) == CT_NOT_WANTED) return -2;
+  }
+}
+/* Tells the other side that this was all. */
+static void ct_tls_end(struct ct_tls *t, int64_t until) {
+  for (;;) {
+    pthread_mutex_lock(&t->lock); int r = 1, e = 0; if (!t->broken) { ct_ssl.ERR_clear_error(); r = ct_ssl.SSL_shutdown(t->ssl); e = r < 0 ? ct_ssl.SSL_get_error(t->ssl, r) : 0; } pthread_mutex_unlock(&t->lock);
+    if (e != CT_WANT_WRITE || ct_net_wait(t->fd, POLLOUT, -1, until) != CT_READY) return;
+  }
+}
+/* All certificates in a text, handed to `use` one by one. Gives how many, or -1. */
+static int ct_certificates(ct_text pem, int (*use)(void *ctx, void *cert, int i), void *ctx) {
+  if (pem.len > 1 << 24) return -1; void *b = ct_ssl.BIO_new_mem_buf(pem.len ? pem.p : "", (int)pem.len), *x; int n = 0; if (!b) return -1;
+  while (n >= 0 && (x = ct_ssl.PEM_read_bio_X509(b, NULL, ct_no_password, NULL))) { n = use(ctx, x, n) == 1 ? n + 1 : -1; }
+  /* Only the end of the text is a good reason to stop. */
+  unsigned long e = ct_ssl.ERR_get_error(); if (n >= 0 && (e & 0x7fffff) != 108) n = -1; ct_ssl.BIO_free(b); if (n >= 0) ct_ssl.ERR_clear_error(); return n;
+}
+static int ct_trust_one(void *ctx, void *x, int i) { (void)i; int ok = ct_ssl.X509_STORE_add_cert(ct_ssl.SSL_CTX_get_cert_store(ctx), x); ct_ssl.X509_free(x); return ok; }
+static int ct_show_one(void *ctx, void *x, int i) { if (i) { int ok = (int)ct_ssl.SSL_CTX_ctrl(ctx, CT_ADD_CHAIN, 0, x); if (ok != 1) ct_ssl.X509_free(x); return ok; } int ok = ct_ssl.SSL_CTX_use_certificate(ctx, x); ct_ssl.X509_free(x); return ok; }
+static const char *ct_distrust(long e) {
+  switch (e) {
+    case 9: return "its certificate is not valid yet"; case 10: return "its certificate has expired"; case 18: return "it signed its own certificate"; case 19: case 20: case 21: return "nobody that this program trusts has signed its certificate";
+    case 7: return "its certificate is not genuine"; case 23: return "its certificate was withdrawn"; case 25: case 32: case 79: return "its certificate was signed with one that may not do that";
+    case 26: return "its certificate is not meant for servers"; case 47: case 48: return "its authority may not sign for this name"; case 62: case 64: return "its certificate is for another name"; case 66: case 67: return "a key in its certificates is too weak";
+    case 68: return "its certificates are signed in a way that is too weak"; default: return ct_ssl.X509_verify_cert_error_string(e);
+  }
+}
+static void ct_ctx_free(void *ctx) { if (ctx) ct_ssl.SSL_CTX_free(ctx); }
 
 static ct_text ct_number(int64_t n) { char b[24]; return ct_copy_text(b, ct_itoa(n, b)); }
 static ct_text *ct_say_net(const char *what, ct_text host, int64_t port, const char *why) {
@@ -203,6 +325,7 @@ static ty_FI rt_accept(int64_t id, bool stops) {
 #ifndef __wasm__
 /* Gets the next piece from the other side. Gives how much, 0 at the end, -1 for an error, and -2 if it is not wanted. */
 static int64_t ct_fetch(int fd, char *to, int64_t room) {
+  if (ct_socks[fd].tls) return ct_tls_move(ct_socks[fd].tls, to, NULL, room);
   for (;;) {
     if (!ct_wanted()) return -2;
     ssize_t n = recv(fd, to, (size_t)room, 0); if (n >= 0) return n;
@@ -212,7 +335,11 @@ static int64_t ct_fetch(int fd, char *to, int64_t room) {
 }
 static bool ct_take(ct_sock *s, int what) { return !(__atomic_fetch_or(&s->busy, what, __ATOMIC_ACQUIRE) & what); }
 static void ct_give(ct_sock *s, int what) { __atomic_fetch_and(&s->busy, ~what, __ATOMIC_RELEASE); }
-static ct_text *ct_net_error(int64_t n) { return n == -2 ? ct_fail(CT_UNWANTED) : ct_os_fail(CT_T("the connection broke")); }
+static ct_text *ct_net_error(int64_t n) {
+  if (n == -3) return ct_fail(CT_T("the other side is gone without saying that it was done, so something may be missing"));
+  if (n == -4) return ct_two("the encryption broke: ", ct_ssl_why("it ended early"));
+  return n == -2 ? ct_fail(CT_UNWANTED) : ct_os_fail(CT_T("the connection broke"));
+}
 #define CT_READ_TWICE CT_T("two tasks read from this connection at the same time")
 #endif
 #ifdef CT_USE_rt_read
@@ -273,11 +400,73 @@ static ty_FN rt_send(int64_t id, ct_text data) {
   if (!ct_take(s, 2)) { r.e = ct_fail(CT_T("two tasks send to this connection at the same time")); return r; }
   for (int64_t at = 0; at < data.len;) {
     if (!ct_wanted()) { r.e = ct_net_error(-2); break; }
+    if (s->tls) { int64_t n = ct_tls_move(s->tls, NULL, data.p + at, data.len - at); if (n > 0) { at += n; continue; } r.e = ct_net_error(n ? n : -3); break; }
     ssize_t n = send(fd, data.p + at, (size_t)(data.len - at), MSG_NOSIGNAL); if (n >= 0) { at += n; continue; }
     if (errno == EINTR) continue; if (errno != EAGAIN && errno != EWOULDBLOCK) { r.e = ct_net_error(-1); break; }
     if (ct_net_wait(fd, POLLOUT, -1, 0) == CT_NOT_WANTED) { r.e = ct_net_error(-2); break; }
   }
   ct_give(s, 2);
+#endif
+  return r;
+}
+#endif
+#ifdef CT_USE_rt_protect
+/* Encrypts a connection that this program made, and makes sure that the other side is who it should be. `trust` is empty for
+   the system's own list, or holds one text with certificates. */
+static ty_FN rt_protect(int64_t id, ct_text host, int64_t port, ty_LT trust) {
+  ty_FN r = { 0 };
+#ifdef __wasm__
+  (void)id; (void)host; (void)port; (void)trust; r.e = ct_fail(CT_NO_NET);
+#else
+  ct_sock *s = ct_sock_of(id); if (!s) { r.e = ct_fail(CT_CLOSED); return r; } if ((r.e = ct_ssl_ready())) return r;
+  void *ctx = ct_ssl_system, *own = NULL; char name[256]; unsigned char address[16]; int64_t n = host.len; memcpy(name, host.p, (size_t)n); if (n > 1 && name[n - 1] == '.') n--; name[n] = 0;
+  bool number = inet_pton(AF_INET, name, address) == 1 || inet_pton(AF_INET6, name, address) == 1;
+  if (trust.len) {
+    ctx = own = ct_ssl_new(false); int all = own ? ct_certificates(trust.d[0], ct_trust_one, own) : -1; if (own) ct_ssl.X509_STORE_set_flags(ct_ssl.SSL_CTX_get_cert_store(own), CT_PARTIAL_CHAIN);
+    if (all < 1) { r.e = all ? ct_two("the certificates to trust can't be read: ", ct_ssl_why("they are damaged")) : ct_fail(CT_T("there is no certificate in the text to trust")); ct_ctx_free(own); return r; }
+  }
+  struct ct_tls *t = ct_tls_new((int)(id % CT_SOCKS), ctx); ct_ctx_free(own); if (!t) { r.e = ct_two("this connection can't be encrypted: ", ct_ssl_why("there is no memory")); return r; } s->tls = t;
+  ct_ssl.SSL_set_hostflags(t->ssl, CT_NO_PARTIAL_WILDCARDS | CT_NEVER_SUBJECT);
+  if (number ? ct_ssl.X509_VERIFY_PARAM_set1_ip_asc(ct_ssl.SSL_get0_param(t->ssl), name) != 1 : ct_ssl.SSL_set1_host(t->ssl, name) != 1 || ct_ssl.SSL_ctrl(t->ssl, CT_SET_NAME, 0, name) != 1) { r.e = ct_say_net("no safe connection to ", host, port, "its name can't be checked"); return r; }
+  int ok = ct_tls_agree(t, false); if (ok == 1) return r; if (ok == -2) { r.e = ct_fail(CT_UNWANTED); return r; }
+  long why = ct_ssl.SSL_get_verify_result(t->ssl);
+  r.e = why ? ct_say_net("can't trust ", host, port, ct_distrust(why)) : ct_say_net("no safe connection to ", host, port, ct_ssl_why(t->cut ? "it hung up" : "the connection broke")); ct_ssl.ERR_clear_error();
+#endif
+  return r;
+}
+#endif
+#ifdef CT_USE_rt_certify
+/* The certificate and key that a listener shows to those who call. */
+static ty_FN rt_certify(int64_t id, ct_text chain, ct_text key) {
+  ty_FN r = { 0 };
+#ifdef __wasm__
+  (void)id; (void)chain; (void)key; r.e = ct_fail(CT_NO_NET);
+#else
+  ct_sock *s = ct_sock_of(id); if (!s) { r.e = ct_fail(CT_CLOSED); return r; } if ((r.e = ct_ssl_ready())) return r;
+  void *ctx = ct_ssl_new(true), *k = NULL; int all = ctx ? ct_certificates(chain, ct_show_one, ctx) : -1;
+  if (all < 1) r.e = all ? ct_two("the certificate can't be used: ", ct_ssl_why("it is damaged")) : ct_fail(CT_T("there is no certificate in the text"));
+  else {
+    void *b = key.len && key.len < 1 << 20 ? ct_ssl.BIO_new_mem_buf(key.p, (int)key.len) : NULL; if (b) { k = ct_ssl.PEM_read_bio_PrivateKey(b, NULL, ct_no_password, NULL); ct_ssl.BIO_free(b); }
+    ct_ssl.ERR_clear_error(); if (!k) r.e = ct_fail(CT_T("the key of the certificate can't be read; it has to be without a password"));
+    else if (ct_ssl.SSL_CTX_use_PrivateKey(ctx, k) != 1 || ct_ssl.SSL_CTX_check_private_key(ctx) != 1) r.e = ct_fail(CT_T("the key does not belong to the certificate"));
+    if (k) ct_ssl.EVP_PKEY_free(k);
+  }
+  ct_ssl.ERR_clear_error(); if (r.e) ct_ctx_free(ctx); else s->ctx = ctx;
+#endif
+  return r;
+}
+#endif
+#ifdef CT_USE_rt_greet
+/* Encrypts a connection that came in, if its listener has a certificate. */
+static ty_FN rt_greet(int64_t id, int64_t listener) {
+  ty_FN r = { 0 };
+#ifdef __wasm__
+  (void)id; (void)listener; r.e = ct_fail(CT_NO_NET);
+#else
+  ct_sock *s = ct_sock_of(id), *l = ct_sock_of(listener); if (!s || !l) { r.e = ct_fail(CT_CLOSED); return r; } if (!l->ctx) return r;
+  struct ct_tls *t = ct_tls_new((int)(id % CT_SOCKS), l->ctx); if (!t) { r.e = ct_two("this connection can't be encrypted: ", ct_ssl_why("there is no memory")); return r; } s->tls = t;
+  int ok = ct_tls_agree(t, true); if (ok == 1) return r;
+  r.e = ok == -2 ? ct_fail(CT_UNWANTED) : ct_two("no safe connection: ", ct_ssl_why(t->cut ? "the other side hung up" : "the connection broke")); ct_ssl.ERR_clear_error();
 #endif
   return r;
 }
@@ -288,7 +477,7 @@ static ty_FN rt_finish(int64_t id) {
 #ifdef __wasm__
   (void)id; r.e = ct_fail(CT_NO_NET);
 #else
-  if (!ct_sock_of(id)) r.e = ct_fail(CT_CLOSED); else if (shutdown((int)(id % CT_SOCKS), SHUT_WR) && errno != ENOTCONN) r.e = ct_net_error(-1);
+  if (!ct_sock_of(id)) r.e = ct_fail(CT_CLOSED); else if (ct_socks[id % CT_SOCKS].tls) ct_tls_end(ct_socks[id % CT_SOCKS].tls, 0); else if (shutdown((int)(id % CT_SOCKS), SHUT_WR) && errno != ENOTCONN) r.e = ct_net_error(-1);
 #endif
   return r;
 }
@@ -300,7 +489,7 @@ static bool rt_close(int64_t id, bool well) {
 #ifndef __wasm__
   if (!ct_sock_of(id)) return false; int fd = (int)(id % CT_SOCKS);
   if (well) {
-    char b[4096]; int64_t all = 0, until = ct_clock() + 1000; ssize_t n; shutdown(fd, SHUT_WR);
+    char b[4096]; int64_t all = 0, until = ct_clock() + 1000; ssize_t n; if (ct_socks[fd].tls) ct_tls_end(ct_socks[fd].tls, until); shutdown(fd, SHUT_WR);
     while (all < 1 << 20 && (n = recv(fd, b, sizeof b, 0))) {
       if (n > 0) { all += n; continue; } if (errno == EINTR) continue;
       if ((errno != EAGAIN && errno != EWOULDBLOCK) || !all || ct_net_wait(fd, POLLIN, -1, until) != CT_READY) break;

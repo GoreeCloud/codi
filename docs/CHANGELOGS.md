@@ -1,6 +1,13 @@
 # Changelogs
 
-## Unreleased: 0.0.15, 2026-12-23
+## Unreleased: 0.0.16, 2026-12-23
+
+- Connections are encrypted with TLS 1.3 or 1.2, through the OpenSSL 3 of the system. The other side has to prove who it is.
+- Changed: `net.connect(host, port, work)` is now `net.connect(net.to(host, port), work)`, which encrypts, or `net.connect(net.plain(host, port), work)`, which does not. `net.listen` takes a `net.on(...)`, and `l.serve` no longer does.
+- `net.to(...).trusting(certificates)` trusts your own authority, or one certificate, instead of the system's list.
+- `net.on(...).with_certificate(chain, key)` serves with encryption. A server for other computers without a certificate has to say `plain`.
+
+## 0.0.15, not released, 2026-12-23
 
 - `std.net` calls other computers and serves them, over plain TCP. A connection is always closed when the function that got it ends.
 - `net.serve` lets in only programs on the same computer unless told otherwise, limits how many it serves at once and for how long, survives a crash in one connection, and finishes its work when asked to stop.

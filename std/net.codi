@@ -1,12 +1,28 @@
 // Connections to other computers. A connection exists while the function that got it runs, and is closed when that ends,
-// however it ends. Nothing here is encrypted.
+// however it ends.
 use std.tasks
 
 pub struct Connection { id: Int }
-pub struct Listener { id: Int, pub port: Int }
+
+// Whom to call. The connection is encrypted, and it only comes about if the other side proves that it is `host`.
+pub struct Target { pub host: Text, pub port: Int, pub plain: Bool, trust: List[Text] }
+pub fn to(host: Text, port: Int) -> Target = Target { host: host, port: port, plain: false, trust: [] }
+// The same without encryption: everybody on the way can read and change what is sent. For this computer, or a network that you
+// trust.
+pub fn plain(host: Text, port: Int) -> Target = Target { host: host, port: port, plain: true, trust: [] }
+// Trusts only these certificates, in the form that starts with "-----BEGIN CERTIFICATE-----", instead of the system's list.
+// They can be of a private authority, or of the server itself.
+pub fn Target.trusting(t: Target, certificates: Text) -> Target = Target { host: t.host, port: t.port, plain: t.plain, trust: [certificates] }
 
 // Calls another computer, and hands the connection to `work`.
-pub fn connect[T](host: Text, port: Int, work: fn(Connection) -> T!) -> T! uses net.connect = during(try rt_connect(host, port), work)
+pub fn connect[T](target: Target, work: fn(Connection) -> T!) -> T! uses net.connect {
+    if target.plain and target.trust.len > 0 { fail "a connection without encryption has no certificates to trust" }
+    let id = try rt_connect(target.host, target.port)
+    return during(id, fn(c) -> T! {
+        if not target.plain { try rt_protect(id, target.host, target.port, target.trust) }
+        return work(c)
+    })
+}
 
 // Everything is sent, or it fails.
 pub fn Connection.send(c: Connection, data: Text) -> ! = rt_send(c.id, data)
@@ -43,44 +59,65 @@ pub fn Connection.finish(c: Connection) -> ! = rt_finish(c.id)
 pub fn Connection.address(c: Connection) -> Text = rt_address(c.id)
 const PIECE = 65536
 
-// Waits for calls at an address of this computer. "127.0.0.1" lets in only programs on this computer, "0.0.0.0" everybody who
-// can reach it, and "::" as well through IPv6. With port 0 the system picks a free one.
-pub fn listen[T](address: Text, port: Int, work: fn(Listener) -> T!) -> T! uses net.listen {
-    let id = try rt_listen(address, port)
-    let result = work(Listener { id: id, port: rt_port(id) }) catch why {
+// How to serve: where, how many at once, and how many thousandths of a second each connection may take. "127.0.0.1" lets in
+// only programs on this computer, "0.0.0.0" everybody who can reach it, and "::" as well through IPv6. With port 0 the system
+// picks a free one. `plain` allows serving other computers without encryption.
+pub struct Server { pub address: Text, pub port: Int, pub at_once: Int, pub limit: Int, pub plain: Bool, certificate: List[Certificate] }
+struct Certificate { chain: Text, key: Secret[Text] }
+// Only for programs on this computer, 16 at once, with 30 seconds each. All of it can be changed.
+pub fn on(port: Int) -> Server = Server { address: "127.0.0.1", port: port, at_once: 16, limit: 30000, plain: false, certificate: [] }
+// Encrypts every connection. `chain` holds the certificate of this server, followed by those between it and the authority.
+pub fn Server.with_certificate(s: Server, chain: Text, key: Secret[Text]) -> Server {
+    var new = s
+    new.certificate = [Certificate { chain: chain, key: key }]
+    return new
+}
+
+pub struct Listener { id: Int, pub port: Int, server: Server }
+// Waits for calls. `work` gets the listener, which is there until `work` ends.
+pub fn listen[T](server: Server, work: fn(Listener) -> T!) -> T! uses net.listen {
+    try server.sensible()
+    let id = try rt_listen(server.address, server.port)
+    let result = begin(server, id, work) catch why {
         let closed = rt_close(id, false)
         fail why
     }
     let closed = rt_close(id, false)
     return result
 }
+fn begin[T](server: Server, id: Int, work: fn(Listener) -> T!) -> T! uses net.listen {
+    for c in server.certificate { try rt_certify(id, c.chain, c.key) }
+    return work(Listener { id: id, port: rt_port(id), server: server })
+}
 // Waits for the next call, and hands the connection to `work`.
-pub fn Listener.accept[T](l: Listener, work: fn(Connection) -> T!) -> T! uses net.listen = during(try rt_accept(l.id, false), work)
-
-// How to serve: where, how many at once, and how many thousandths of a second each connection may take.
-pub struct Server { pub address: Text, pub port: Int, pub at_once: Int, pub limit: Int }
-// Only for programs on this computer, 16 at once, with 30 seconds each. All of it can be changed.
-pub fn on(port: Int) -> Server = Server { address: "127.0.0.1", port: port, at_once: 16, limit: 30000 }
+pub fn Listener.accept[T](l: Listener, work: fn(Connection) -> T!) -> T! uses net.listen {
+    let id = try rt_accept(l.id, false)
+    return during(id, fn(c) -> T! {
+        try rt_greet(id, l.id)
+        return work(c)
+    })
+}
 
 // Answers every call until the program is asked to stop (Ctrl+C, or how a system stops a service). It then takes no new calls,
 // and ends when the last answer is done. What goes wrong in one connection, even a mistake such as an overflow, ends only that
 // connection, and is told to `trouble`.
-pub fn serve(server: Server, answer: fn(Connection) -> !, trouble: fn(Text)) -> ! uses net.listen, clock {
-    try server.sensible()
-    return listen(server.address, server.port, fn(l) -> ! { try l.serve(server, answer, trouble) })
-}
+pub fn serve(server: Server, answer: fn(Connection) -> !, trouble: fn(Text)) -> ! uses net.listen, clock = listen(server, fn(l) = l.serve(answer, trouble))
 // The same for a listener that is there already.
-pub fn Listener.serve(l: Listener, server: Server, answer: fn(Connection) -> !, trouble: fn(Text)) -> ! uses net.listen, clock {
-    try server.sensible()
+pub fn Listener.serve(l: Listener, answer: fn(Connection) -> !, trouble: fn(Text)) -> ! uses net.listen, clock {
     var workers: List[Int] = []
-    for i in 0..server.at_once { workers.push(i) }
+    for i in 0..l.server.at_once { workers.push(i) }
     let started = rt_watch(true)
-    tasks.map_at_most(server.at_once, workers, fn(w) -> Bool! {
+    tasks.map_at_most(l.server.at_once, workers, fn(w) -> Bool! {
         while true {
             let id = try rt_accept(l.id, true)
             if id < 0 { return true }
             var well = true
-            rt_alone(fn() -> ! { try tasks.within(server.limit, fn() = answer(Connection { id: id })) }) catch why {
+            rt_alone(fn() -> ! {
+                try tasks.within(l.server.limit, fn() -> ! {
+                    try rt_greet(id, l.id)
+                    try answer(Connection { id: id })
+                })
+            }) catch why {
                 well = false
                 if rt_wanted() { rt_alone(fn() -> ! { trouble(why) }) catch _ {} }
             }
@@ -96,6 +133,9 @@ pub fn Listener.serve(l: Listener, server: Server, answer: fn(Connection) -> !, 
 fn Server.sensible(s: Server) -> ! {
     if s.at_once < 1 or s.at_once > 250 { fail "a server can do 1 to 250 things at once, not {s.at_once}" }
     if s.limit < 1 { fail "a connection needs some time, not {s.limit} ms" }
+    if s.certificate.len == 0 and not s.plain and not s.address.starts_with("127.") and s.address != "::1" {
+        fail "others could read and change everything that is sent on {s.address}; give the server a certificate, or set `plain` to true if the network is safe"
+    }
 }
 fn during[T](id: Int, work: fn(Connection) -> T!) -> T! {
     let result = work(Connection { id: id }) catch why {

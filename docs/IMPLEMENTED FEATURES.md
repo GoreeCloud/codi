@@ -20,11 +20,12 @@ Evidence: `tests/run.sh`, run on Linux x86-64 and 64-bit ARM on 2026-12-23. `tes
 | Interfaces | Promised by a type, checked there, and asked for by generic code; permissions included | `tests/interfaces/`, `tests/fail/if_*.codi`, `tests/fuzz.py` |
 | Functions as values | Written in place or named; they copy what they use, and can't hide a permission | `tests/closures.codi`, `tests/fail/fn_*.codi`, `tests/fuzz.py` |
 | Several tasks at once | Same answer as one after another, whatever fails or stops; tasks are cancelled, limited in time, and never outlive the call that started them; one after another on the web | `tests/tasks/`, `tests/tasks.py`, `tests/android.py`, `tests/fail/tasks_*.codi` |
-| Connections | Calling and serving over plain TCP; always closed, limited in time and size; a server survives crashes, rude callers and too few open files, and ends its work when asked to stop | `tests/net/`, `tests/net.py`, `tests/android.py`, `tests/fail/net_*.codi` |
+| Encryption | TLS 1.3 and 1.2 through the system's OpenSSL 3; refuses certificates that are expired, for another name, from a stranger, forged or weak; refuses old versions and weak ciphers; notices changed and missing data | `tests/tls.py`, `tests/net/peer`, `tests/net/secure.codi`, `tests/net/openssl.c` |
+| Connections | Calling and serving over TCP; always closed, limited in time and size; a server survives crashes, rude callers and too few open files, and ends its work when asked to stop | `tests/net/`, `tests/net.py`, `tests/android.py`, `tests/fail/net_*.codi` |
 | Formatter | One layout for all code; checks its own result before writing | `tests/format/`, `tests/fuzz.py` |
 | Command line | Arguments, typed input, error output, exit codes | `tests/run.sh`, `examples/ucli-file` |
 | A real parser | The GoreeMark parser in Codi gives the same pages as the Rust version, on Linux, the web and Android | `tests/goreemark.py`, `tests/android.py` |
-| Standard modules | `std.files`, `std.json`, `std.tasks` and `std.net` | `tests/files.codi`, `tests/json.codi`, `tests/ucli.py`, `tests/tasks.py`, `tests/net.py` |
+| Standard modules | `std.files`, `std.json`, `std.tasks` and `std.net` | `tests/files.codi`, `tests/json.codi`, `tests/ucli.py`, `tests/tasks.py`, `tests/net.py`, `tests/tls.py` |
 | Damaged input | Random damage to real files is refused with a message, without a crash or a hang | `tests/broken.py` |
 | Memory | Released automatically on every path, including early returns and errors; `--check-memory` proves it for a run | `tests/memory.codi`, `tests/fuzz.py`, `tests/run.sh` |
 | Targets | Native and web builds print identical output for the suite | "native and web agree" |
@@ -36,7 +37,8 @@ Evidence: `tests/run.sh`, run on Linux x86-64 and 64-bit ARM on 2026-12-23. `tes
 - Calls into a library take turns, also when each of them runs tasks.
 - A program that stops on an error, such as overflow, exits without releasing memory first. The system reclaims it.
 - Packages are folders on this computer. Nothing is downloaded, and there is no choosing between versions.
-- Connections are not encrypted, and there is no HTTP. `net.connect` covers every computer; it can't be limited to one.
+- No encryption on Android, no certificates of callers, and no check for withdrawn certificates. There is no HTTP.
+- `net.connect` covers every computer; it can't be limited to one.
 - Looking up the name of a computer can't be cut short.
 - Each connection that is served takes a thread, 250 at most.
 - Other languages can call Codi, but Codi can't call them.

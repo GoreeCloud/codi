@@ -27,16 +27,21 @@ fn ask(c: net.Connection, times: Int) -> Int! {
     return bytes
 }
 export fn talk(times: Int) -> Text! uses net {
-    let r = try net.listen(HOME, 0, fn(l) = tasks.both(fn() = l.accept(echo), fn() = net.connect(HOME, l.port, fn(c) = ask(c, times))))
+    let r = try net.listen(net.on(0), fn(l) = tasks.both(fn() = l.accept(echo), fn() = net.connect(net.plain(HOME, l.port), fn(c) = ask(c, times))))
     return "{r.first} lines, {r.second} bytes"
 }
-export fn crash(zero: Int) -> Int! uses net = net.listen(HOME, 0, fn(l) = net.connect(HOME, l.port, fn(c) = 1 / zero))
+export fn crash(zero: Int) -> Int! uses net = net.listen(net.on(0), fn(l) = net.connect(net.plain(HOME, l.port), fn(c) = 1 / zero))
 // One waits for a call that never comes, until the other fails.
-export fn cancel(text: Text) -> Int! uses net, clock {
+export fn cancel(text: Text) -> Int! uses net.listen, clock {
     let r = try tasks.both(fn() -> Int! {
         try tasks.sleep(5)
         fail text
-        }, fn() = net.listen(HOME, 0, fn(l) = l.accept(fn(c) = 1)))
+        }, fn() = net.listen(net.on(0), fn(l) = l.accept(fn(c) = 1)))
     return r.first
 }
-export fn wait(ms: Int) -> Int! uses net, clock = tasks.within(ms, fn() = net.listen(HOME, 0, fn(l) = l.accept(fn(c) = 1)))
+export fn wait(ms: Int) -> Int! uses net.listen, clock = tasks.within(ms, fn() = net.listen(net.on(0), fn(l) = l.accept(fn(c) = 1)))
+// The same with encryption, on both sides.
+export fn safe(root: Text, chain: Text, key: Text) -> Text! uses net {
+    let r = try net.listen(net.on(0).with_certificate(chain, secret(key)), fn(l) = tasks.both(fn() = l.accept(echo), fn() = net.connect(net.to(HOME, l.port).trusting(root), fn(c) = ask(c, 100))))
+    return "{r.first} lines, {r.second} bytes"
+}

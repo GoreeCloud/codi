@@ -28,12 +28,13 @@ fn system(n: &str) -> Option<(&'static str, Vec<Type>, Type, &'static str)> {
         "rt_connect" => ("rt_connect", vec![Text, Int], f(Int), "net.connect"), "rt_listen" => ("rt_listen", vec![Text, Int], f(Int), "net.listen"), "rt_accept" => ("rt_accept", vec![Int, Bool], f(Int), "net.listen"),
         "rt_watch" => ("rt_watch", vec![Bool], Bool, "net.listen"), "rt_port" => ("rt_port", vec![Int], Int, ""), "rt_address" => ("rt_address", vec![Int], Text, ""), "rt_close" => ("rt_close", vec![Int, Bool], Bool, ""),
         "rt_read" => ("rt_read", vec![Int, Int], f(Text), ""), "rt_line" => ("rt_line", vec![Int, Int], f(l(Text)), ""), "rt_send" => ("rt_send", vec![Int, Text], f(Nothing), ""), "rt_finish" => ("rt_finish", vec![Int], f(Nothing), ""),
+        "rt_protect" => ("rt_protect", vec![Int, Text, Int, l(Text)], f(Nothing), "net.connect"), "rt_certify" => ("rt_certify", vec![Int, Text, Type::Secret(Box::new(Text))], f(Nothing), "net.listen"), "rt_greet" => ("rt_greet", vec![Int, Int], f(Nothing), "net.listen"),
         _ => return None,
     })
 }
 
 /// What needs `runtime/codi_net.h`.
-const NET: &[&str] = &["rt_connect", "rt_listen", "rt_accept", "rt_watch", "rt_port", "rt_address", "rt_close", "rt_read", "rt_line", "rt_send", "rt_finish"];
+const NET: &[&str] = &["rt_connect", "rt_listen", "rt_accept", "rt_watch", "rt_port", "rt_address", "rt_close", "rt_read", "rt_line", "rt_send", "rt_finish", "rt_protect", "rt_certify", "rt_greet"];
 
 pub const EFFECTS: &[(&str, &str)] = &[("io", "print to the console"), ("fs.read", "read files"), ("fs.write", "write files"), ("clock", "read the time"), ("secrets", "open Secret values"),
     ("net.connect", "call other computers"), ("net.listen", "let other computers call it"), ("env", "read its arguments and environment"), ("random", "use random numbers"), ("process", "start other programs")];

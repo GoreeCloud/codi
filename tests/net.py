@@ -21,9 +21,9 @@ def until(f, seconds=10):
 
 class Service:
     """A running `service.codi`."""
-    def __init__(self, program, address='127.0.0.1', at_once=16, limit=20000, files=None, family=socket.AF_INET):
+    def __init__(self, program, address='127.0.0.1', at_once=16, limit=20000, files=None, family=socket.AF_INET, more=()):
         self.said = []; self.family = family; self.to = {'0.0.0.0': '127.0.0.1', '::': '::1'}.get(address, address)
-        self.p = subprocess.Popen([str(program), address, '0', str(at_once), str(limit)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, preexec_fn=files and (lambda: resource.setrlimit(resource.RLIMIT_NOFILE, (files, files))))
+        self.p = subprocess.Popen([str(program), address, '0', str(at_once), str(limit), *map(str, more)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, preexec_fn=files and (lambda: resource.setrlimit(resource.RLIMIT_NOFILE, (files, files))))
         first = self.p.stdout.readline().split(); self.port = int(first[1]) if len(first) == 2 else 0
         self.reader = threading.Thread(target=lambda: self.said.extend(l.rstrip('\n') for l in self.p.stdout), daemon=True); self.reader.start()
     def call(self, timeout=60):

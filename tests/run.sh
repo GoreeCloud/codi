@@ -28,6 +28,7 @@ for f in std/*.codi examples/*.codi examples/ucli-file/main.codi tests/files.cod
 python3 tests/library.py > "$T/l" 2>&1; ok $? "$(tail -1 "$T/l")"; grep -A3 -E 'FAIL|skip' "$T/l"
 python3 tests/tasks.py "${CODI_TASKS:-1000}" > "$T/k" 2>&1; ok $? "$(tail -1 "$T/k")"; grep -A6 -E 'FAIL|skip' "$T/k"
 python3 tests/net.py "${CODI_NET:-600}" > "$T/n" 2>&1; ok $? "$(tail -1 "$T/n")"; grep -A6 -E 'FAIL|skip' "$T/n"
+python3 tests/tls.py "${CODI_NET:-1500}" > "$T/s" 2>&1; ok $? "$(tail -1 "$T/s")"; grep -A6 -E 'FAIL|skip' "$T/s"
 python3 tests/goreemark.py > "$T/g" 2>&1; ok $? "$(tail -1 "$T/g")"; grep -A3 -E 'FAIL|skip  Kotlin' "$T/g"
 python3 tests/packages.py "${CODI_BROKEN:-150}" "${CODI_SEED:-1}" > "$T/p" 2>&1; ok $? "$(tail -1 "$T/p")"; grep -A3 FAIL "$T/p"
 python3 tests/broken.py "${CODI_BROKEN:-150}" "${CODI_SEED:-1}" > "$T/b" 2>&1; ok $? "$(tail -1 "$T/b")"; grep -A3 FAIL "$T/b"
@@ -95,7 +96,7 @@ $C build tests/json.codi --tests --target web --check-memory -o "$T/json.wasm" >
 $C build tests/generics.codi --tests --target web --check-memory -o "$T/gen.wasm" > /dev/null; mem node "$T/gen.mjs"; ok $? "web build runs generics, maps and sets"
 $C build tests/closures.codi --tests --target web --check-memory -o "$T/clo.wasm" > /dev/null; mem node "$T/clo.mjs"; ok $? "web build runs functions as values"
 $C build tests/interfaces/main.codi --tests --target web --check-memory -o "$T/int.wasm" > /dev/null; mem node "$T/int.mjs"; ok $? "web build runs interfaces"
-printf 'use std.net\nfn main() uses io, net.connect { net.connect("127.0.0.1", 1, fn(c) -> ! {}) catch why { print(why) } }\n' > "$T/noweb.codi"; $C build "$T/noweb.codi" --target web -o "$T/noweb.wasm" > /dev/null; [ "$(node "$T/noweb.mjs")" = "connections are not available on the web target" ]; ok $? "web build says that it has no connections"
+printf 'use std.net\nfn main() uses io, net.connect { net.connect(net.plain("127.0.0.1", 1), fn(c) -> ! {}) catch why { print(why) } }\n' > "$T/noweb.codi"; $C build "$T/noweb.codi" --target web -o "$T/noweb.wasm" > /dev/null; [ "$(node "$T/noweb.mjs")" = "connections are not available on the web target" ]; ok $? "web build says that it has no connections"
 $C build tests/tasks/language.codi --tests --target web --check-memory -o "$T/task.wasm" > /dev/null; mem node "$T/task.mjs"; ok $? "web build runs tasks, one after another"
 $C build tests/memory.codi --tests --target web --check-memory -o "$T/mem.wasm" > /dev/null; mem node "$T/mem.mjs"; ok $? "web build releases all memory"
 cat > "$T/m.codi" <<'X'

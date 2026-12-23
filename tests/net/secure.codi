@@ -1,0 +1,107 @@
+// Encrypted connections with Codi on both sides. The argument is a folder with certificates from `tests/net/peer`.
+use std.net
+use std.tasks
+
+fn check(good: Bool, what: Text) uses io { print(if good { "ok    {what}" } else { "FAIL  {what}" }) }
+fn many(piece: Text, times: Int) -> Text {
+    var out = ""
+    for i in 0..times { out += piece }
+    return out
+}
+
+struct Files { root: Text, good: Text, key: Secret[Text], other_key: Secret[Text] }
+fn server(f: Files) -> net.Server = net.on(0).with_certificate(f.good, f.key)
+fn talk[A, B](f: Files, answer: fn(net.Connection) -> A!, ask: fn(net.Connection) -> B!) -> tasks.Both[A, B]! uses net = net.listen(server(f), fn(l) = tasks.both(fn() = l.accept(answer), fn() = net.connect(net.to("localhost", l.port).trusting(f.root), ask)))
+// How a server that should not start says so.
+fn refused(s: net.Server) -> Text uses net.listen = net.listen(s, fn(l) = "it started") catch why { why }
+
+fn main() -> ! uses io, net, clock, env, fs.read {
+    let dir = args()[0]
+    let f = Files {
+        root: try read_file("{dir}/root.pem"),
+        good: try read_file("{dir}/good.pem"),
+        key: secret(try read_file("{dir}/good.key")),
+        other_key: secret(try read_file("{dir}/direct.key"))
+    }
+
+    let r = try talk(f, fn(c) -> Text! {
+        let asked = try c.read_all(100)
+        try c.send("you said {asked}")
+        return asked
+        }, fn(c) -> Text! {
+            try c.send("hello")
+            try c.finish()
+            return try c.read_all(100)
+    })
+    check(r.first == "hello" and r.second == "you said hello", "one side ends, and the other goes on")
+
+    let big = many("0123456789abcdef", 1000000)
+    let w = try talk(f, fn(c) -> Int! {
+        var all = 0
+        while true {
+            let piece = try c.read()
+            if piece == "" { return all }
+            all += piece.len
+            try c.send(piece)
+        }
+        }, fn(c) = tasks.both(fn() -> Bool! {
+            try c.send(big)
+            try c.finish()
+            return true
+            }, fn() = c.read_all(big.len)))
+    check(w.first == big.len and w.second.second == big, "16 MB both ways, sending and reading at once")
+
+    let old = try talk(f, fn(c) = c, fn(c) = c)
+    check((old.first.read() catch why { why }) == "this connection is closed" and (old.second.read() catch why { why }) == "this connection is closed", "one that is kept too long finds nothing")
+
+    var start = clock_ms()
+    var said: List[Text] = []
+    // Somebody who takes the call and never says a word.
+    tasks.within(50, fn() = net.listen(net.on(0), fn(l) -> ! {
+        let x = try tasks.both(fn() = l.accept(fn(c) -> Int! { try tasks.sleep(9000); return 1 }), fn() = net.connect(net.to("localhost", l.port), fn(c) = 1))
+    })) catch why { said.push(why) }
+    // And one who calls and does the same.
+    tasks.within(50, fn() = net.listen(server(f), fn(l) -> ! {
+        let x = try tasks.both(fn() = l.accept(fn(c) = 1), fn() = net.connect(net.plain("localhost", l.port), fn(c) -> Int! { try tasks.sleep(9000); return 1 }))
+    })) catch why { said.push(why) }
+    // Nobody reads what is sent.
+    tasks.within(300, fn() -> ! {
+        let x = try talk(f, fn(c) -> Int! { try tasks.sleep(9000); return 1 }, fn(c) -> Int! {
+            for i in 0..100 { try c.send(big) }
+            return 1
+        })
+    }) catch why { said.push(why) }
+    check(said == ["this took longer than 50 ms", "this took longer than 50 ms", "this took longer than 300 ms"] and clock_ms() - start < 7000, "waits end in time")
+
+    let whole = server(f)
+    check(refused(whole) == "it started", "a good certificate and its key")
+    check(refused(net.on(0).with_certificate(f.good, f.other_key)) == "the key does not belong to the certificate", "a key of another certificate")
+    check(refused(net.on(0).with_certificate(f.good, secret("nothing"))) == "the key of the certificate can't be read; it has to be without a password", "a key that is none")
+    check(refused(net.on(0).with_certificate("", f.key)) == "there is no certificate in the text", "no certificate")
+    check(refused(net.on(0).with_certificate(f.good.slice(0, 300), f.key)).starts_with("the certificate can't be used: "), "half a certificate")
+    var open_door = net.on(0)
+    open_door.address = "0.0.0.0"
+    check(refused(open_door).starts_with("others could read and change everything that is sent on 0.0.0.0"), "no public server without a certificate")
+    open_door.plain = true
+    check(refused(open_door) == "it started", "unless that is asked for")
+    var safe_door = whole
+    safe_door.address = "0.0.0.0"
+    check(refused(safe_door) == "it started", "a public server with a certificate")
+
+    let ask = fn(t: net.Target) -> Text = net.connect(t, fn(c) = "connected") catch why { why }
+    try net.listen(whole, fn(l) -> ! {
+        let got = try tasks.both(fn() -> Int! {
+            for i in 0..3 { l.accept(fn(c) -> ! { let x = try c.read() }) catch _ {} }
+            return 1
+            }, fn() -> List[Text]! = [
+                ask(net.to("localhost", l.port).trusting(f.root)), ask(net.to("127.0.0.1", l.port).trusting(f.root)), ask(net.to("localhost", l.port)),
+                ask(net.to("localhost", l.port).trusting("")), ask(net.to("localhost", l.port).trusting(f.root.slice(0, 300))), ask(net.plain("localhost", l.port).trusting(f.root))
+        ])
+        let who = "can't trust localhost, port {l.port}: "
+        check(got.second[0] == "connected" and got.second[1] == "connected", "by name and by address")
+        check(got.second[2] == who + "nobody that this program trusts has signed its certificate", "the system's list does not know it")
+        check(got.second[3] == "there is no certificate in the text to trust", "an empty list does not mean the system's")
+        check(got.second[4].starts_with("the certificates to trust can't be read: "), "a damaged list")
+        check(got.second[5] == "a connection without encryption has no certificates to trust", "a list without encryption")
+    })
+}
