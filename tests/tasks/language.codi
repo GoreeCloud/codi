@@ -1,0 +1,143 @@
+use std.tasks
+
+enum Tree { Leaf, Node(Tree, Text, Tree) }
+struct Shop { name: Text, stock: Map[Text, Int], tree: Tree }
+
+fn grow(from: Int, to: Int) -> Tree {
+    if from >= to { return Tree.Leaf }
+    let mid = (from + to) / 2
+    return Tree.Node(grow(from, mid), "n{mid}", grow(mid + 1, to))
+}
+fn names(t: Tree) -> List[Text] {
+    match t {
+        Leaf => return []
+        Node(a, n, b) => {
+            var out = names(a)
+            out.push(n)
+            for x in names(b) { out.push(x) }
+            return out
+        }
+    }
+}
+fn shop() -> Shop {
+    var s = Shop { name: "corner", stock: Map.new(), tree: grow(0, 60) }
+    for i in 0..200 { s.stock.set("item {i}", i) }
+    return s
+}
+
+test "results keep the order of the list" uses clock {
+    let r = try tasks.map([5, 4, 3, 2, 1], fn(n) -> Text! {
+        try tasks.sleep(n * 3)
+        return "{n}"
+    })
+    expect r.join("") == "54321"
+    expect (try tasks.map([1, 2, 3], fn(x) = x * 2)).fold(0, fn(a, b) = a + b) == 12
+    var none: List[Int] = []
+    expect (try tasks.map(none, fn(x) = x)).len == 0
+    expect (try tasks.map_at_most(1, [1, 2], fn(x) = "{x}")).join(",") == "1,2"
+    expect (tasks.map_at_most(0, [1], fn(x) = x) catch []).len == 0
+}
+test "the first failure in the list is the answer, whatever ends first" uses clock {
+    for round in 0..5 {
+        let r = tasks.map([30, 20, 10, 0, 0], fn(ms) -> Int! {
+            try tasks.sleep(ms)
+            if ms != 30 { fail "task {ms}" }
+            return ms
+        }) catch why { expect why == "task 20"; [] }
+        expect r.len == 0
+    }
+}
+test "every task works with its own values" {
+    let s = shop()
+    let r = try tasks.map([0, 1, 2, 3, 4, 5, 6, 7], fn(n) -> Shop! {
+        var mine = s
+        mine.name += "{n}"
+        for i in 0..50 { mine.stock.set("item {i}", n) }
+        mine.stock.set("extra {n}", n)
+        var sum = 0
+        for v in mine.stock.values() { sum += v }
+        return Shop { name: mine.name + names(mine.tree).join("").slice(0, 4), stock: mine.stock, tree: if n % 2 == 0 { mine.tree } else { Tree.Node(mine.tree, "top", mine.tree) } }
+    })
+    expect s.stock.len == 200 and s.stock.get("item 7") == Option.Some(7) and s.name == "corner"
+    for n in 0..8 {
+        expect r[n].name == "corner{n}n0n1" and r[n].stock.len == 201 and r[n].stock.get("item 49") == Option.Some(n) and r[n].stock.get("item 50") == Option.Some(50)
+        expect names(r[n].tree).len == if n % 2 == 0 { 60 } else { 121 }
+    }
+}
+test "tasks inside tasks" {
+    let r = try tasks.map([1, 2, 3, 4], fn(a) -> Int! {
+        let inner = try tasks.map([10, 20, 30], fn(b) -> Int! {
+            let deep = try tasks.map([100, 200], fn(c) = a + b + c)
+            return deep[0] * deep[1]
+        })
+        return inner[0] + inner[1] + inner[2]
+    })
+    expect r[0] == 111 * 211 + 121 * 221 + 131 * 231 and r.len == 4
+    let bad = tasks.map([1, 2, 3], fn(a) = (try tasks.map([1, 2, 3], fn(b) -> Int! {
+        if a * b == 4 or a * b == 9 { fail "{a} times {b}" }
+        return a * b
+        })).len) catch why { expect why == "2 times 2"; [] }
+    expect bad.len == 0
+}
+test "a cancelled task ends soon" uses clock {
+    let start = clock_ms()
+    let r = tasks.map([0, 5000, 5000], fn(ms) -> Int! {
+        try tasks.sleep(if ms == 0 { 20 } else { ms })
+        if ms == 0 { fail "early" }
+        return ms
+    }) catch why { expect why == "early"; [] }
+    expect r.len == 0
+    // A long calculation that looks now and then.
+    let q = tasks.map([1, 0], fn(busy) -> Int! {
+        if busy == 1 { try tasks.sleep(10); fail "first" }
+        while tasks.wanted() {}
+        try tasks.check()
+        return 1
+    }) catch why { expect why == "first"; [] }
+    expect q.len == 0
+    // Also through the tasks of a task.
+    let deep = tasks.both(fn() -> Int! {
+        try tasks.sleep(20)
+        fail "left"
+        }, fn() = try tasks.map([1, 2], fn(x) -> Int! { try tasks.sleep(5000); return x })) catch why { expect why == "left"; tasks.Both { first: 0, second: [] } }
+    expect deep.second.len == 0
+    expect clock_ms() - start < 4000
+}
+test "a task that has had a limit of its own can still be cancelled" uses clock {
+    let start = clock_ms()
+    let r = tasks.map([0, 1], fn(n) -> Int! {
+        if n == 0 { try tasks.sleep(30); fail "first" }
+        let quick = try tasks.within(1000, fn() = 1)
+        try tasks.sleep(5000)
+        return quick
+    }) catch why { expect why == "first"; [] }
+    expect r.len == 0 and clock_ms() - start < 3000
+}
+test "a limit on time" uses clock {
+    let start = clock_ms()
+    expect (tasks.within(20, fn() -> Int! { try tasks.sleep(5000); return 1 }) catch why { expect why == "this took longer than 20 ms"; 7 }) == 7
+    expect (tasks.within(5000, fn() = 3) catch 0) == 3
+    expect (tasks.within(5000, fn() -> Int! { fail "its own" }) catch why { expect why == "its own"; 1 }) == 1
+    // The inner limit ends first, or the outer one does.
+    expect (tasks.within(5000, fn() = tasks.within(20, fn() -> Int! { try tasks.sleep(4000); return 1 }) catch 5) catch 0) == 5
+    expect (tasks.within(20, fn() = tasks.within(5000, fn() -> Int! { try tasks.sleep(4000); return 1 })) catch why { expect why == "this took longer than 20 ms"; 6 }) == 6
+    // A limit reaches the tasks that are started under it.
+    expect (tasks.within(20, fn() = (try tasks.map([4000, 4000], fn(ms) -> Int! { try tasks.sleep(ms); return ms })).len) catch why { expect why == "this took longer than 20 ms"; 8 }) == 8
+    expect clock_ms() - start < 3000 and tasks.wanted()
+}
+test "each and both" {
+    try tasks.each([1, 2, 3], fn(x) -> ! { if x > 3 { fail "large" } })
+    var why_not = ""
+    tasks.each([1, 5, 6], fn(x) -> ! { if x > 3 { fail "{x} is large" } }) catch why { why_not = why }
+    expect why_not == "5 is large"
+    let b = try tasks.both(fn() = shop().stock.len, fn() = names(grow(0, 9)).join(","))
+    expect b.first == 200 and b.second == "n0,n1,n2,n3,n4,n5,n6,n7,n8"
+}
+test "many small tasks" {
+    var l: List[Int] = []
+    for i in 0..3000 { l.push(i) }
+    let word = "shared by all of them"
+    let r = try tasks.map(l, fn(n) = word.slice(n % 5, 12) + "{n}")
+    expect r.len == 3000 and r[7] == "ared by al7" and r[2999] == "ed by al2999"
+    expect (try tasks.map_at_most(1000, l, fn(n) = n % 7)).fold(0, fn(a, b) = a + b) == 8994
+}

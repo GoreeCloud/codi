@@ -1,0 +1,55 @@
+// Several tasks at once. The answer is always the one that doing them one after another would give, including which error
+// it is. When one fails, those after it are cancelled, and nothing goes on after the call that started it.
+
+// How many run at the same time, unless a call says otherwise.
+const MOST = 16
+
+// Does the same work for every value, and gives the results in the order of the list.
+pub fn map[T, U](values: List[T], work: fn(T) -> U!) -> List[U]! = rt_tasks(values, MOST, work)
+// The same with a limit on how many run at once, for example to be gentle with another computer.
+pub fn map_at_most[T, U](most: Int, values: List[T], work: fn(T) -> U!) -> List[U]! {
+    if most < 1 { fail "at least one task has to be allowed at a time, not {most}" }
+    return rt_tasks(values, most, work)
+}
+// For work that gives nothing back.
+pub fn each[T](values: List[T], work: fn(T) -> !) -> ! {
+    let done = try map(values, fn(v) -> Bool! {
+        try work(v)
+        return true
+    })
+}
+
+pub struct Both[A, B] { pub first: A, pub second: B }
+enum Half[A, B] { First(A), Second(B) }
+// Does two different things at once.
+pub fn both[A, B](first: fn() -> A!, second: fn() -> B!) -> Both[A, B]! {
+    let halves = try map([true, false], fn(is_first) -> Half[A, B]! {
+        if is_first { return Half.First(try first()) }
+        return Half.Second(try second())
+    })
+    match halves[0] {
+        First(a) => match halves[1] { Second(b) => return Both { first: a, second: b }, First(x) => fail "" }
+        Second(x) => fail ""
+    }
+}
+
+// Gives up on work that takes longer than this many thousandths of a second. Work ends at the next `sleep`, use of a file or
+// look at `wanted()`, so a long calculation should look now and then.
+pub fn within[T](ms: Int, work: fn() -> T!) -> T! uses clock {
+    let start = rt_limit(ms)
+    let result = work() catch why {
+        let late = rt_unlimit()
+        if late and why == UNWANTED { fail "this took longer than {ms} ms" }
+        fail why
+    }
+    let late = rt_unlimit()
+    return result
+}
+const UNWANTED = "stopped, because the result is no longer needed"
+
+// Waits for this many thousandths of a second. Fails at once if the result is no longer needed.
+pub fn sleep(ms: Int) -> ! uses clock = rt_sleep(ms)
+// False once the result of this task is no longer needed. A long calculation can look now and then, and stop.
+pub fn wanted() -> Bool = rt_wanted()
+// Stops here if the result is no longer needed.
+pub fn check() -> ! { if not rt_wanted() { fail UNWANTED } }

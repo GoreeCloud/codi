@@ -1,0 +1,4 @@
+// expect: `write_file` needs permission to write files, but `save` does not declare it
+use std.tasks
+fn save(names: List[Text]) -> ! = tasks.each(names, fn(n) -> ! { try write_file(n, "") })
+fn main() -> ! uses fs { try save(["a"]) }

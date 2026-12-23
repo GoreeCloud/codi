@@ -5,7 +5,7 @@ Needs the Android SDK and NDK, a Kotlin compiler, and exactly one device (or AND
 files go to a folder of their own in /data/local/tmp, which is removed afterwards."""
 import os, re, shutil, struct, subprocess, sys, tempfile
 from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parent)); from kotlin_here import kotlin_compiler, runtime; from goreemark import cases, write
+sys.path.insert(0, str(Path(__file__).resolve().parent)); from kotlin_here import kotlin_compiler, runtime; from goreemark import cases, write; import tasks
 ROOT = Path(__file__).resolve().parent.parent; CODI = ROOT / 'target/release/codi'; done = bad = 0
 def ok(good, what, more=''):
     global done, bad
@@ -46,5 +46,12 @@ with tempfile.TemporaryDirectory() as t:
         r = run(tools / 'd8', '--release', '--min-api', '24', '--output', t / 'gdex.jar', t / 'g.jar', *runtime(kotlinc)); ok(r.returncode == 0, 'and becomes Android code', r); [run(adb, 'push', p, far + '/') for p in (t / 'g/jniLibs' / abi / 'libgoreemark.so', t / 'gdex.jar', t / 'files')]
         r = sh(f'cd {far} && CLASSPATH={far}/gdex.jar LD_LIBRARY_PATH={far} app_process -Xcheck:jni -Djava.library.path={far} {far} RenderKt {far}/files </dev/null 2>&1; echo "exit $?"')
         ok(f'{len(text)} documents in Kotlin, 0 different, and 0 from four threads' in r.stdout and 'exit 0' in r.stdout, f'on Android: {len(text)} GoreeMark documents become the same pages as on the web and Linux', r.stdout[-4000:] + r.stderr)
+        # Several tasks at once: the same random plans as on Linux.
+        r = run(CODI, 'build', 'tests/tasks/plans.codi', '--library', '--target', 'android', '-o', t / 'p'); ok(r.returncode == 0, 'builds the library that runs tasks', r); plans, want = tasks.make(600, api); (t / 'plans.txt').write_text('\n'.join(plans) + '\n')
+        r = run(llvm / 'clang', f'--target={cpu}-linux-android24', '-I', t / 'p', 'tests/tasks/use.c', '-L', t / 'p/jniLibs' / abi, '-lplans', '-Wl,-z,max-page-size=16384', '-o', t / 'plans'); ok(r.returncode == 0, 'the C program that uses it links', r); [run(adb, 'push', p, far + '/') for p in (t / 'p/jniLibs' / abi / 'libplans.so', t / 'plans', t / 'plans.txt')]
+        # Android 7 gives this warning about every program that clang links, so it is the one thing that may be said besides the answers.
+        for how in ('', ' together'):
+            r = sh(f'cd {far} && chmod 755 plans && LD_LIBRARY_PATH={far} ./plans{how} < plans.txt 2> plans.err; echo "exit $?"; cat plans.err'); got, _, said = r.stdout.replace('\r', '').partition('\nexit 0\n'); got = got.splitlines(); said = [l for l in said.splitlines() if not re.fullmatch(r'WARNING: linker: \S*/plans: unsupported flags DT_FLAGS_1=0x8000001', l)]; wrong = [x for x in zip(plans, want, got) if tasks.short(x[2]) != x[1]]
+            ok(not wrong and len(got) == len(plans) and not said, f"on Android: {len(plans)} random plans of tasks give what one after another gives{', from four threads' if how else ''}", '\n'.join([*map(str, wrong[:2]), *said]) + r.stdout[-1500:] + r.stderr)
     finally: sh(f'rm -rf {far}')
 print(f'{done} Android checks, {bad} failed'); sys.exit(bad > 0)

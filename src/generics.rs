@@ -181,7 +181,22 @@ impl Gen {
         if let (Kind::Lambda { .. }, Type::Func(ps, r)) = (&e.kind, pat) {
             let known = |g: &mut Self, t: &Type| -> Res<Option<Type>> { Ok(if g.unbound(t, map, keys) { None } else { Some(g.subst(t, map, e.pos)?) }) };
             let mut want = vec![]; for p in ps { want.push(known(self, p)?); } let ret = known(self, r)?;
-            let x = self.lambda(e, Some((want, ret)))?; self.learn(pat, &x.ty, map, keys, e.pos)?; return Ok(x);
+            // Where a function that may fail is asked for, `fn(x) = x * 2` fits too, and `fn(x) = 2 * try f(x)` may use `try`.
+            // The first time round finds the type of the value, and the second one makes the function that gives it.
+            // Types found inside it are kept until it is done, so functions in functions in functions don't take ever longer.
+            let open = ret.is_none() && matches!(**r, Type::Fallible(_)) && matches!(&e.kind, Kind::Lambda { ret: None, short: true, .. });
+            let x = if !open { self.lambda(e, Some((want, ret)))? } else {
+                let key = format!("{:?} {want:?}", e.pos); self.finding += 1;
+                let x = (|| {
+                    let got = match self.found.get(&key) { Some(t) => t.clone(), None => {
+                        let made = self.lambdas.len(); self.may_try = true; let x = self.lambda(e, Some((want.clone(), None)))?; self.lambdas.truncate(made);
+                        let Type::Func(_, got) = x.ty else { unreachable!() }; let got = if matches!(*got, Type::Fallible(_)) { *got } else { Type::Fallible(got) }; self.found.insert(key, got.clone()); got
+                    } };
+                    self.lambda(e, Some((want, Some(got))))
+                })();
+                self.finding -= 1; if self.finding == 0 { self.found.clear(); } x?
+            };
+            self.learn(pat, &x.ty, map, keys, e.pos)?; return Ok(x);
         }
         let x = if self.unbound(pat, map, keys) { self.value(e, None)? } else { let p = self.subst(pat, map, e.pos)?; self.value(e, Some(&p))? };
         self.learn(pat, &x.ty, map, keys, e.pos)?; Ok(x)

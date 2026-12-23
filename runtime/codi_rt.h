@@ -73,6 +73,32 @@ static int ct_itoa(int64_t v, char *out) {
   return k;
 }
 static const char *const ct_files[] = { CT_FILES };
+/* Counts, for programs that run several tasks. Threads only exist while tasks run, and `ct_many` changes only when there is
+   one, so the slower way of counting is used exactly when it is needed. */
+#if defined(CT_TASKS) && !defined(__wasm__)
+#include <setjmp.h>
+#include <pthread.h>
+static int ct_many;
+#define CT_LOCAL _Thread_local
+#define CT_UP(x) (ct_many ? (void)__atomic_fetch_add(&(x), 1, __ATOMIC_RELAXED) : (void)(x)++)
+#define CT_LAST(x) (ct_many ? __atomic_sub_fetch(&(x), 1, __ATOMIC_ACQ_REL) == 0 : --(x) == 0)
+#define CT_ONLY(x) (ct_many ? __atomic_load_n(&(x), __ATOMIC_ACQUIRE) == 1 : (x) == 1)
+/* Where a task goes on when its code has to stop. */
+typedef struct { jmp_buf back; const char *what; int at; } ct_jump;
+static CT_LOCAL ct_jump *ct_out;
+#define CT_LEAVE_TASK(w, l) do { if (ct_out) { ct_out->what = w; ct_out->at = l; _longjmp(ct_out->back, 1); } } while (0)
+static pthread_mutex_t ct_print_lock = PTHREAD_MUTEX_INITIALIZER;
+#define CT_PRINTING() pthread_mutex_lock(&ct_print_lock)
+#define CT_PRINTED() pthread_mutex_unlock(&ct_print_lock)
+#else
+#define CT_LOCAL
+#define CT_UP(x) ((void)(x)++)
+#define CT_LAST(x) (--(x) == 0)
+#define CT_ONLY(x) ((x) == 1)
+#define CT_LEAVE_TASK(w, l) ((void)0)
+#define CT_PRINTING() ((void)0)
+#define CT_PRINTED() ((void)0)
+#endif
 /* `at` holds the file number and the line. */
 #ifdef CT_LIBRARY
 /* In a library the caller goes on: the reason is kept, and the exported function that was called returns. */
@@ -95,13 +121,13 @@ static pthread_mutex_t ct_lock = PTHREAD_MUTEX_INITIALIZER; static jmp_buf ct_st
 #endif
 static void ct_say(const char *s, int n) { while (n-- > 0 && ct_why_len < (int)sizeof ct_why) ct_why[ct_why_len++] = *s++; }
 CT_COLD static void ct_trap(const char *what, int at) {
-  char b[24]; int n = ct_itoa(at & 0xfffff, b); ct_why_len = 0;
+  CT_LEAVE_TASK(what, at); char b[24]; int n = ct_itoa(at & 0xfffff, b); ct_why_len = 0;
   if (at) { const char *f = ct_files[at >> 20]; ct_say("stopped at ", 11); ct_say(f, ct_len(f)); ct_say(", line ", 7); ct_say(b, n); ct_say(": ", 2); }
   ct_say(what, ct_len(what)); CT_LEAVE();
 }
 #else
 CT_COLD static void ct_trap(const char *what, int at) {
-  char b[24]; int n = ct_itoa(at & 0xfffff, b);
+  CT_LEAVE_TASK(what, at); char b[24]; int n = ct_itoa(at & 0xfffff, b);
 #ifndef __wasm__
   fflush(stdout);
 #endif
@@ -136,13 +162,25 @@ static void *ct_raw_realloc(void *p, int64_t n) { return n < 0 ? NULL : realloc(
 #ifdef CT_CHECK_MEMORY
 /* `--check-memory`: count every block so that a program can prove it released everything. */
 static int64_t ct_live, ct_bytes, ct_peak, ct_total;
-static void ct_count_in(int64_t n) { ct_live++; ct_total++; ct_bytes += n; if (ct_bytes > ct_peak) ct_peak = ct_bytes; }
+#ifdef CT_TASKS
+#define CT_SUM(x, n) __atomic_add_fetch(&(x), n, __ATOMIC_RELAXED)
+#else
+#define CT_SUM(x, n) ((x) += (n))
+#endif
+static void ct_count_in(int64_t n) {
+  CT_SUM(ct_live, 1); CT_SUM(ct_total, 1); int64_t b = CT_SUM(ct_bytes, n);
+#ifdef CT_TASKS
+  int64_t p = __atomic_load_n(&ct_peak, __ATOMIC_RELAXED); while (b > p && !__atomic_compare_exchange_n(&ct_peak, &p, b, true, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) { }
+#else
+  if (b > ct_peak) ct_peak = b;
+#endif
+}
 static void *ct_alloc(int64_t n) { int64_t *p = ct_raw_alloc(n + 16); if (!p) ct_trap("out of memory", 0); p[0] = n; ct_count_in(n); return p + 2; }
-static void ct_free(void *v) { if (!v) return; int64_t *p = (int64_t *)v - 2; ct_live--; ct_bytes -= p[0]; memset(p, 0xDD, (size_t)p[0] + 16); ct_raw_free(p); }
+static void ct_free(void *v) { if (!v) return; int64_t *p = (int64_t *)v - 2; CT_SUM(ct_live, -1); CT_SUM(ct_bytes, -p[0]); memset(p, 0xDD, (size_t)p[0] + 16); ct_raw_free(p); }
 static void *ct_realloc(void *v, int64_t n) {
   if (!v) return ct_alloc(n);
   int64_t *p = (int64_t *)v - 2, old = p[0]; p = ct_raw_realloc(p, n + 16); if (!p) ct_trap("out of memory", 0);
-  p[0] = n; ct_live--; ct_total--; ct_bytes -= old; ct_count_in(n); return p + 2;
+  p[0] = n; CT_SUM(ct_live, -1); CT_SUM(ct_total, -1); CT_SUM(ct_bytes, -old); ct_count_in(n); return p + 2;
 }
 static void ct_memory_report(void) {
 #ifndef __wasm__
@@ -161,7 +199,7 @@ static void ct_memory_report(void) {}
 /* Releasing a long chain must not use a long stack: past a fixed depth the rest waits in a list. */
 typedef void (*ct_kill_fn)(void *p, int64_t len);
 typedef struct ct_wait { struct ct_wait *next; ct_kill_fn fn; void *p; int64_t len; } ct_wait;
-static ct_wait *ct_waiting; static int ct_depth;
+static CT_LOCAL ct_wait *ct_waiting; static CT_LOCAL int ct_depth;
 static void ct_kill(ct_kill_fn fn, void *p, int64_t len) {
   if (ct_depth >= 64) { ct_wait *w = ct_alloc(sizeof *w); *w = (ct_wait){ ct_waiting, fn, p, len }; ct_waiting = w; return; }
   ct_depth++; fn(p, len); ct_depth--;
@@ -171,8 +209,8 @@ static void ct_kill(ct_kill_fn fn, void *p, int64_t len) {
 typedef struct { int64_t rc; ct_kill_fn kill; } ct_env;
 /* List storage is preceded by its count, padded to keep 16-byte alignment. */
 #define CT_RC(d) (((int64_t *)(d))[-2])
-static inline ct_text dup_T(ct_text t) { if (t.o) t.o->rc++; return t; }
-static inline void drop_T(ct_text *t) { if (t->o && --t->o->rc == 0) ct_free(t->o); }
+static inline ct_text dup_T(ct_text t) { if (t.o) CT_UP(t.o->rc); return t; }
+static inline void drop_T(ct_text *t) { if (t->o && CT_LAST(t->o->rc)) ct_free(t->o); }
 static ct_text ct_new_text(int64_t len, int64_t cap) { ct_buf *b = ct_alloc((int64_t)sizeof(ct_buf) + cap); b->rc = 1; b->cap = cap; return (ct_text){ b->d, len, b }; }
 static ct_text ct_copy_text(const char *p, int64_t n) { ct_text t = ct_new_text(n, n); memcpy(t.o->d, p, (size_t)n); return t; }
 static ct_text *ct_fail(ct_text t) { ct_text *p = ct_alloc(sizeof *p); *p = t; return p; }
@@ -222,7 +260,7 @@ static ct_text ct_cat(int n, const ct_text *t) {
 /* `a += b`. Grows in place when nothing else holds the buffer, so building text in a loop stays fast. */
 static void ct_append(ct_text *a, ct_text b) {
   int64_t len = a->len + b.len;
-  if (a->o && a->o->rc == 1 && (a->p - a->o->d) + len <= a->o->cap) { memcpy(a->o->d + (a->p - a->o->d) + a->len, b.p, (size_t)b.len); a->len = len; return; }
+  if (a->o && CT_ONLY(a->o->rc) && (a->p - a->o->d) + len <= a->o->cap) { memcpy(a->o->d + (a->p - a->o->d) + a->len, b.p, (size_t)b.len); a->len = len; return; }
   ct_text r = ct_new_text(len, len < 16 ? 32 : len * 2);
   memcpy(r.o->d, a->p, (size_t)a->len); memcpy(r.o->d + a->len, b.p, (size_t)b.len); drop_T(a); *a = r;
 }
@@ -234,7 +272,14 @@ static ct_text ct_int_text(int64_t v) { char b[24]; return ct_copy_text(b, ct_it
 #ifdef __APPLE__
 #include <xlocale.h>
 #endif
-static locale_t ct_plain(void) { static locale_t c; if (!c) c = newlocale(LC_ALL_MASK, "C", (locale_t)0); return uselocale(c); }
+static locale_t ct_plain(void) {
+  static locale_t made; locale_t c = __atomic_load_n(&made, __ATOMIC_ACQUIRE), none = (locale_t)0;
+  if (!c) { /* Two tasks may get here at once: the first one's is kept. */
+    c = newlocale(LC_ALL_MASK, "C", (locale_t)0); if (!c) return uselocale((locale_t)0);
+    if (!__atomic_compare_exchange_n(&made, &none, c, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) { freelocale(c); c = none; }
+  }
+  return uselocale(c);
+}
 #define CT_PLAIN() locale_t ct_was = ct_plain()
 #define CT_PLAIN_END() ((void)uselocale(ct_was))
 #else
@@ -285,9 +330,9 @@ static ct_unit ct_print_error(ct_text t) {
 #ifndef __wasm__
   fflush(stdout);
 #endif
-  ct_host_write(2, t.p, t.len); ct_host_write(2, "\n", 1); return 0;
+  CT_PRINTING(); ct_host_write(2, t.p, t.len); ct_host_write(2, "\n", 1); CT_PRINTED(); return 0;
 }
-static ct_unit ct_print(ct_text t) { ct_host_write(1, t.p, t.len); ct_host_write(1, "\n", 1); return 0; }
+static ct_unit ct_print(ct_text t) { CT_PRINTING(); ct_host_write(1, t.p, t.len); ct_host_write(1, "\n", 1); CT_PRINTED(); return 0; }
 static ct_text ct_slice(ct_text t, int64_t a, int64_t b, int l) { if (a < 0 || b < a || b > t.len) ct_trap("text slice out of range", l); return dup_T((ct_text){ t.p + a, b - a, t.o }); }
 static int64_t ct_byte(ct_text t, int64_t i, int l) { return (unsigned char)t.p[ct_ix(i, t.len, l)]; }
 static ct_text ct_trim(ct_text t) { while (t.len && (unsigned char)t.p[0] <= 32) { t.p++; t.len--; } while (t.len && (unsigned char)t.p[t.len - 1] <= 32) t.len--; return dup_T(t); }
@@ -339,17 +384,26 @@ static ct_text ct_write_file(ct_text path, ct_text data) { (void)path; (void)dat
 #else
 static double ct_sqrt(double v) { return sqrt(v); }
 static int64_t ct_clock(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000LL + t.tv_nsec / 1000000; }
+/* A file is not touched any more for a task that has been cancelled. */
+#ifdef CT_TASKS
+static bool ct_wanted(void);
+#define CT_GOES_ON() ct_wanted()
+#define CT_CANCEL() do { if (!ct_wanted()) return CT_T("stopped, because the result is no longer needed"); } while (0)
+#else
+#define CT_GOES_ON() true
+#define CT_CANCEL() ((void)0)
+#endif
 static ct_text ct_oserr(ct_text path) { const char *e = strerror(errno); ct_text p[3] = { path, CT_T(": "), { e, (int64_t)strlen(e), 0 } }; return ct_cat(3, p); }
 static char *ct_cpath(ct_text t) { char *p = ct_alloc(t.len + 1); memcpy(p, t.p, (size_t)t.len); p[t.len] = 0; return p; }
 static ct_text ct_read_file(ct_text path, ct_text *out) {
-  char *name = ct_cpath(path); FILE *f = fopen(name, "rb"); ct_free(name); if (!f) return ct_oserr(path);
+  CT_CANCEL(); char *name = ct_cpath(path); FILE *f = fopen(name, "rb"); ct_free(name); if (!f) return ct_oserr(path);
   int64_t cap = 65536, n = 0; ct_buf *b = ct_alloc((int64_t)sizeof *b + cap);
   for (;;) { size_t r = fread(b->d + n, 1, (size_t)(cap - n), f); n += (int64_t)r; if (n < cap) break; cap *= 2; b = ct_realloc(b, (int64_t)sizeof *b + cap); }
   if (ferror(f)) { ct_text e = ct_oserr(path); fclose(f); ct_free(b); return e; }
   fclose(f); b->rc = 1; b->cap = cap; *out = (ct_text){ b->d, n, b }; return CT_T("");
 }
 static ct_text ct_write_file(ct_text path, ct_text data) {
-  char *name = ct_cpath(path); FILE *f = fopen(name, "wb"); ct_free(name); if (!f) return ct_oserr(path);
+  CT_CANCEL(); char *name = ct_cpath(path); FILE *f = fopen(name, "wb"); ct_free(name); if (!f) return ct_oserr(path);
   size_t w = fwrite(data.p, 1, (size_t)data.len, f); int c = fclose(f);
   if ((int64_t)w != data.len || c) return ct_oserr(path); return CT_T("");
 }

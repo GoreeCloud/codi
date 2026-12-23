@@ -24,6 +24,7 @@ fn system(n: &str) -> Option<(&'static str, Vec<Type>, Type, &'static str)> {
         "rt_info" => ("rt_info", vec![Text, Bool], f(l(Int)), "fs.read"), "rt_list" => ("rt_list", vec![Text], f(l(Text)), "fs.read"),
         "rt_sha256" => ("rt_sha256", vec![Text, Int], f(l(Text)), "fs.read"), "rt_bytes" => ("rt_bytes", vec![l(Int)], Text, ""),
         "rt_char" => ("rt_char", vec![Text, Int], Int, ""),
+        "rt_limit" => ("rt_limit", vec![Int], Int, "clock"), "rt_unlimit" => ("rt_unlimit", vec![], Bool, "clock"), "rt_sleep" => ("rt_sleep", vec![Int], f(Nothing), "clock"), "rt_wanted" => ("rt_wanted", vec![], Bool, ""),
         _ => return None,
     })
 }
@@ -64,11 +65,11 @@ pub struct Gen {
     /// Functions without a name: declarations and code. While one is generated, the outside values it uses.
     pub lambdas: Vec<(String, String)>, held_by: Vec<Vec<(String, Type)>>,
     // The function being generated.
-    scopes: Vec<HashMap<String, Var>>, n: usize, ret: Option<Type>, uses: Vec<String>, held: Vec<&'static str>, seen_uses: BTreeSet<&'static str>, loops: usize, frozen: Vec<String>, pub changed: Vec<String>, pub shared: BTreeSet<String>, indexed: BTreeSet<String>, pub fname: String,
+    scopes: Vec<HashMap<String, Var>>, n: usize, pub may_try: bool, pub finding: usize, pub found: HashMap<String, Type>, ret: Option<Type>, uses: Vec<String>, held: Vec<&'static str>, seen_uses: BTreeSet<&'static str>, loops: usize, frozen: Vec<String>, pub changed: Vec<String>, pub shared: BTreeSet<String>, indexed: BTreeSet<String>, pub fname: String,
     pub calls: BTreeMap<String, Vec<(String, usize)>>, pub reach: BTreeMap<String, Vec<(String, String, usize)>>,
     pub warnings: Vec<Error>,
 }
-pub struct Output { pub c: String, /** What other languages see of a library. */ pub faces: crate::library::Faces, pub gen: Gen, pub tests: usize, pub sha: bool }
+pub struct Output { pub c: String, /** What other languages see of a library. */ pub faces: crate::library::Faces, pub gen: Gen, pub tests: usize, pub sha: bool, /** It runs several tasks, so it needs threads. */ pub tasks: bool }
 
 pub fn cstr(s: &str) -> String {
     let mut o = String::from("\"");
@@ -128,10 +129,11 @@ pub fn compile(mods: &[Module], tests: bool, library: Option<&crate::library::Li
         format!("static int ct_run(void) {{\n  int64_t code = 0;\n{run}  ct_memory_report(); return (int)(code & 255);\n}}\n#ifdef __wasm__\n__attribute__((export_name(\"codi_main\"))) int ct_entry(void) {{ return ct_run(); }}\n#else\nint main(int argc, char **argv) {{ ct_argc = argc; ct_argv = argv; ct_host_exit(ct_run()); }}\n#endif\n")
     };
     g.types.insert(Type::Fallible(Box::new(Type::Nothing)));
-    let sys = if g.sys.is_empty() { String::new() } else { g.sys.iter().map(|s| format!("#define CT_USE_{s}\n")).collect::<String>() + include_str!("../runtime/codi_sys.h") };
+    let tasks = g.sys.iter().any(|s| ["rt_tasks", "rt_limit", "rt_sleep", "rt_wanted"].contains(s));
+    let sys = if g.sys.is_empty() { String::new() } else { g.sys.iter().filter(|s| !["rt_limit", "rt_unlimit", "rt_wanted"].contains(s)).map(|s| format!("#define CT_USE_{s}\n")).collect::<String>() + include_str!("../runtime/codi_sys.h") };
     let types = match g.emit_types() { Ok(t) => t, Err(e) => return Err(vec![e]) };
     let files: Vec<String> = mods.iter().map(|m| cstr(&m.file)).collect();
-    Ok(Output { faces, c: format!("{}#define CT_FILES {}\n{}\n{types}\n{sys}\n{protos}\n{bodies}\n{entry}", library.map_or(String::new(), |l| format!("#define CT_LIBRARY \"{}\"\n", l.name)), files.join(", "), include_str!("../runtime/codi_rt.h")), sha: g.sys.contains("rt_sha256"), gen: g, tests: ntests })
+    Ok(Output { faces, c: format!("{}{}#define CT_FILES {}\n{}\n{}{types}\n{sys}\n{protos}\n{bodies}\n{entry}", library.map_or(String::new(), |l| format!("#define CT_LIBRARY \"{}\"\n", l.name)), if tasks { format!("#define CT_TASKS\n{}", ["rt_limit", "rt_unlimit", "rt_wanted"].iter().filter(|s| g.sys.contains(**s)).map(|s| format!("#define CT_USE_{s}\n")).collect::<String>()) } else { String::new() }, files.join(", "), include_str!("../runtime/codi_rt.h"), if tasks { include_str!("../runtime/codi_tasks.h") } else { "" }), tasks, sha: g.sys.contains("rt_sha256"), gen: g, tests: ntests })
 }
 
 pub const BUILTINS: &[&str] = &["print", "print_error", "clock_ms", "read_file", "write_file", "sqrt", "to_float", "to_int", "text", "secret", "expose", "wrap_add", "wrap_mul"];
@@ -197,22 +199,22 @@ impl Gen {
                     let (ec, em, deep) = (ctype(e), mangle(e), self.managed(e));
                     let one = if deep { format!("dup_{em}(l->d[i])") } else { "l->d[i]".into() };
                     let _ = writeln!(fns, "static {c} new_{m}(int64_t cap, int l) {{ if (!cap) return ({c}){{ 0 }}; {ec} *d = ({ec} *)((char *)ct_alloc(ct_count(cap, sizeof({ec}), l) + 16) + 16); CT_RC(d) = 1; return ({c}){{ d, 0, cap }}; }}");
-                    let _ = writeln!(fns, "static inline {c} dup_{m}({c} v) {{ if (v.d) CT_RC(v.d)++; return v; }}");
+                    let _ = writeln!(fns, "static inline {c} dup_{m}({c} v) {{ if (v.d) CT_UP(CT_RC(v.d)); return v; }}");
                     let _ = writeln!(fns, "static void kill_{m}(void *p, int64_t len) {{ {}ct_free((char *)p - 16); }}", if deep { format!("{ec} *d = p; for (int64_t i = 0; i < len; i++) drop_{em}(&d[i]); ") } else { String::new() });
-                    let _ = writeln!(fns, "static inline void drop_{m}({c} *l) {{ if (l->d && --CT_RC(l->d) == 0) {}; }}", if deep { format!("ct_kill(kill_{m}, l->d, l->len)") } else { format!("kill_{m}(l->d, 0)") });
+                    let _ = writeln!(fns, "static inline void drop_{m}({c} *l) {{ if (l->d && CT_LAST(CT_RC(l->d))) {}; }}", if deep { format!("ct_kill(kill_{m}, l->d, l->len)") } else { format!("kill_{m}(l->d, 0)") });
                     let _ = writeln!(fns, "static __attribute__((noinline)) void split_{m}({c} *l) {{ {c} r = new_{m}(l->len, 0); for (int64_t i = 0; i < l->len; i++) r.d[i] = {one}; r.len = l->len; drop_{m}(l); *l = r; }}");
-                    let _ = writeln!(fns, "static inline void uniq_{m}({c} *l) {{ if (l->d && __builtin_expect(CT_RC(l->d) != 1, 0)) split_{m}(l); }}");
+                    let _ = writeln!(fns, "static inline void uniq_{m}({c} *l) {{ if (l->d && __builtin_expect(!CT_ONLY(CT_RC(l->d)), 0)) split_{m}(l); }}");
                     let _ = writeln!(fns, "static ct_unit push_{m}({c} *l, {ec} x) {{ uniq_{m}(l); if (l->len == l->cap) {{ int64_t cap = l->cap ? l->cap * 2 : 4, n = ct_count(cap, sizeof({ec}), 0) + 16; char *b = ct_realloc(l->d ? (char *)l->d - 16 : NULL, n); if (!l->d) *(int64_t *)b = 1; l->d = ({ec} *)(b + 16); l->cap = cap; }} l->d[l->len++] = x; return 0; }}");
                 }
                 Type::Func(..) => {
-                    let _ = writeln!(fns, "static inline {c} dup_{m}({c} v) {{ if (v.env) v.env->rc++; return v; }}");
-                    let _ = writeln!(fns, "static inline void drop_{m}({c} *v) {{ if (v->env && --v->env->rc == 0) ct_kill(v->env->kill, v->env, 0); }}");
+                    let _ = writeln!(fns, "static inline {c} dup_{m}({c} v) {{ if (v.env) CT_UP(v.env->rc); return v; }}");
+                    let _ = writeln!(fns, "static inline void drop_{m}({c} *v) {{ if (v->env && CT_LAST(v->env->rc)) ct_kill(v->env->kill, v->env, 0); }}");
                 }
                 Type::User(n) => {
                     let deep = self.managed(t);
                     let _ = writeln!(fns, "static box_{m} *mk_{m}({c} v) {{ box_{m} *p = ct_alloc(sizeof *p); p->rc = 1; p->v = v; return p; }}");
                     let _ = writeln!(fns, "static void killbox_{m}(void *p, int64_t len) {{ {}ct_free(p); }}", if deep { format!("drop_{m}(&((box_{m} *)p)->v); ") } else { String::new() });
-                    let _ = writeln!(fns, "static inline void unbox_{m}(box_{m} *p) {{ if (p && --p->rc == 0) ct_kill(killbox_{m}, p, 0); }}");
+                    let _ = writeln!(fns, "static inline void unbox_{m}(box_{m} *p) {{ if (p && CT_LAST(p->rc)) ct_kill(killbox_{m}, p, 0); }}");
                     if !deep { continue; }
                     let (mut up, mut down) = (String::new(), String::new());
                     if let Some(f) = self.structs.get(n) {
@@ -222,7 +224,7 @@ impl Gen {
                             let (mut u, mut d) = (String::new(), String::new());
                             for (k, ft) in ts.iter().enumerate() {
                                 let fm = mangle(ft);
-                                if self.boxed(ft, n) { let _ = write!(u, " if (v.u.v{i}.a{k}) v.u.v{i}.a{k}->rc++;"); let _ = write!(d, " unbox_{fm}(v->u.v{i}.a{k});"); }
+                                if self.boxed(ft, n) { let _ = write!(u, " if (v.u.v{i}.a{k}) CT_UP(v.u.v{i}.a{k}->rc);"); let _ = write!(d, " unbox_{fm}(v->u.v{i}.a{k});"); }
                                 else if self.managed(ft) { let _ = write!(u, " dup_{fm}(v.u.v{i}.a{k});"); let _ = write!(d, " drop_{fm}(&v->u.v{i}.a{k});"); }
                             }
                             if !u.is_empty() { let _ = write!(up, " if (v.tag == {i}) {{{u} }}"); let _ = write!(down, " if (v->tag == {i}) {{{d} }}"); }
@@ -785,6 +787,32 @@ impl Gen {
         let (code, _) = self.seq(&l, |y| format!("({{ {c} {k} = {}; {k}.call({}); }})", y[0], std::iter::once(format!("{k}.env")).chain(y[1..].iter().cloned()).collect::<Vec<_>>().join(", ")));
         Ok(vfx(code, *r))
     }
+    /// `rt_tasks(values, most, work)`: does the work for every value, several at once. The engine is in `runtime/codi_tasks.h`.
+    fn tasks(&mut self, args: &[Expr], pos: Pos) -> Res<V> {
+        let [l, most, f] = args else { return err(pos, "`rt_tasks` takes 3 values") }; let (l, most, f) = (self.value(l, None)?, self.value(most, Some(&Type::Int))?, self.value(f, None)?);
+        let (Type::List(t), Type::Func(_, r)) = (&l.ty, &f.ty) else { return err(pos, "`rt_tasks` takes a list and a function") }; let Type::Fallible(u) = &**r else { return err(pos, "`rt_tasks` takes a function that may fail") };
+        let (t, u) = ((**t).clone(), (**u).clone()); let lu = Type::List(Box::new(u.clone())); let ret = Type::Fallible(Box::new(lu.clone())); self.know(&lu); self.know(&ret); self.sys.insert("rt_tasks"); self.n += 1; let id = self.n;
+        let (cu, cr, cret, mlu) = (ctype(&u), ctype(r), ctype(&ret), mangle(&lu)); let gone = if self.managed(&u) { format!("drop_{}(&x.out[i].v);", mangle(&u)) } else { "(void)0;".into() };
+        let head = format!("static {cret} tasks_{id}({} l, int64_t most, {} f)", ctype(&Type::List(Box::new(t))), ctype(&f.ty));
+        self.lambdas.push((format!("{head};\n"), format!("struct all_{id} {{ {} l; {} f; struct {{ {cu} v; ct_text *e; }} *out; }};
+static int one_{id}(void *all, int64_t i) {{ struct all_{id} *x = all; {cr} r = x->f.call(x->f.env, x->l.d[i]); x->out[i].v = r.v; x->out[i].e = r.e; return r.e != NULL; }}
+{head} {{
+  {cret} r = {{ 0 }}; if (!l.len) return r;
+  struct all_{id} x = {{ l, f, ct_alloc(ct_count(l.len, sizeof *x.out, 0)) }}; ct_end *ends = ct_alloc(ct_count(l.len, sizeof *ends, 0)); for (int64_t i = 0; i < l.len; i++) ends[i].state = CT_SKIPPED;
+  int64_t first = ct_run_tasks(l.len, most, one_{id}, &x, ends);
+  if (first == l.len) {{ r.v = new_{mlu}(l.len, 0); for (int64_t i = 0; i < l.len; i++) r.v.d[i] = x.out[i].v; r.v.len = l.len; }}
+  else {{
+    for (int64_t i = 0; i < l.len; i++) {{ if (ends[i].state == CT_DONE) {{ {gone} }} if (ends[i].state == CT_FAILED && i != first) {{ ct_text t = ct_take_error(x.out[i].e); drop_T(&t); }} }}
+    if (ends[first].state == CT_TRAPPED) ct_trap(ends[first].what, ends[first].at);
+    r.e = x.out[first].e;
+  }}
+  ct_free(x.out); ct_free(ends); return r;
+}}
+", ctype(&l.ty), ctype(&f.ty))));
+        // What comes back may be part of what went in.
+        self.shared.insert(l.code.clone());
+        let a = [self.look(&l), self.look(&most), self.look(&f)]; let (code, _) = self.seq(&a, |x| format!("tasks_{id}({})", x.join(", "))); Ok(vfx(code, ret))
+    }
     /// A value that calls a named function.
     pub fn wrap_fn(&mut self, cname: &str, t: Type) -> V {
         let Type::Func(ps, r) = &t else { unreachable!() }; self.know(&t); self.n += 1; let name = format!("lam_{}", self.n);
@@ -794,7 +822,7 @@ impl Gen {
     }
     /// A function without a name. `want`: the types its place asks for, where they are known.
     pub fn lambda(&mut self, e: &Expr, want: Option<(Vec<Option<Type>>, Option<Type>)>) -> Res<V> {
-        let Kind::Lambda { params, ret, body, short } = &e.kind else { unreachable!() }; let pos = e.pos;
+        let Kind::Lambda { params, ret, body, short } = &e.kind else { unreachable!() }; let pos = e.pos; let may_try = std::mem::take(&mut self.may_try);
         if let Some((w, _)) = &want { if w.len() != params.len() { return err(pos, format!("this function should take {} value(s), but it takes {}", w.len(), params.len())); } }
         let mut ps = vec![];
         for (i, p) in params.iter().enumerate() {
@@ -803,7 +831,8 @@ impl Gen {
         let mut ret = match ret { Some(t) => Some(self.globalize(t, pos)?), None => want.as_ref().and_then(|w| w.1.clone()) };
         if !short && ret.is_none() && want.is_some() { return hint(pos, "this function does not say what it returns", "write it down, as in `fn(x) -> Int { ... }`"); }
         // Its body starts afresh, but still sees the variables around it.
-        let (loops, frozen, outer) = (std::mem::take(&mut self.loops), std::mem::take(&mut self.frozen), std::mem::replace(&mut self.ret, ret.clone()));
+        let inside = if may_try && ret.is_none() { Some(Type::Fallible(Box::new(Type::Nothing))) } else { ret.clone() };
+        let (loops, frozen, outer) = (std::mem::take(&mut self.loops), std::mem::take(&mut self.frozen), std::mem::replace(&mut self.ret, inside));
         self.held_by.push(vec![]); self.scopes.push(HashMap::new());
         let r = (|| {
             let mut cs = String::new(); for (p, t) in params.iter().zip(&ps) { let c = self.bind(&p.name, t.clone(), false, false, p.pos)?; let _ = write!(cs, ", {} {c}", ctype(t)); }
@@ -844,6 +873,7 @@ impl Gen {
             if !self.supports(&x.ty, "Key", &mut BTreeSet::new()) { return err(pos, format!("{} can't be used as a key", x.ty)); }
             let h = self.hash_code(&x.ty, "@1"); let (code, fx) = self.seq(&[self.look(&x)], |y| h.replace("@1", &y[0])); return Ok(V { code, ty: Type::Int, place: None, fx });
         }
+        if n == "rt_tasks" && self.cur.starts_with("std.") { return self.tasks(args, pos); }
         if let (Some((c, ps, ret, eff)), true) = (system(n), self.cur.starts_with("std.")) {
             if args.len() != ps.len() { return err(pos, format!("`{n}` takes {} value(s)", ps.len())); }
             if !eff.is_empty() { self.need(eff, n, pos)?; self.reach.entry(me).or_default().push((eff.into(), n.into(), line)); }

@@ -1,0 +1,6 @@
+// expect: `total` can't be changed here, because this function holds its own copy of it
+use std.tasks
+fn main() -> ! {
+    var total = 0
+    try tasks.each([1, 2, 3], fn(x) -> ! { total += x })
+}

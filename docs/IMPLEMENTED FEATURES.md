@@ -1,6 +1,6 @@
 # Implemented features
 
-Evidence: `tests/run.sh`, run on Linux x86-64 and 64-bit ARM on 2026-12-22. `tests/android.py` runs on Android in hosted tests.
+Evidence: `tests/run.sh`, run on Linux x86-64 and 64-bit ARM on 2026-12-23. `tests/android.py` runs on Android in hosted tests.
 
 | Area | What works | Evidence |
 | --- | --- | --- |
@@ -19,20 +19,23 @@ Evidence: `tests/run.sh`, run on Linux x86-64 and 64-bit ARM on 2026-12-22. `tes
 | Packages | Folders pinned by hash, with permissions that need agreement; repeatable builds; no network | `tests/packages.py` |
 | Interfaces | Promised by a type, checked there, and asked for by generic code; permissions included | `tests/interfaces/`, `tests/fail/if_*.codi`, `tests/fuzz.py` |
 | Functions as values | Written in place or named; they copy what they use, and can't hide a permission | `tests/closures.codi`, `tests/fail/fn_*.codi`, `tests/fuzz.py` |
+| Several tasks at once | Same answer as one after another, whatever fails or stops; tasks are cancelled, limited in time, and never outlive the call that started them; one after another on the web | `tests/tasks/`, `tests/tasks.py`, `tests/android.py`, `tests/fail/tasks_*.codi` |
 | Formatter | One layout for all code; checks its own result before writing | `tests/format/`, `tests/fuzz.py` |
 | Command line | Arguments, typed input, error output, exit codes | `tests/run.sh`, `examples/ucli-file` |
 | A real parser | The GoreeMark parser in Codi gives the same pages as the Rust version, on Linux, the web and Android | `tests/goreemark.py`, `tests/android.py` |
-| Standard modules | `std.files` and `std.json` | `tests/files.codi`, `tests/json.codi`, `tests/ucli.py` |
+| Standard modules | `std.files`, `std.json` and `std.tasks` | `tests/files.codi`, `tests/json.codi`, `tests/ucli.py`, `tests/tasks.py` |
 | Damaged input | Random damage to real files is refused with a message, without a crash or a hang | `tests/broken.py` |
 | Memory | Released automatically on every path, including early returns and errors; `--check-memory` proves it for a run | `tests/memory.codi`, `tests/fuzz.py`, `tests/run.sh` |
 | Targets | Native and web builds print identical output for the suite | "native and web agree" |
 
 ## Known limitations
 
-- Reference counts are not safe to share between threads. Codi has no threads yet.
+- Cancelling a task is a request. A calculation that never looks can't be ended, and `within` waits for it.
+- Nothing can be sent between tasks while they run. They get values at the start and give one back at the end.
+- Calls into a library take turns, also when each of them runs tasks.
 - A program that stops on an error, such as overflow, exits without releasing memory first. The system reclaims it.
 - Packages are folders on this computer. Nothing is downloaded, and there is no choosing between versions.
-- No concurrency or networking. Other languages can call Codi, but Codi can't call them.
+- No networking. Other languages can call Codi, but Codi can't call them.
 - Libraries are tested on Linux, Node 22, Chrome, desktop Java and Android in an emulator only. No real phone has run one yet. Very deep recursion in a native one ends the whole program.
 - File permissions cover all files. They can't be limited to one folder.
 - `std.files` does not work on the web target, and has only been tested on Linux.

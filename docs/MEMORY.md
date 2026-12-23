@@ -24,8 +24,11 @@ Two-core 2.3 GHz Xeon, best of seven runs. The smallest amount this method can s
 
 `bench/soak.codi` parsed, stored and discarded 261 million lines in 60 seconds. Its memory stayed at 12 MB.
 
+## Several tasks at once
+
+With [`std.tasks`](TASKS.md), a value can be used by several tasks at the same time. While tasks run, its count is changed in a way that is safe between threads. Before and after that, and in programs without tasks, the plain and faster way is used.
+
 ## Not done yet
 
 - A 24-hour soak.
-- Counts that are safe across threads.
 - Reusing storage in place when a value is about to be rebuilt.
