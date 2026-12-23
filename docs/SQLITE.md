@@ -124,6 +124,7 @@ try sqlite.open("notes.db", fn(db) -> ! {
 
 - Not on Android yet, because apps can't reach an SQLite there, and not on a web page. There it fails with a message.
 - One task at a time uses a database, also to read. That is plenty for a family, and too little for a service with thousands at once.
+- Every change waits for the disk. That took 26 thousandths of a second on a server with an ordinary disk, so about 40 changes a second. Many rows in one change take hardly longer than one.
 - A row and an answer from `rows` are whole in memory. A single value can have up to 1 GB.
 - The file is not encrypted. Everybody who can read it can read what is in it.
 - A file on a network drive is not safe if several computers use it.

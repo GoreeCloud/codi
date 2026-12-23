@@ -128,9 +128,9 @@ if __name__ == '__main__':
                 f = t / f'c{how}_{at}.db'; r = run(table, a, input=f'copy {f}\n'.encode(), env=fault(at, how)); said = r.stdout.startswith(b'copied'); whole = f.exists() and f.stat().st_size > 0
                 ok((not said or whole) and (not whole or healthy(f) and len(look(f, 'select * from t')) == len(look(a, 'select * from t'))) and (how == 0 or said or not f.exists() and not Path(f'{f}.part').exists()), f'a copy with failure {how} at {at} of {total}', f'{r.stdout} {r.stderr} {whole}')
         # Killed at any moment, over and over, on the same file, with several tasks at work.
-        f = t / 'killed.db'; first = 1; said = set()
+        f = t / 'killed.db'; first = 1; said = set(); start = time.monotonic(); run(bank, t / 'pace.db', '1', '30', '1'); pace = max(.06, (time.monotonic() - start) / 3)  # some disks are slow
         for i in range(AMOUNT // 2):
-            p = subprocess.Popen([bank, f, str(first), '4000', str(R.choice([1, 4]))], stderr=subprocess.PIPE); time.sleep(R.random() * .06); p.kill(); out = p.communicate()[1]; first += 4000; said |= {int(x) for x in re.findall(rb'done (\d+)\n', out)}
+            p = subprocess.Popen([bank, f, str(first), '4000', str(R.choice([1, 4]))], stderr=subprocess.PIPE); time.sleep(R.random() * pace); p.kill(); out = p.communicate()[1]; first += 4000; said |= {int(x) for x in re.findall(rb'done (\d+)\n', out)}
         there = {x[0] for x in look(f, 'select id from moves')}; ok(healthy(f) and look(f) == [(1000,)] and said <= there and len(said) > AMOUNT, f'killed {AMOUNT // 2} times: no money and no finished move is lost', f'{len(said)} {len(said - there)} {look(f)}')
         # Several programs with several tasks each.
         f = t / 'many.db'; ps = [subprocess.Popen([bank, f, str(1000 * i + 1), str(AMOUNT), '6'], stderr=subprocess.PIPE) for i in range(4)]; outs = [p.communicate(timeout=300)[1] for p in ps]; done = sum(len(re.findall(rb'done \d+', o)) for o in outs)
