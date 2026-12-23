@@ -53,6 +53,31 @@ $C check "$T/d.codi" 2>&1 | grep -q "nested too deeply"; ok $? "20,000 nested br
 for i in $(seq 1 20000); do printf '1 + '; done > "$T/l"; { printf 'fn main() uses io { print('; cat "$T/l"; printf '1) }\n'; } > "$T/l.codi"; [ "$($C check "$T/l.codi" 2>&1 | cut -c1-3)" = "ok:" ]; ok $? "a 20,001-term sum is accepted"
 { echo 'struct S0 { a: Int, b: Int }'; for i in $(seq 1 25); do echo "struct S$i { a: S$((i-1)), b: S$((i-1)) }"; done; printf 'enum E { A(S25), B }\nfn main() uses io { print(match E.B { A(s) => 1, B => 2 }) }\n'; } > "$T/s.codi"
 timeout 10 $C check "$T/s.codi" > /dev/null 2>&1; ok $? "25 structs that each hold the last one twice are checked quickly"
+# The first hash of a program has to match the later ones. Each case is a program of its own, because any earlier hash hides a mistake.
+first() { printf 'struct P { x: Int, y: Text }\nfn main() uses io {\n%s\n}\n' "$2" > "$T/h.codi"
+  for cc in gcc clang; do command -v $cc > /dev/null || continue; [ "$(CODI_CC=$cc $C run "$T/h.codi" 2>&1)" = "true true 2" ]; ok $? "the first $1 of a program is found again ($cc)"; done; }
+first "Int key" 'var m: Map[Int, Text] = Map.new()
+ m.set(1, "a")
+ m.set(2, "b")
+ print("{m.has(1)} {m.has(2)} {m.len}")'
+first "Bool key" 'var m: Map[Bool, Int] = Map.new()
+ m.set(true, 1)
+ m.set(false, 2)
+ print("{m.has(true)} {m.has(false)} {m.len}")'
+first "Text key" 'var m: Map[Text, Int] = Map.new()
+ m.set("a", 1)
+ m.set("b", 2)
+ print("{m.has("a")} {m.has("b")} {m.len}")'
+first "struct key" 'var m: Map[P, Int] = Map.new()
+ m.set(P { x: 1, y: "a" }, 1)
+ m.set(P { x: 2, y: "a" }, 2)
+ print("{m.has(P { x: 1, y: "a" })} {m.has(P { x: 2, y: "a" })} {m.len}")'
+first "list key" 'var m: Map[List[Int], Int] = Map.new()
+ m.set([1], 1)
+ m.set([2], 2)
+ print("{m.has([1])} {m.has([2])} {m.len}")'
+first "value in a set" 'let s = Set.of([1, 2, 1])
+ print("{s.has(1)} {s.has(2)} {s.len}")'
 for f in hello tour; do
   $C run examples/$f.codi > "$T/n" 2>&1; $C build examples/$f.codi --target web -o "$T/$f.wasm" > /dev/null && node "$T/$f.mjs" > "$T/w" 2>&1
   cmp -s "$T/n" "$T/w"; ok $? "native and web agree: $f"

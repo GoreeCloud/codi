@@ -16,6 +16,7 @@
 - `codi permissions` lists what each package needs.
 - The compiler itself now contains SHA-256 from HACL*, to check locked packages.
 - `docs/PACKAGES.md` explains all of it.
+- Fixed: when GCC built the program, a map could lose its first key without any message. It happened if that key was a whole number, true or false, or a struct or list starting with one, and nothing had been hashed before. Text keys and sets were not affected. Every version since 0.0.3 had this.
 
 ## 0.0.7, not released, 2026-12-22
 
