@@ -8,6 +8,6 @@ Targets, not claims of superiority.
 | Verbose Go errors ([Go team](https://go.dev/blog/error-syntax)) | One word to pass an error on, and no silent drops | Implemented |
 | Missing Go enums ([survey](https://go.dev/blog/survey2025)) | Enums with data and covered matching | Implemented |
 | Garbage collector pauses, or lifetime rules in everyday code | Memory released at once, with nothing to write | Implemented for single-threaded programs |
-| Dependencies that quietly gain powers | Permissions per package, visible in review | Function level implemented; packages planned |
+| Dependencies that quietly gain powers | Permissions per package, visible in review | Implemented for functions and packages |
 
 Benchmarks and their sources are in [`bench/`](../bench). They compare small programs, not applications.

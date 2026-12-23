@@ -1,6 +1,15 @@
 # Changelogs
 
-## Unreleased: 0.0.7, 2026-12-22
+## Unreleased: 0.0.8, 2026-12-22
+
+- Packages: a folder with a `codi.package` file can be used by other programs, as in `use kit from "../kit"`.
+- `codi lock` records every package by hash in `codi.lock`. A changed package stops the build until it is locked again.
+- A package gets only the permissions listed after `allow`. One that starts to need more stops the build.
+- `codi permissions` lists what each package needs.
+- The compiler itself now contains SHA-256 from HACL*, to check locked packages.
+- `docs/PACKAGES.md` explains all of it.
+
+## 0.0.7, not released, 2026-12-22
 
 - Interfaces: `interface Shape { fn area(self) -> Float }`, promised with `struct Circle: Shape` and asked for with `[T: Shape]`.
 - Permissions are part of a promise. A type can't need more than its interface allows.

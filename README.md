@@ -4,7 +4,7 @@
 
 Codi is GoreeCloud's planned default programming language: statically typed, compiled to native code and WebAssembly, with permissions and secrets checked by the compiler.
 
-> **Status: 0.0.7, stage-0 bootstrap compiler.** It runs real programs, but it is not ready for production. The language will change without notice. It has no networking, threads or downloadable packages yet.
+> **Status: 0.0.8, stage-0 bootstrap compiler.** It runs real programs, but it is not ready for production. The language will change without notice. It has no networking or threads yet.
 
 ```codi
 fn load(path: Text) -> Text! uses fs.read = read_file(path)
@@ -31,6 +31,8 @@ fn main() uses io {
 ```
 
 [Modules and generics](docs/MODULES-AND-GENERICS.md) explains both. Functions are values too, as in `people.sorted_by(fn(a, b) = a.age < b.age)`. See [Functions as values](docs/FUNCTIONS-AS-VALUES.md). A type can promise what it does, as in `struct Circle: Shape`. See [Interfaces](docs/INTERFACES.md).
+
+Code can be shared as a [package](docs/PACKAGES.md): a folder that is pinned by hash, and gets only the permissions you agree to.
 
 ## Try it
 
@@ -72,4 +74,4 @@ Reading and writing files are separate permissions: `fs.read` and `fs.write`. `f
 
 ## License
 
-[Apache-2.0 WITH LLVM-exception](LICENSE). The exception means programs you compile with Codi carry no attribution duty for the embedded runtime. Codi itself is original code with no package dependencies. Programs that hash files also include SHA-256 from [HACL*](third_party/README.md), under the MIT license, whose notice has to be kept.
+[Apache-2.0 WITH LLVM-exception](LICENSE). The exception means programs you compile with Codi carry no attribution duty for the embedded runtime. Codi itself is original code with no package dependencies. The compiler, and programs that hash files, also include SHA-256 from [HACL*](third_party/README.md), under the MIT license, whose notice has to be kept.
