@@ -21,6 +21,7 @@ This prints `Bo, Ada` and then `6`.
 ## Writing one
 
 - `fn(a, b) = a < b` gives the value of one expression. `fn(t: Text) -> Int! { ... }` has a body with several lines, and says what it returns.
+- Where a function that may fail is asked for, the short form may use `try`: `tasks.map(names, fn(n) = "{n}: {try read_file(n)}")`. It may also be one that never fails.
 - Leave parameter types out where the place already says them, as `sorted_by` does. Otherwise write them: `fn(x: Int) = x + 1`.
 - A named function works too: `people.map(name)`. Built-in functions such as `print` have to be wrapped: `fn(t: Text) = print(t)`.
 - The type is written `fn(Int, Int) -> Bool`. It can be used for parameters, results, fields, lists and maps.

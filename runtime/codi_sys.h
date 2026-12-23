@@ -78,6 +78,7 @@ static ty_FLT rt_list(ct_text path) {
 #ifdef __wasm__
   (void)path; r.e = ct_fail(CT_T("files are not available on the web target"));
 #else
+  if (!CT_GOES_ON()) { r.e = ct_fail(CT_T("stopped, because the result is no longer needed")); return r; }
   char *n = ct_cpath(path); DIR *d = opendir(n); ct_free(n); if (!d) { r.e = ct_os_fail(path); return r; }
   struct dirent *e;
   while (errno = 0, (e = readdir(d))) if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..")) push_LT(&r.v, ct_copy_text(e->d_name, (int64_t)strlen(e->d_name)));
@@ -116,6 +117,7 @@ static ty_FLT rt_sha256(ct_text path, int64_t limit) {
   h = Hacl_Hash_SHA2_malloc_256(); buf = ct_alloc(65536); if (!h) ct_trap("out of memory", 0);
   int64_t total = 0; ssize_t k;
   while ((k = read(fd, buf, 65536)) != 0) {
+    if (!CT_GOES_ON()) { r.e = ct_fail(CT_T("stopped, because the result is no longer needed")); goto done; }
     if (k < 0) { if (errno == EINTR) continue; r.e = ct_os_fail(path); goto done; }
     total += k; if (total > limit) CT_STOP(": the file is larger than the limit");
     Hacl_Hash_SHA2_update_256(h, buf, (uint32_t)k);
@@ -152,5 +154,27 @@ static int64_t rt_char(ct_text t, int64_t i) {
     if (ok && !(n == 3 && (v < 0x800 || (v >= 0xD800 && v < 0xE000))) && !(n == 4 && (v < 0x10000 || v > 0x10FFFF))) return (int64_t)v * 8 + n;
   }
   return (int64_t)(0xDC00 + c) * 8 + 1;
+}
+#endif
+#ifdef CT_USE_rt_sleep
+static ty_FN rt_sleep(int64_t ms) {
+  int64_t now = ct_clock(), end = ms <= 0 ? now : ms > INT64_MAX - now ? INT64_MAX : now + ms; bool wanted;
+#ifdef __wasm__
+  /* A page can't wait without holding everything up, so this does just that. */
+  while ((wanted = ct_wanted()) && ct_clock() < end) { }
+#else
+  fflush(stdout); pthread_once(&ct_bell_once, ct_bell_make); pthread_mutex_lock(&ct_bell_lock);
+  while ((wanted = ct_wanted()) && (now = ct_clock()) < end) {
+    int64_t next = end; for (ct_group *g = ct_in; g; g = g->up) if (g->until && g->until < next) next = g->until;
+    if (next > now + 3600000) next = now + 3600000;
+#ifdef __APPLE__
+    struct timespec t = { (next - now) / 1000, (next - now) % 1000 * 1000000 }; pthread_cond_timedwait_relative_np(&ct_bell, &ct_bell_lock, &t);
+#else
+    struct timespec t = { next / 1000, next % 1000 * 1000000 }; pthread_cond_timedwait(&ct_bell, &ct_bell_lock, &t);
+#endif
+  }
+  pthread_mutex_unlock(&ct_bell_lock);
+#endif
+  ty_FN r = { 0 }; if (!wanted) r.e = ct_fail(CT_UNWANTED); return r;
 }
 #endif

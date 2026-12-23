@@ -138,3 +138,17 @@ test "permissions and secrets" uses secrets, fs.read {
     expect secret_length(secret("four")) == 4
     expect stored("/no/such/file") == "none"
 }
+fn all[T, U](l: List[T], f: fn(T) -> U!) -> List[U]! {
+    var out: List[U] = []
+    for x in l { out.push(try f(x)) }
+    return out
+}
+test "a short function fits where one that may fail is asked for" {
+    expect (try all([1, 2], fn(x) = x * 2)) == [2, 4]
+    expect (try all(["1", "2"], fn(t) = 10 * try t.parse_int())) == [10, 20]
+    expect (try all(["1", "2"], fn(t) = t.parse_int())) == [1, 2]
+    let bad = all(["1", "x"], fn(t) = "{try t.parse_int()}") catch why { [why] }
+    expect bad.len == 1 and bad[0] != "1"
+    let k = 3
+    expect (try all([[1], [2, 3]], fn(l) = (try all(l, fn(x) = x * k + try "1".parse_int())).len)) == [1, 2]
+}

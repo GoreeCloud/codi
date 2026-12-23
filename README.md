@@ -4,7 +4,7 @@
 
 Codi is GoreeCloud's planned default programming language: statically typed, compiled to native code and WebAssembly, with permissions and secrets checked by the compiler.
 
-> **Status: 0.0.13, stage-0 bootstrap compiler.** It runs real programs, but it is not ready for production. The language will change without notice. It has no networking or threads yet.
+> **Status: 0.0.14, stage-0 bootstrap compiler.** It runs real programs, but it is not ready for production. The language will change without notice. It has no networking yet.
 
 ```codi
 fn load(path: Text) -> Text! uses fs.read = read_file(path)
@@ -31,6 +31,8 @@ fn main() uses io {
 ```
 
 [Modules and generics](docs/MODULES-AND-GENERICS.md) explains both. Functions are values too, as in `people.sorted_by(fn(a, b) = a.age < b.age)`. See [Functions as values](docs/FUNCTIONS-AS-VALUES.md). A type can promise what it does, as in `struct Circle: Shape`. See [Interfaces](docs/INTERFACES.md).
+
+Several tasks can run at once, as in `try tasks.map(files, count)`. The answer is always the one that doing them one after another would give. See [Several tasks at once](docs/TASKS.md).
 
 Text can hold any bytes, and turns into numbers and back exactly. See [Text and numbers](docs/TEXT-AND-NUMBERS.md).
 

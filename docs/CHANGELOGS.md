@@ -1,6 +1,13 @@
 # Changelogs
 
-## Unreleased: 0.0.13, 2026-12-23
+## Unreleased: 0.0.14, 2026-12-23
+
+- `std.tasks` runs several tasks at once: `map`, `map_at_most`, `each`, `both`, `within`, `sleep`, `wanted` and `check`. The answer, or the error, is always the one that doing them one after another gives.
+- A task that fails cancels those after it, and no task goes on after the call that started it.
+- `fn(x) = 2 * try f(x)` works where a function that may fail is asked for, without writing its type.
+- `docs/TASKS.md` explains tasks.
+
+## 0.0.13, not released, 2026-12-23
 
 - `examples/goreemark` holds the GoreeMark parser and HTML writer, written in Codi. One source runs on Linux, on the web and on Android.
 - Hosted tests compare it with GoreeMark's Rust version and with every example of the CommonMark specification.

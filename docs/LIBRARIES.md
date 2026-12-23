@@ -138,7 +138,7 @@ In C, every function returns one of three codes. `error` says why, unless you pa
 ## Good to know
 
 - Text is UTF-8 with a length, and has no zero byte at the end. Text you pass in is copied. Text you get back is yours to release.
-- Every function can be called from any thread. Calls take turns, so they don't run side by side.
+- Every function can be called from any thread. Calls take turns, so they don't run side by side. One call can still use several cores, with [`std.tasks`](TASKS.md).
 - `codi permissions greet.codi` lists what a library may do. The header shows what each function needs.
 - Two Codi libraries can be used in one program.
 - A library that hashes files contains SHA-256 from HACL*, and has to keep its MIT notice.

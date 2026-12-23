@@ -1,0 +1,122 @@
+// Does what a plan says: tasks in tasks, with waits, errors and mistakes. `tests/tasks.py` knows what each must give.
+use std.tasks
+
+enum Plan { Value(Text, Int), Fails(Text, Int), Stops(Int, Int), Many(Int, List[Plan]), Pair(Plan, Plan), Limit(Plan), Else(Plan, Text) }
+
+struct Reader { words: List[Text], at: Int }
+fn next(r: Reader) -> Text = r.words[r.at]
+fn step(r: Reader) -> Reader = Reader { words: r.words, at: r.at + 1 }
+struct Read { plan: Plan, rest: Reader }
+fn number(r: Reader) -> Int! = next(r).parse_int()
+fn read(from: Reader) -> Read! {
+    let kind = next(from)
+    let r = step(from)
+    if kind == "value" { return Read { plan: Plan.Value(next(r), try number(step(r))), rest: step(step(r)) } }
+    if kind == "fails" { return Read { plan: Plan.Fails(next(r), try number(step(r))), rest: step(step(r)) } }
+    if kind == "stops" { return Read { plan: Plan.Stops(try number(r), try number(step(r))), rest: step(step(r)) } }
+    if kind == "limit" {
+        let a = try read(r)
+        return Read { plan: Plan.Limit(a.plan), rest: a.rest }
+    }
+    if kind == "else" {
+        let a = try read(step(r))
+        return Read { plan: Plan.Else(a.plan, next(r)), rest: a.rest }
+    }
+    if kind == "pair" {
+        let a = try read(r)
+        let b = try read(a.rest)
+        return Read { plan: Plan.Pair(a.plan, b.plan), rest: b.rest }
+    }
+    let most = try number(r)
+    let count = try number(step(r))
+    var rest = step(step(r))
+    var plans: List[Plan] = []
+    for i in 0..count {
+        let a = try read(rest)
+        plans.push(a.plan)
+        rest = a.rest
+    }
+    return Read { plan: Plan.Many(most, plans), rest: rest }
+}
+
+// Waits are sometimes real, and sometimes calculation.
+fn wait(ms: Int) -> ! uses clock {
+    if ms > 0 { try tasks.sleep(ms) }
+    if ms < 0 {
+        var x = 1
+        for i in 0..(0 - ms) * 3000 { x = (x * 31 + i) % 1000003 }
+        if x < 0 { fail "never" }
+    }
+}
+fn follow(p: Plan, shared: Text) -> Text! uses clock {
+    match p {
+        Value(t, ms) => {
+            try wait(ms)
+            return shared.slice(0, 1) + t
+        }
+        Fails(t, ms) => {
+            try wait(ms)
+            fail shared + t
+        }
+        Stops(kind, ms) => {
+            try wait(ms)
+            let zero = shared.len - 6
+            if kind == 0 { return "{1 / zero}" }
+            if kind == 1 { return "{9223372036854775807 + zero + 1}" }
+            return "{[1, 2][zero + 2]}"
+        }
+        Many(most, plans) => {
+            let mine = "m" + shared.slice(1, 6)
+            return "(" + (try tasks.map_at_most(most, plans, fn(x) = follow(x, mine))).join(" ") + ")"
+        }
+        Pair(a, b) => {
+            let r = try tasks.both(fn() = follow(a, shared), fn() = follow(b, shared))
+            return "<{r.first} {r.second}>"
+        }
+        Limit(a) => return try tasks.within(600000, fn() = follow(a, shared))
+        Else(a, t) => return follow(a, shared) catch why { "{t}:{why}" }
+    }
+}
+export fn run(plan: Text) -> Text! uses clock = follow((try read(Reader { words: plan.split(" "), at: 0 })).plan, "shared")
+
+// What is late, and what happens after a call that was cut short under a limit.
+export fn late(limit: Int, work: Int) -> Int! uses clock = tasks.within(limit, fn() -> Int! {
+    try tasks.sleep(work)
+    return work
+})
+export fn cut_short(zero: Int) -> Int! uses clock = tasks.within(30, fn() = 1 / zero)
+export fn floats(n: Int) -> Text! {
+    var l: List[Int] = []
+    for i in 0..n { l.push(i) }
+    return (try tasks.map(l, fn(x) = "{try (text(x) + ".5").parse_float()}")).join(" ")
+}
+// Maps that are made for the first time by several tasks at once. Gives how many of them work.
+export fn maps(n: Int) -> Int! {
+    var l: List[Int] = []
+    for i in 0..n { l.push(i) }
+    return (try tasks.map(l, fn(x) -> Int! {
+        var m: Map[Text, Int] = Map.new()
+        for i in 0..50 { m.set("key {i}", i + x) }
+        return if m.len == 50 and m.get("key 49") == Option.Some(49 + x) { 1 } else { 0 }
+    })).fold(0, fn(a, b) = a + b)
+}
+// One text and one list, made longer by every task for itself.
+export fn longer(n: Int) -> Int! {
+    var l: List[Int] = []
+    for i in 0..n { l.push(i) }
+    let word = "word {n}"
+    let words = [word, word]
+    let all = try tasks.map(l, fn(x) -> List[Text]! {
+        var mine = words
+        for i in 0..20 { mine.push("{x}"); mine[0] += "{x}" }
+        return mine
+    })
+    expect_same(word, words, all)
+    return all.len
+}
+fn expect_same(word: Text, words: List[Text], all: List[List[Text]]) {
+    var bad = if words == [word, word] { 0 } else { 1 }
+    for i in 0..all.len { if all[i].len != 22 or all[i][1] != word or all[i][0].len != word.len + 20 * "{i}".len { bad += 1 } }
+    let none: List[Int] = []
+    if bad > 0 { let stop = none[bad] }
+}
