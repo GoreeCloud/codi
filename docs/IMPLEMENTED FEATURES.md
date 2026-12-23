@@ -14,6 +14,7 @@ Evidence: `tests/run.sh`, run on Linux x86-64 and 64-bit ARM on 2026-12-22. `tes
 | Modules | Several files, private by default, loops between modules reported | `tests/modules/`, `tests/fail/module_*.codi` |
 | Generics | Checked where they are written; each use becomes its own fast code | `tests/generics.codi`, `tests/fail/generic_*.codi` |
 | Collections | Option, Map and Set, plus sorting by any rule, searching and changing lists | `std/prelude.codi`, `tests/generics.codi` |
+| Text and numbers | Text holds any bytes; `Float` to text and back is exact, and the same natively and on the web | `tests/floats.py`, which compares with Python |
 | Libraries | C, C++, Python, JavaScript, TypeScript and Kotlin can call `export fn`; mistakes come back as errors; safe from any thread | `tests/library.py`, `tests/android.py`, `tests/fail/export_*.codi` |
 | Packages | Folders pinned by hash, with permissions that need agreement; repeatable builds; no network | `tests/packages.py` |
 | Interfaces | Promised by a type, checked there, and asked for by generic code; permissions included | `tests/interfaces/`, `tests/fail/if_*.codi`, `tests/fuzz.py` |

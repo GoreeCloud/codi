@@ -4,7 +4,7 @@
 
 Codi is GoreeCloud's planned default programming language: statically typed, compiled to native code and WebAssembly, with permissions and secrets checked by the compiler.
 
-> **Status: 0.0.11, stage-0 bootstrap compiler.** It runs real programs, but it is not ready for production. The language will change without notice. It has no networking or threads yet.
+> **Status: 0.0.12, stage-0 bootstrap compiler.** It runs real programs, but it is not ready for production. The language will change without notice. It has no networking or threads yet.
 
 ```codi
 fn load(path: Text) -> Text! uses fs.read = read_file(path)
@@ -32,6 +32,8 @@ fn main() uses io {
 
 [Modules and generics](docs/MODULES-AND-GENERICS.md) explains both. Functions are values too, as in `people.sorted_by(fn(a, b) = a.age < b.age)`. See [Functions as values](docs/FUNCTIONS-AS-VALUES.md). A type can promise what it does, as in `struct Circle: Shape`. See [Interfaces](docs/INTERFACES.md).
 
+Text can hold any bytes, and turns into numbers and back exactly. See [Text and numbers](docs/TEXT-AND-NUMBERS.md).
+
 Code can be shared as a [package](docs/PACKAGES.md): a folder that is pinned by hash, and gets only the permissions you agree to.
 
 C, C++, Python, web pages, Android apps and others can call Codi code built as a [library](docs/LIBRARIES.md). TypeScript and Kotlin get full types. A mistake in it comes back as an error and never ends their program.
@@ -53,7 +55,7 @@ tests/run.sh
 
 ## Supported platforms
 
-Tested: Linux x86-64, and WebAssembly under Node.js 22 and in Chrome. Everything else is planned and untested. See [IMPLEMENTED FEATURES](docs/IMPLEMENTED%20FEATURES.md), [ROADMAP](docs/ROADMAP.md) and [PLANNED FEATURES](docs/PLANNED%20FEATURES.md).
+Tested: Linux on x86-64 and 64-bit ARM, and WebAssembly under Node.js 22 and in Chrome. Libraries also run on Android, in emulators. Everything else is planned and untested. See [IMPLEMENTED FEATURES](docs/IMPLEMENTED%20FEATURES.md), [ROADMAP](docs/ROADMAP.md) and [PLANNED FEATURES](docs/PLANNED%20FEATURES.md).
 
 ## Command-line tools
 

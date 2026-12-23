@@ -227,21 +227,56 @@ static void ct_append(ct_text *a, ct_text b) {
   memcpy(r.o->d, a->p, (size_t)a->len); memcpy(r.o->d + a->len, b.p, (size_t)b.len); drop_T(a); *a = r;
 }
 static ct_text ct_int_text(int64_t v) { char b[24]; return ct_copy_text(b, ct_itoa(v, b)); }
-static ct_text ct_float_text(double v) {
-  char b[40]; int n;
-#ifdef __wasm__
-  n = ct_host_ftoa(v, b);
+/* A program that uses a Codi library may have chosen a language, and then C writes and reads 1,5 instead of 1.5. So a
+   library switches this thread to plain numbers and back. Codi's own programs never choose a language. */
+#if defined(CT_LIBRARY) && !defined(__wasm__)
+#include <locale.h>
+#ifdef __APPLE__
+#include <xlocale.h>
+#endif
+static locale_t ct_plain(void) { static locale_t c; if (!c) c = newlocale(LC_ALL_MASK, "C", (locale_t)0); return uselocale(c); }
+#define CT_PLAIN() locale_t ct_was = ct_plain()
+#define CT_PLAIN_END() ((void)uselocale(ct_was))
 #else
-  if (isnan(v)) { n = 3; memcpy(b, "NaN", 3); } else if (isinf(v)) { n = snprintf(b, sizeof b, v < 0 ? "-Infinity" : "Infinity"); }
-  else {
-    for (int d = 1; d <= 17; d++) { n = snprintf(b, sizeof b, "%.*g", d, v); if (strtod(b, NULL) == v) break; }
-    double a = fabs(v);
-    if (strchr(b, 'e') && a >= 1e-6 && a < 1e21) { /* plain notation in the same range as the web target */
-      int d = 0; if (a < 1) for (d = 1; d <= 23; d++) { n = snprintf(b, sizeof b, "%.*f", d, v); if (strtod(b, NULL) == v) break; }
-      else n = snprintf(b, sizeof b, "%.0f", v);
+#define CT_PLAIN() ((void)0)
+#define CT_PLAIN_END() ((void)0)
+#endif
+#ifndef __wasm__
+/* The shortest digits that read back as the same number, laid out as JavaScript does, so that native and web programs
+   print the same. With 15 digits or fewer the nearest decimal is the right one; the web target leaves this to its host. */
+static int ct_float_digits(double v, char *out) {
+  if (isnan(v)) { memcpy(out, "NaN", 3); return 3; }
+  char *o = out; if (signbit(v)) { *o++ = '-'; v = -v; }
+  if (isinf(v)) { memcpy(o, "Infinity", 8); return (int)(o + 8 - out); }
+  char b[40]; int e = 0, n = 0, x;
+  if (v != 0) {
+    CT_PLAIN();
+    for (int d = v < 2.2250738585072014e-308 ? 1 : 15;; d++) {
+      snprintf(b, sizeof b, "%.*e", d - 1, v); if (d >= 17 || strtod(b, NULL) == v) break;
+      /* Above a power of two the numbers lie further apart, so the next decimal up may fit where the nearest does not. */
+      if (d == 16 && frexp(v, &x) == 0.5) { int k = 16; while (k > 1 && b[k] == '9') b[k--] = '0'; if (k > 1) { b[k]++; if (strtod(b, NULL) == v) break; } }
     }
-    if (!strpbrk(b, ".e")) { b[n++] = '.'; b[n++] = '0'; }
+    CT_PLAIN_END();
+    char *p = b; for (; *p != 'e'; p++) if (*p != '.') b[n++] = *p;
+    bool minus = p[1] == '-'; for (p += 2; *p; p++) e = e * 10 + (*p - '0'); if (minus) e = -e;
+    while (n > 1 && b[n - 1] == '0') n--;
+  } else { b[0] = '0'; n = 1; }
+  if (e >= 21 || e < -6) {
+    *o++ = b[0]; if (n > 1) { *o++ = '.'; memcpy(o, b + 1, (size_t)n - 1); o += n - 1; }
+    *o++ = 'e'; *o++ = e < 0 ? '-' : '+'; return (int)(o + ct_itoa(e < 0 ? -e : e, o) - out);
   }
+  if (e < 0) { *o++ = '0'; *o++ = '.'; for (int k = -1; k > e; k--) *o++ = '0'; memcpy(o, b, (size_t)n); return (int)(o + n - out); }
+  for (int k = 0; k <= e || k < n; k++) { if (k == e + 1) *o++ = '.'; *o++ = k < n ? b[k] : '0'; }
+  if (n <= e + 1) { *o++ = '.'; *o++ = '0'; }
+  return (int)(o - out);
+}
+#endif
+static ct_text ct_float_text(double v) {
+  char b[48];
+#ifdef __wasm__
+  int n = ct_host_ftoa(v, b);
+#else
+  int n = ct_float_digits(v, b);
 #endif
   return ct_copy_text(b, n);
 }
@@ -270,6 +305,30 @@ static ct_text ct_parse_int(ct_text t, int64_t *out) {
   if (!neg && v == INT64_MIN) return CT_T("number is too large for Int");
   *out = neg ? v : -v; return CT_T("");
 bad: { ct_text parts[3] = { CT_T("'"), t, CT_T("' is not a whole number") }; return ct_cat(3, parts); }
+}
+/* Digits with an optional sign, point and exponent, and nothing else: not `NaN`, `inf`, `0x1p3` or spaces, which the
+   functions below would take. Gives an error message, or an empty text on success. */
+static ct_text ct_parse_float(ct_text t, double *out) {
+  int64_t i = 0, digits = 0;
+  if (t.len && (t.p[0] == '-' || t.p[0] == '+')) i = 1;
+  while (i < t.len && t.p[i] >= '0' && t.p[i] <= '9') { i++; digits++; }
+  if (i < t.len && t.p[i] == '.') { i++; while (i < t.len && t.p[i] >= '0' && t.p[i] <= '9') { i++; digits++; } }
+  if (!digits) goto bad;
+  if (i < t.len && (t.p[i] == 'e' || t.p[i] == 'E')) {
+    i++; if (i < t.len && (t.p[i] == '-' || t.p[i] == '+')) i++;
+    int64_t first = i; while (i < t.len && t.p[i] >= '0' && t.p[i] <= '9') i++;
+    if (i == first) goto bad;
+  }
+  if (i < t.len) goto bad;
+#ifdef __wasm__
+  double v = ct_host_number(t.p, (int)t.len);
+#else
+  char *n = ct_alloc(t.len + 1); memcpy(n, t.p, (size_t)t.len); n[t.len] = 0;
+  CT_PLAIN(); double v = strtod(n, NULL); CT_PLAIN_END(); ct_free(n);
+#endif
+  if (v - v != 0) return CT_T("number is too large for Float");
+  *out = v; return CT_T("");
+bad: { ct_text parts[3] = { CT_T("'"), t, CT_T("' is not a number") }; return ct_cat(3, parts); }
 }
 static int64_t ct_f2i(double v, int l) { if (!(v > -9.2233720368547758e18 && v < 9.2233720368547758e18)) ct_trap("Float does not fit in Int", l); return (int64_t)v; }
 #ifdef __wasm__

@@ -35,6 +35,7 @@ if echo 'int main(void){return 0;}' > "$T/a.c" && gcc -fsanitize=address,undefin
   CODI_CC=gcc CODI_CFLAGS="-fsanitize=address,undefined -fno-sanitize-recover=all -O1" $C test tests/closures.codi > "$T/o" 2>&1; ok $? "functions as values are clean under the address sanitizer"
   CODI_CC=gcc CODI_CFLAGS="-fsanitize=address,undefined -fno-sanitize-recover=all -O1" $C test tests/interfaces/main.codi > "$T/o" 2>&1; ok $? "interfaces are clean under the address sanitizer"
 fi
+python3 tests/floats.py "${CODI_FLOATS:-5000}" "${CODI_SEED:-1}" > "$T/n" 2>&1; ok $? "$(tail -1 "$T/n")"; grep FAIL "$T/n"
 ROOT=$(pwd); (cd "$T" && python3 "$ROOT/tests/fuzz.py" "${CODI_FUZZ:-40}" "${CODI_SEED:-1}" > "$T/f" 2>&1); ok $? "$(tail -1 "$T/f")"; grep -A6 FAIL "$T/f"
 for f in tests/fail/*.codi; do
   want=$(sed -n '1s/^\/\/ expect: //p' "$f"); out=$(timeout 10 $C check "$f" 2>&1); r=$?

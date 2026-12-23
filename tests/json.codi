@@ -16,6 +16,10 @@ test "text of every kind" {
     let j = try json.parse("\{\"name\": \"Ada\", \"tags\": [\"x\"]\}")
     expect j.get("name") == Option.Some(json.Json.Text("Ada")) and j.get("nope") == Option.None
 }
+test "numbers that JSON has no word for" {
+    expect (json.parse("[1, 1e400]") catch why { expect why == "JSON at byte 9: number is too large for Float"; json.Json.Null }) == json.Json.Null
+    expect json.write(json.Json.List([json.Json.Decimal(0.0 / 0.0), json.Json.Decimal(-1.0 / 0.0), json.Json.Decimal(0.0000001)]), 0) == "[null, null, 1e-7]"
+}
 test "mistakes are explained" {
     expect refused("[1,]") == "JSON at byte 3: this is not a value"
     expect refused("\{\"a\":1,\"a\":2\}") == "JSON at byte 10: the name \"a\" appears twice"

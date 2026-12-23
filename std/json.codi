@@ -73,7 +73,8 @@ fn put(var out: Text, j: Json, indent: Int, depth: Int) {
         Null => out += "null"
         Bool(b) => out += text(b)
         Number(n) => out += text(n)
-        Decimal(f) => out += text(f)
+        // JSON has no word for a number that is infinite or not a number.
+        Decimal(f) => out += if f - f == 0.0 { text(f) } else { "null" }
         Text(t) => { out += "\""; put_text(var out, t); out += "\"" }
         List(items) => {
             if items.len == 0 { out += "[]"; return }
@@ -213,7 +214,7 @@ fn number(var r: Reader) -> Json! {
     }
     let t = r.text.slice(start, r.at)
     if whole { return Json.Number(try t.parse_int()) }
-    return Json.Decimal(rt_number(t))
+    return Json.Decimal(t.parse_float() catch why { fail problem(r, why) })
 }
 fn hex4(var r: Reader) -> Int! {
     if r.at + 4 > r.text.len { fail problem(r, "\\u needs four digits") }

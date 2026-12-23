@@ -23,7 +23,7 @@ fn system(n: &str) -> Option<(&'static str, Vec<Type>, Type, &'static str)> {
         "rt_read_line" => ("rt_read_line", vec![], l(Text), "io"), "rt_read_input" => ("rt_read_input", vec![], f(Text), "io"),
         "rt_info" => ("rt_info", vec![Text, Bool], f(l(Int)), "fs.read"), "rt_list" => ("rt_list", vec![Text], f(l(Text)), "fs.read"),
         "rt_sha256" => ("rt_sha256", vec![Text, Int], f(l(Text)), "fs.read"), "rt_bytes" => ("rt_bytes", vec![l(Int)], Text, ""),
-        "rt_char" => ("rt_char", vec![Text, Int], Int, ""), "rt_number" => ("rt_number", vec![Text], Float, ""),
+        "rt_char" => ("rt_char", vec![Text, Int], Int, ""),
         _ => return None,
     })
 }
@@ -731,6 +731,7 @@ impl Gen {
                     (Type::Text, "trim") => Some((&[], Type::Text, "ct_trim(@)")), (Type::Text, "find") => Some((&[Type::Text], Type::Int, "ct_find(@)")),
                     (Type::Text, "split") => Some((&[Type::Text], Type::List(Box::new(Type::Text)), "ct_split(@, L)")),
                     (Type::Text, "parse_int") => Some((&[], Type::Fallible(Box::new(Type::Int)), "({ ty_FI q = { 0 }; ct_text m = ct_parse_int(@, &q.v); if (m.len) q.e = ct_fail(m); q; })")),
+                    (Type::Text, "parse_float") => Some((&[], Type::Fallible(Box::new(Type::Float)), "({ ty_FD q = { 0 }; ct_text m = ct_parse_float(@, &q.v); if (m.len) q.e = ct_fail(m); q; })")),
                     (Type::List(t), "join") if **t == Type::Text => Some((&[Type::Text], Type::Text, "ct_join(@)")),
                     _ => None,
                 };
