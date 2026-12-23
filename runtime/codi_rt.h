@@ -157,12 +157,14 @@ static __attribute__((noinline)) void ct_make_seed(void) {
 }
 static inline uint64_t ct_key(void) { if (__builtin_expect(!ct_seed, 0)) ct_make_seed(); return ct_seed; }
 static inline int64_t ct_hash_mix(int64_t h, int64_t x) { return (int64_t)ct_fold((uint64_t)h ^ ct_key(), (uint64_t)x ^ 0x8ebc6af09c88c6e3ULL); }
-static inline int64_t ct_hash_int(int64_t v) { return (int64_t)ct_fold((uint64_t)v ^ ct_key(), 0x9e3779b97f4a7c15ULL ^ (ct_seed >> 7)); }
+/* The key is read once, on its own line: C may work out arguments in any order, so reading `ct_seed` beside a call that
+   sets it can still see the old value. */
+static inline int64_t ct_hash_int(int64_t v) { uint64_t k = ct_key(); return (int64_t)ct_fold((uint64_t)v ^ k, 0x9e3779b97f4a7c15ULL ^ (k >> 7)); }
 static int64_t ct_hash_text(ct_text t) {
-  uint64_t h = ct_key() ^ (uint64_t)t.len; const char *p = t.p; int64_t n = t.len; uint64_t w;
+  uint64_t k = ct_key(), h = k ^ (uint64_t)t.len; const char *p = t.p; int64_t n = t.len; uint64_t w;
   for (; n >= 8; n -= 8, p += 8) { memcpy(&w, p, 8); h = ct_fold(h ^ w, 0xe7037ed1a0b428dbULL); }
   if (n) { w = 0; memcpy(&w, p, (size_t)n); h = ct_fold(h ^ w, 0x8ebc6af09c88c6e3ULL ^ (uint64_t)n); }
-  return (int64_t)ct_fold(h, ct_seed ^ 0x9e3779b97f4a7c15ULL);
+  return (int64_t)ct_fold(h, k ^ 0x9e3779b97f4a7c15ULL);
 }
 static ct_text ct_cat(int n, const ct_text *t) {
   int64_t len = 0, k = 0; for (int i = 0; i < n; i++) len += t[i].len;
