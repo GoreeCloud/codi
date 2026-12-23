@@ -46,7 +46,9 @@ impl<'a> Parser<'a> {
                 while self.eat(".") { path.push(self.lower_ident("a module name")?); }
                 g.uses.push((path, pos)); self.end_line()?; continue;
             }
-            let public = self.eat("pub");
+            let exported = matches!((self.peek(), self.t.get(self.i + 1)), (Tok::Id(s), Some((Tok::Id(f), _))) if s == "export" && f == "fn"); if exported { self.next(); }
+            let public = exported || self.eat("pub");
+            if !exported && public && matches!(self.peek(), Tok::Id(s) if s == "export") { return hint(self.pos(), "`export` already includes `pub`", "remove `pub`"); }
             if self.eat("fn") {
                 let mut name = self.ident("a function name")?;
                 if upper(&name) { self.want(".", "and a method name after the type")?; name = format!("{name}.{}", self.lower_ident("a method name")?); }
@@ -68,11 +70,11 @@ impl<'a> Parser<'a> {
                     let k = if ret == Type::Nothing { StmtKind::Expr(e.clone()) } else { StmtKind::Return(Some(e.clone())) };
                     vec![Stmt { pos: e.pos, kind: k }]
                 } else { self.block()? };
-                g.funcs.push(Func { name, pos, generics, params, ret, uses, body, is_test: false, public });
+                g.funcs.push(Func { name, pos, generics, params, ret, uses, body, is_test: false, public, exported });
             } else if self.eat("test") {
                 let name = match self.next() { Tok::Str(p) => match &p[..] { [StrPart::Lit(s)] => s.clone(), _ => return err(pos, "a test name can't contain `{ }`") }, _ => return err(pos, "write a name in quotes after `test`") };
                 let uses = self.uses()?;
-                g.funcs.push(Func { name, pos, generics: vec![], params: vec![], ret: Type::Fallible(Box::new(Type::Nothing)), uses, body: self.block()?, is_test: true, public: false });
+                g.funcs.push(Func { name, pos, generics: vec![], params: vec![], ret: Type::Fallible(Box::new(Type::Nothing)), uses, body: self.block()?, is_test: true, public: false, exported: false });
             } else if self.eat("struct") {
                 let name = self.type_name()?; let generics = self.generics()?; let promises = self.promises()?;
                 self.want("{", "to open the struct")?;
@@ -109,7 +111,7 @@ impl<'a> Parser<'a> {
                 let n = self.ident("a constant name")?; self.want("=", "and a value")?;
                 g.consts.push((n, self.expr()?, pos, public));
             } else {
-                return hint(pos, format!("expected a declaration, found {}", self.show()), "top-level code starts with use, pub, fn, struct, enum, interface, const or test");
+                return hint(pos, format!("expected a declaration, found {}", self.show()), "top-level code starts with use, pub, export, fn, struct, enum, interface, const or test");
             }
             self.end_line()?;
         }
@@ -138,7 +140,7 @@ impl<'a> Parser<'a> {
         self.want(")", "to close the parameters")?;
         let ret = self.result()?.unwrap_or(Type::Nothing); let uses = self.uses()?;
         if self.is("=") || self.is("{") { return hint(self.pos(), "an interface only says what a type has to be able to do", format!("write the body with each type that promises `{of}`, as in `fn Circle.{name}(...)`")); }
-        Ok(Func { name, pos, generics: vec![], params, ret, uses, body: vec![], is_test: false, public: true })
+        Ok(Func { name, pos, generics: vec![], params, ret, uses, body: vec![], is_test: false, public: true, exported: false })
     }
     fn end_line(&self) -> Res<()> { if matches!(self.peek(), Tok::Nl | Tok::Eof) { Ok(()) } else { err(self.pos(), format!("expected a new line, found {}", self.show())) } }
     /// `[T, K: Key, V: Order + Show]`

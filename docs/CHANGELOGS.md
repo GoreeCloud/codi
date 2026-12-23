@@ -1,6 +1,14 @@
 # Changelogs
 
-## Unreleased: 0.0.8, 2026-12-22
+## Unreleased: 0.0.9, 2026-12-22
+
+- Libraries: `export fn` and `codi build <file> --library` make a shared library, a static library and a C header.
+- In a library, a mistake such as an overflow comes back as an error. It does not end the program that called it.
+- Exported functions can be called from any thread, one call at a time.
+- `codi permissions` works for libraries.
+- `docs/LIBRARIES.md` explains all of it.
+
+## 0.0.8, not released, 2026-12-22
 
 - Packages: a folder with a `codi.package` file can be used by other programs, as in `use kit from "../kit"`.
 - `codi lock` records every package by hash in `codi.lock`. A changed package stops the build until it is locked again.

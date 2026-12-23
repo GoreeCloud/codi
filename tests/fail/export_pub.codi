@@ -1,0 +1,2 @@
+// expect: `export` already includes `pub`
+pub export fn f() {}

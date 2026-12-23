@@ -1,0 +1,38 @@
+add: 0 5
+half: 0 2.5
+both: 0 1
+shout: 0 hi!
+hello: 0 hello
+echo: 0 mine
+empty: 0 
+number: 0 41
+0 not a number: 1 'x1' is not a whole number
+no error wanted: 1
+check: 1 -1 is below zero
+check: 0 
+nothing: 0 
+overflow: 2 stopped at tests/library/notes.codi, line 7: integer overflow
+deep: 2 stopped at tests/library/notes.codi, line 58: division by zero
+no book parse: 1 the first line has to be a title
+parse: 0 
+size: 3
+line: 0 socks
+line 3: 2 stopped at tests/library/notes.codi, line 28: index outside the list
+joined: 0 
+size: 6
+take_all from itself: 0 3
+line: 0 socks'
+swap: 0 
+title: 0 TripTrip
+swap with itself: 2 b and other are the same value, and both would be changed
+break_off: 2 stopped at tests/library/notes.codi, line 49: index outside the list
+still usable: 7
+mood outlives its book: 0 11
+calm: 0
+NULL book: 2 a value is missing: b is NULL
+NULL result: 2 there is no place for the result: result is NULL
+bad text: 2 text from outside has no data or a negative length
+bad length: 2 text from outside has no data or a negative length
+sha256: 1 /no/such/file: No such file or directory
+keep: 0 7
+four threads: 48000 12000

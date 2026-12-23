@@ -1,0 +1,2 @@
+// expect: `f` has the type fn() -> Int, which other languages can't hold
+export fn run(f: fn() -> Int) -> Int = f()

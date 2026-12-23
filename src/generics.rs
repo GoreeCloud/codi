@@ -261,7 +261,7 @@ impl Gen {
     fn asked_for(&mut self, c: &str) -> Res<Vec<(Func, Sig)>> {
         let me = Type::Param(format!("Self'{c}")); let Type::Param(key) = &me else { unreachable!() };
         let one = |name: &str, params: Vec<(&str, bool)>, ret: Type| { // Show and Order, which the compiler itself makes use of
-            let at = Pos::default(); let f = Func { name: name.into(), pos: at, generics: vec![], params: params.iter().map(|p| Param { name: p.0.into(), ty: me.clone(), pos: at, var: p.1 }).collect(), ret: ret.clone(), uses: vec![], body: vec![], is_test: false, public: true };
+            let at = Pos::default(); let f = Func { name: name.into(), pos: at, generics: vec![], params: params.iter().map(|p| Param { name: p.0.into(), ty: me.clone(), pos: at, var: p.1 }).collect(), ret: ret.clone(), uses: vec![], body: vec![], is_test: false, public: true, exported: false };
             vec![(f, Sig { params: params.iter().map(|_| (me.clone(), false)).collect(), ret, uses: vec![], keys: vec![key.clone()] })]
         };
         match c { "Show" => return Ok(one("show", vec![("self", false)], Type::Text)), "Order" => return Ok(one("before", vec![("self", false), ("other", false)], Type::Bool)), _ => {} }

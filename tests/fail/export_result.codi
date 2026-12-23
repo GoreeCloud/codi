@@ -1,0 +1,2 @@
+// expect: the result has the type Option[Int], which other languages can't hold
+export fn f() -> Int? = Option.None
