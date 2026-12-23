@@ -4,7 +4,7 @@
 
 Codi is GoreeCloud's planned default programming language: statically typed, compiled to native code and WebAssembly, with permissions and secrets checked by the compiler.
 
-> **Status: 0.0.16, stage-0 bootstrap compiler.** It runs real programs, but it is not ready for production. The language will change without notice.
+> **Status: 0.0.17, stage-0 bootstrap compiler.** It runs real programs, but it is not ready for production. The language will change without notice.
 
 ```codi
 fn load(path: Text) -> Text! uses fs.read = read_file(path)
@@ -35,6 +35,8 @@ fn main() uses io {
 Several tasks can run at once, as in `try tasks.map(files, count)`. The answer is always the one that doing them one after another would give. See [Several tasks at once](docs/TASKS.md).
 
 Programs can call other computers and serve them, as in `try net.serve(net.on(7070), answer, trouble)`. Connections always close, every wait can have a limit, and calls to other computers are encrypted unless you ask for a plain one. See [Connections](docs/NETWORKING.md).
+
+They can answer a browser, as in `try http.serve(http.on(8080), page, trouble)`, and ask web servers, as in `try http.get("https://example.com/")`. A request that could be read in two ways is refused. See [Web pages and web services](docs/HTTP.md).
 
 Text can hold any bytes, and turns into numbers and back exactly. See [Text and numbers](docs/TEXT-AND-NUMBERS.md).
 

@@ -138,7 +138,7 @@ static void ct_ssl_open(void) {
 }
 static ct_text *ct_ssl_ready(void) { pthread_once(&ct_ssl_once, ct_ssl_open); return ct_ssl_there ? NULL : ct_fail(CT_T("this system has no OpenSSL 3, which encrypted connections need")); }
 /* What OpenSSL says went wrong first. */
-static const char *ct_ssl_why(const char *otherwise) { unsigned long e = ct_ssl.ERR_get_error(); const char *w = e ? ct_ssl.ERR_reason_error_string(e) : NULL; ct_ssl.ERR_clear_error(); return w ? w : otherwise; }
+static const char *ct_ssl_why(const char *otherwise) { unsigned long e = ct_ssl.ERR_get_error(); const char *w = e ? ct_ssl.ERR_reason_error_string(e) : NULL; ct_ssl.ERR_clear_error(); return e >> 23 == 20 && (e & 0x7fffff) == 267 ? "what comes back is not encrypted" : w ? w : otherwise; }
 static ct_text *ct_two(const char *a, const char *b) { ct_text p[2] = { { a, (int64_t)strlen(a), 0 }, { b, (int64_t)strlen(b), 0 } }; return ct_fail(ct_cat(2, p)); }
 
 /* Gives a connection its encryption, and lets both sides agree on it. */
@@ -362,24 +362,32 @@ static ty_FT rt_read(int64_t id, int64_t most) {
 }
 #endif
 #ifdef CT_USE_rt_line
+/* What came in too early belongs to the connection, and not to whoever reads from it at the moment. */
+static void *ct_alloc_apart(int64_t n) {
+#ifdef CT_POOLS
+  ct_pool *p = ct_pool_now; ct_pool_now = NULL; void *b = ct_alloc(n); ct_pool_now = p; return b;
+#else
+  return ct_alloc(n);
+#endif
+}
 /* One line without its end, or an empty list when there are no more. */
-static ty_FLT rt_line(int64_t id, int64_t most) {
+static ty_FLT rt_line(int64_t id, int64_t most, bool strict) {
   ty_FLT r = { 0 };
 #ifdef __wasm__
-  (void)id; (void)most; r.e = ct_fail(CT_NO_NET);
+  (void)id; (void)most; (void)strict; r.e = ct_fail(CT_NO_NET);
 #else
   ct_sock *s = ct_sock_of(id); if (!s) { r.e = ct_fail(CT_CLOSED); return r; } if (most < 0) most = 0;
   if (!ct_take(s, 1)) { r.e = ct_fail(CT_READ_TWICE); return r; }
   for (int64_t seen = 0;;) {
     char *p = s->held + s->at, *end = s->len > seen ? memchr(p + seen, '\n', (size_t)(s->len - seen)) : NULL;
     if (end) {
-      int64_t n = end - p, whole = n + 1; if (n && p[n - 1] == '\r') n--; if (n > most) goto large;
+      int64_t n = end - p, whole = n + 1; if (n && p[n - 1] == '\r') n--; else if (strict) { r.e = ct_fail(CT_T("a line ends in the wrong way")); break; } if (n > most) goto large;
       push_LT(&r.v, ct_copy_text(p, n)); s->at += whole; s->len -= whole; if (!s->len) s->at = 0; break;
     }
     /* Room for the two characters at the end. */
     seen = s->len; if (seen > most + 1 || seen - 1 > most) { large:; ct_text m = ct_number(most), w[3] = { CT_T("a line is longer than "), m, CT_T(" bytes") }; r.e = ct_fail(ct_cat(3, w)); drop_T(&m); break; }
     if (s->at) { memmove(s->held, s->held + s->at, (size_t)s->len); s->at = 0; }
-    if (s->cap - s->len < 4096) { int64_t cap = s->cap ? s->cap * 2 : 8192; char *b = ct_alloc(cap); if (s->len) memcpy(b, s->held, (size_t)s->len); ct_free(s->held); s->held = b; s->cap = cap; }
+    if (s->cap - s->len < 4096) { int64_t cap = s->cap ? s->cap * 2 : 8192; char *b = ct_alloc_apart(cap); if (s->len) memcpy(b, s->held, (size_t)s->len); ct_free(s->held); s->held = b; s->cap = cap; }
     int64_t n = ct_fetch((int)(id % CT_SOCKS), s->held + s->len, s->cap - s->len);
     if (n < 0) { r.e = ct_net_error(n); break; }
     if (!n) { if (s->len) r.e = ct_fail(CT_T("the connection ended in the middle of a line")); break; }

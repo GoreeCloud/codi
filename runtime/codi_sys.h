@@ -156,6 +156,16 @@ static int64_t rt_char(ct_text t, int64_t i) {
   return (int64_t)(0xDC00 + c) * 8 + 1;
 }
 #endif
+#ifdef CT_USE_rt_unix
+/* Seconds since 1970. */
+static int64_t rt_unix(void) {
+#ifdef __wasm__
+  return 0;
+#else
+  return (int64_t)time(NULL);
+#endif
+}
+#endif
 #ifdef CT_USE_rt_sleep
 static ty_FN rt_sleep(int64_t ms) {
   int64_t now = ct_clock(), end = ms <= 0 ? now : ms > INT64_MAX - now ? INT64_MAX : now + ms; bool wanted;

@@ -155,9 +155,34 @@ static void *ct_raw_realloc(void *p, int64_t n) {
   void *q = ct_raw_alloc(n); if (q) { memcpy(q, p, (size_t)room); ct_raw_free(p); } return q;
 }
 #else
+#ifdef CT_POOLS
+/* A program that goes on after a mistake, such as a server, keeps a list of the blocks that each piece of work holds. When a
+   piece of work crashes, nobody else knows them any more, and they are given back from this list. */
+typedef struct ct_block { struct ct_block *next, **at; struct ct_pool *in; int64_t pad; } ct_block;
+/* `shared`: other threads work for it at the moment. `lost`: something inside crashed, and may have kept a count on what is here. */
+typedef struct ct_pool { struct ct_pool *up; ct_block *first; int shared, lost; pthread_mutex_t lock; } ct_pool;
+static CT_LOCAL ct_pool *ct_pool_now;
+static void ct_link(ct_block *b, ct_pool *p) {
+  b->in = p; if (!p) return;
+  bool lock = __atomic_load_n(&p->shared, __ATOMIC_RELAXED); if (lock) pthread_mutex_lock(&p->lock);
+  b->next = p->first; b->at = &p->first; if (b->next) b->next->at = &b->next; p->first = b; if (lock) pthread_mutex_unlock(&p->lock);
+}
+static void ct_unlink(ct_block *b) {
+  ct_pool *p = b->in; if (!p) return;
+  bool lock = __atomic_load_n(&p->shared, __ATOMIC_RELAXED); if (lock) pthread_mutex_lock(&p->lock);
+  *b->at = b->next; if (b->next) b->next->at = b->at; if (lock) pthread_mutex_unlock(&p->lock);
+}
+static void *ct_raw_alloc(int64_t n) { ct_block *b = n < 0 || n > INT64_MAX - 64 ? NULL : malloc((size_t)n + sizeof *b); if (!b) return NULL; ct_link(b, ct_pool_now); return b + 1; }
+static void ct_raw_free(void *p) { if (!p) return; ct_block *b = (ct_block *)p - 1; ct_unlink(b); free(b); }
+static void *ct_raw_realloc(void *p, int64_t n) {
+  if (!p) return ct_raw_alloc(n); if (n < 0 || n > INT64_MAX - 64) return NULL;
+  ct_block *b = (ct_block *)p - 1, *new; ct_pool *in = b->in; ct_unlink(b); new = realloc(b, (size_t)n + sizeof *b); ct_link(new ? new : b, in); return new ? new + 1 : NULL;
+}
+#else
 static void *ct_raw_alloc(int64_t n) { return n < 0 ? NULL : malloc(n ? (size_t)n : 1); }
 static void ct_raw_free(void *p) { free(p); }
 static void *ct_raw_realloc(void *p, int64_t n) { return n < 0 ? NULL : realloc(p, (size_t)n); }
+#endif
 #endif
 #ifdef CT_CHECK_MEMORY
 /* `--check-memory`: count every block so that a program can prove it released everything. */
@@ -175,6 +200,7 @@ static void ct_count_in(int64_t n) {
   if (b > ct_peak) ct_peak = b;
 #endif
 }
+#define CT_HEAD 16
 static void *ct_alloc(int64_t n) { int64_t *p = ct_raw_alloc(n + 16); if (!p) ct_trap("out of memory", 0); p[0] = n; ct_count_in(n); return p + 2; }
 static void ct_free(void *v) { if (!v) return; int64_t *p = (int64_t *)v - 2; CT_SUM(ct_live, -1); CT_SUM(ct_bytes, -p[0]); memset(p, 0xDD, (size_t)p[0] + 16); ct_raw_free(p); }
 static void *ct_realloc(void *v, int64_t n) {
@@ -191,6 +217,7 @@ static void ct_memory_report(void) {
   if (ct_live) ct_host_exit(99);
 }
 #else
+#define CT_HEAD 0
 static void *ct_alloc(int64_t n) { void *p = ct_raw_alloc(n); if (!p) ct_trap("out of memory", 0); return p; }
 static void ct_free(void *p) { ct_raw_free(p); }
 static void *ct_realloc(void *v, int64_t n) { void *p = ct_raw_realloc(v, n); if (!p) ct_trap("out of memory", 0); return p; }

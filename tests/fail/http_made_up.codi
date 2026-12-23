@@ -1,0 +1,3 @@
+// expect: the field `trust` of std.http.Question is private to its module
+use std.http
+fn main() { let q = http.Question { method: "GET", url: "https://example.com/", headers: [], body: "", limit: 1, most: 1, trust: [] } }

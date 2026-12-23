@@ -1,0 +1,3 @@
+// expect: `std.http.get` needs permission to call other computers, but `main` does not declare it
+use std.http
+fn main() -> ! uses io, clock { print((try http.get("https://example.com/")).body) }

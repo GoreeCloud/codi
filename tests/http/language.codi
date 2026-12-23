@@ -1,0 +1,94 @@
+// Web pages and web services as the language sees them. `tests/web.py` compares them with other programs.
+use std.http
+use std.json
+use std.net
+use std.tasks
+
+fn shop(r: http.Request) -> http.Response! {
+    if r.path == "/" { return http.html("<p>{http.escape(r.param("name").otherwise("nobody"))}</p>") }
+    if r.path == "/order" and r.method == "POST" { return http.json(json.Json.Text(r.body)).with_status(201).with_header("X-From", r.from) }
+    if r.path == "/form" { return http.plain(r.form("tea").otherwise("no tea")) }
+    if r.path == "/fail" { fail "the shelf is empty" }
+    if r.path == "/mistake" { return http.plain("{10 / r.body.len}") }
+    if r.path == "/old" { return http.redirect("/") }
+    if r.path == "/twice" { return http.plain("").with_header("Set-Cookie", "a=1").with_header("Set-Cookie", "b=2") }
+    if r.path == "/large" { return http.plain(["0123456789", "0123456789", "0123456789"].join("")) }
+    return http.not_found()
+}
+// Runs `work` with the address of the shop, and closes the shop after it.
+fn open(work: fn(Text) -> !) -> ! uses net.listen, clock {
+    var how = http.on(0)
+    how.body = 1000
+    // The shop comes second, because only tasks after one that fails are cancelled.
+    let r = net.listen(how.place, fn(l) = tasks.both(fn() -> Bool! {
+        try work("http://127.0.0.1:{l.port}")
+        fail "closed"
+        }, fn() -> Bool! {
+            try http.serve_at(l, how, shop, fn(why) {})
+            return true
+    })) catch why {
+        if why != "closed" { fail why }
+        return
+    }
+}
+
+test "a page" uses net, clock {
+    try open(fn(at) -> ! {
+        let r = try http.get(at + "/?name=" + http.encode("<Zoë & co>"))
+        expect r.status == 200 and r.body == "<p>&lt;Zoë &amp; co&gt;</p>"
+        expect r.header("CONTENT-type").otherwise("") == "text/html; charset=utf-8" and r.header("nothing").otherwise("none") == "none"
+        expect (try http.get(at)).body == "<p>nobody</p>" and (try http.get(at + "/else")).status == 404
+        let old = try http.get(at + "/old#part")
+        expect old.status == 303 and old.header("location").otherwise("") == "/"
+        expect (try http.get(at + "/twice")).headers.filter(fn(h) = h.name == "Set-Cookie").len == 2
+    })
+}
+test "a question with a body" uses net, clock {
+    try open(fn(at) -> ! {
+        let r = try http.ask("POST", at + "/order").with_body("text/plain", "\"tea\"\r\n\0é").with_header("X-Note", "a, b").send()
+        expect r.status == 201 and (try json.parse(r.body)) == json.Json.Text("\"tea\"\r\n\0é") and r.header("x-from").otherwise("") == "127.0.0.1"
+        let form = http.ask("POST", at + "/form")
+        expect (try form.with_body("application/x-www-form-urlencoded", "milk=1&tea=green+tea%21").send()).body == "green tea!"
+        expect (try form.with_body("text/plain", "tea=green").send()).body == "no tea"
+        expect (try http.ask("POST", at + "/order").with_body("text/plain", many(1001)).send()).status == 413
+        expect (try http.ask("HEAD", at).send()).body == ""
+    })
+}
+test "mistakes stay on the side of the server" uses net, clock {
+    try open(fn(at) -> ! {
+        for page in ["/fail", "/mistake"] {
+            let r = try http.get(at + page)
+            expect r.status == 500 and r.body == "Something went wrong\n"
+        }
+        expect (try http.get(at)).status == 200
+    })
+}
+test "an answer can be too large, and nobody may be there" uses net, clock {
+    try open(fn(at) -> ! {
+        var q = http.ask("GET", at + "/large")
+        q.most = 29
+        expect why_not(q).ends_with("is damaged: more than 29 bytes would come")
+        q.most = 30
+        expect (try q.send()).body.len == 30
+        expect why_not(http.ask("GET", at.split("http").join("https"))).ends_with(": what comes back is not encrypted")
+    })
+    expect why_not(http.ask("GET", "http://127.0.0.1:1/")).starts_with("can't reach 127.0.0.1, port 1: ")
+    expect why_not(http.ask("GET /x", "http://127.0.0.1:1/")) == "`GET /x` is not a method"
+    expect why_not(http.ask("GET", "http://127.0.0.1:1/").with_header("X-A", "b\r\nX-B: c")) == "the value of the header `X-A` can't be sent"
+    expect why_not(http.ask("GET", "http://127.0.0.1:1/").with_header("Host", "b")) == "the header `Host` is written by std.http itself"
+}
+fn why_not(q: http.Question) -> Text uses net.connect, clock {
+    let r = q.send() catch why { return why }
+    return "it worked"
+}
+fn many(n: Int) -> Text {
+    var out = ""
+    for i in 0..n { out += "x" }
+    return out
+}
+test "text in an address and in a page" {
+    expect http.encode("a b/é~%") == "a%20b%2F%C3%A9~%25" and (try http.decode("a%20b%2f%c3%A9~%25")) == "a b/é~%" and http.encode("") == ""
+    for bad in ["%", "%4", "%zz", "a%2", "%%41", "% 1"] { expect (http.decode(bad) catch _ { "refused" }) == "refused" }
+    expect http.escape("<a href=\"x\">'&'</a>") == "&lt;a href=&quot;x&quot;&gt;&#39;&amp;&#39;&lt;/a&gt;" and http.escape("é") == "é"
+    expect http.date(0) == "Thu, 01 Jan 1970 00:00:00 GMT" and http.date(951782400) == "Tue, 29 Feb 2000 00:00:00 GMT" and http.date(784111777) == "Sun, 06 Nov 1994 08:49:37 GMT"
+}

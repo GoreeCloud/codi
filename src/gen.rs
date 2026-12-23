@@ -23,11 +23,11 @@ fn system(n: &str) -> Option<(&'static str, Vec<Type>, Type, &'static str)> {
         "rt_read_line" => ("rt_read_line", vec![], l(Text), "io"), "rt_read_input" => ("rt_read_input", vec![], f(Text), "io"),
         "rt_info" => ("rt_info", vec![Text, Bool], f(l(Int)), "fs.read"), "rt_list" => ("rt_list", vec![Text], f(l(Text)), "fs.read"),
         "rt_sha256" => ("rt_sha256", vec![Text, Int], f(l(Text)), "fs.read"), "rt_bytes" => ("rt_bytes", vec![l(Int)], Text, ""),
-        "rt_char" => ("rt_char", vec![Text, Int], Int, ""),
+        "rt_char" => ("rt_char", vec![Text, Int], Int, ""), "rt_unix" => ("rt_unix", vec![], Int, "clock"),
         "rt_limit" => ("rt_limit", vec![Int], Int, "clock"), "rt_unlimit" => ("rt_unlimit", vec![], Bool, "clock"), "rt_sleep" => ("rt_sleep", vec![Int], f(Nothing), "clock"), "rt_wanted" => ("rt_wanted", vec![], Bool, ""),
         "rt_connect" => ("rt_connect", vec![Text, Int], f(Int), "net.connect"), "rt_listen" => ("rt_listen", vec![Text, Int], f(Int), "net.listen"), "rt_accept" => ("rt_accept", vec![Int, Bool], f(Int), "net.listen"),
         "rt_watch" => ("rt_watch", vec![Bool], Bool, "net.listen"), "rt_port" => ("rt_port", vec![Int], Int, ""), "rt_address" => ("rt_address", vec![Int], Text, ""), "rt_close" => ("rt_close", vec![Int, Bool], Bool, ""),
-        "rt_read" => ("rt_read", vec![Int, Int], f(Text), ""), "rt_line" => ("rt_line", vec![Int, Int], f(l(Text)), ""), "rt_send" => ("rt_send", vec![Int, Text], f(Nothing), ""), "rt_finish" => ("rt_finish", vec![Int], f(Nothing), ""),
+        "rt_read" => ("rt_read", vec![Int, Int], f(Text), ""), "rt_line" => ("rt_line", vec![Int, Int, Bool], f(l(Text)), ""), "rt_send" => ("rt_send", vec![Int, Text], f(Nothing), ""), "rt_finish" => ("rt_finish", vec![Int], f(Nothing), ""),
         "rt_protect" => ("rt_protect", vec![Int, Text, Int, l(Text)], f(Nothing), "net.connect"), "rt_certify" => ("rt_certify", vec![Int, Text, Type::Secret(Box::new(Text))], f(Nothing), "net.listen"), "rt_greet" => ("rt_greet", vec![Int, Int], f(Nothing), "net.listen"),
         _ => return None,
     })
@@ -140,7 +140,7 @@ pub fn compile(mods: &[Module], tests: bool, library: Option<&crate::library::Li
     let sys = if g.sys.is_empty() { String::new() } else { g.sys.iter().filter(|s| !["rt_limit", "rt_unlimit", "rt_wanted"].contains(s)).map(|s| format!("#define CT_USE_{s}\n")).collect::<String>() + include_str!("../runtime/codi_sys.h") + if net { include_str!("../runtime/codi_net.h") } else { "" } };
     let types = match g.emit_types() { Ok(t) => t, Err(e) => return Err(vec![e]) };
     let files: Vec<String> = mods.iter().map(|m| cstr(&m.file)).collect();
-    Ok(Output { faces, c: format!("{}{}#define CT_FILES {}\n{}\n{}{types}\n{sys}\n{protos}\n{bodies}\n{entry}", library.map_or(String::new(), |l| format!("#define CT_LIBRARY \"{}\"\n", l.name)), if tasks { format!("#define CT_TASKS\n{}{}", if net { "#define CT_NET\n" } else { "" }, ["rt_limit", "rt_unlimit", "rt_wanted"].iter().filter(|s| g.sys.contains(**s)).map(|s| format!("#define CT_USE_{s}\n")).collect::<String>()) } else { String::new() }, files.join(", "), include_str!("../runtime/codi_rt.h"), if tasks { include_str!("../runtime/codi_tasks.h") } else { "" }), tasks, sha: g.sys.contains("rt_sha256"), gen: g, tests: ntests })
+    Ok(Output { faces, c: format!("{}{}#define CT_FILES {}\n{}\n{}{types}\n{sys}\n{protos}\n{bodies}\n{entry}", library.map_or(String::new(), |l| format!("#define CT_LIBRARY \"{}\"\n", l.name)), if tasks { format!("#define CT_TASKS\n{}{}{}", if net { "#define CT_NET\n" } else { "" }, if g.sys.contains("rt_alone") { "#ifndef __wasm__\n#define CT_POOLS\n#endif\n" } else { "" }, ["rt_limit", "rt_unlimit", "rt_wanted"].iter().filter(|s| g.sys.contains(**s)).map(|s| format!("#define CT_USE_{s}\n")).collect::<String>()) } else { String::new() }, files.join(", "), include_str!("../runtime/codi_rt.h"), if tasks { include_str!("../runtime/codi_tasks.h") } else { "" }), tasks, sha: g.sys.contains("rt_sha256"), gen: g, tests: ntests })
 }
 
 pub const BUILTINS: &[&str] = &["print", "print_error", "clock_ms", "read_file", "write_file", "sqrt", "to_float", "to_int", "text", "secret", "expose", "wrap_add", "wrap_mul"];
@@ -798,11 +798,16 @@ impl Gen {
     fn alone(&mut self, args: &[Expr], pos: Pos) -> Res<V> {
         let [f] = args else { return err(pos, "`rt_alone` takes 1 value") }; let f = self.value(f, None)?;
         let Type::Func(ps, r) = &f.ty else { return err(pos, "`rt_alone` takes a function") }; if !ps.is_empty() || !matches!(**r, Type::Fallible(_)) { return err(pos, "`rt_alone` takes a function that may fail") }
-        let ret = (**r).clone(); self.know(&ret); self.sys.insert("rt_tasks"); self.n += 1; let id = self.n; let (cf, cr) = (ctype(&f.ty), ctype(&ret));
+        let ret = (**r).clone(); self.know(&ret); self.sys.insert("rt_tasks"); self.sys.insert("rt_alone"); self.n += 1; let id = self.n; let (cf, cr) = (ctype(&f.ty), ctype(&ret)); let Type::Fallible(gives) = &ret else { unreachable!() }; let keeps = self.managed(gives);
         self.lambdas.push((format!("static {cr} alone_{id}({cf} f);\n"), format!("struct by_{id} {{ {cf} f; {cr} r; }};
 static int one_{id}(void *all, int64_t i) {{ struct by_{id} *x = all; (void)i; x->r = x->f.call(x->f.env); return x->r.e != NULL; }}
 static {cr} alone_{id}({cf} f) {{
-  struct by_{id} x = {{ f }}; ct_end end = {{ 0 }}; ct_run_tasks(1, 1, one_{id}, &x, &end);
+  struct by_{id} x = {{ f }}; ct_end end = {{ 0 }};
+#ifdef CT_POOLS
+  ct_pool pool; ct_pool_start(&pool); ct_run_tasks(1, 1, one_{id}, &x, &end); bool crashed = end.state == CT_TRAPPED; if (crashed) x.r = ({cr}){{ 0 }}; x.r.e = ct_pool_end(&pool, crashed, {keeps}, x.r.e);
+#else
+  ct_run_tasks(1, 1, one_{id}, &x, &end);
+#endif
   if (end.state == CT_TRAPPED) {{ {cr} r = {{ 0 }}; r.e = ct_stop_text(end); return r; }} return x.r;
 }}
 ")));
