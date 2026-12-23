@@ -1,6 +1,14 @@
 # Changelogs
 
-## Unreleased: 0.0.17, 2026-12-23
+## Unreleased: 0.0.18, 2026-12-23
+
+- `std.sqlite` keeps data in a file, through the SQLite of the system. `db.change` does all or nothing, `db.upgrade` brings tables up to date, and `db.copy_to` makes a whole copy while the database is in use.
+- Where a question to a database is expected, text in quotes becomes one, and every `{value}` in it stays apart from the command. Text from a variable, a value inside quotes, and a `Secret` are refused by the compiler.
+- `codi permissions` gives the reason for permissions that come together, such as `fs.read` and `fs.write`.
+- `docs/SQLITE.md` explains databases.
+- Codi has an icon, and the README shows it.
+
+## 0.0.17, not released, 2026-12-23
 
 - `std.http` answers browsers and other programs, and asks web servers. A request that could be read in two ways is refused, so that nobody can hide a second one inside.
 - A server that only this computer can reach answers only to names such as `localhost`, so that a web page from elsewhere can't have its own name lead there.

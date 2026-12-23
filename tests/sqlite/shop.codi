@@ -1,0 +1,32 @@
+// A web server with a database, for `tests/database.py`. Some requests crash in the middle of a change.
+use std.http
+use std.net
+use std.sqlite
+use std.tasks
+
+fn answer(db: sqlite.Database, r: http.Request) -> http.Response! {
+    let n = try r.param("n").otherwise("0").parse_int()
+    if r.path == "/buy" or r.path == "/crash" or r.path == "/fail" {
+        let id = try db.change(fn(t) -> Int! {
+            let a = try t.run("update stock set count = count - 1")
+            // Another task of the same change, and a question that is not finished when the crash comes.
+            let b = try tasks.both(fn() = t.run("insert into orders (who) values ({r.body})"), fn() = t.rows("select count from stock"))
+            try t.each("select id from orders order by id desc limit 3", fn(row) -> ! { if r.path == "/crash" { let c = 1 / n } })
+            if r.path == "/fail" { fail "changed my mind" }
+            return b.first.last_id
+        })
+        return http.plain("{id}")
+    }
+    let all = try (try db.first("select (select count(*) from orders) as orders, (select count from stock) as stock")).or_fail("empty")
+    return http.plain("{try all.int("orders")} {try all.int("stock")}")
+}
+fn main() -> ! uses io, fs, net.listen, clock, env {
+    try sqlite.open(args()[0], fn(db) -> ! {
+        let new = try db.upgrade(["create table stock (count integer not null) strict; insert into stock values (100000); create table orders (id integer primary key, who text not null) strict"])
+        let how = http.on(0)
+        try net.listen(how.place, fn(l) -> ! {
+            print("port {l.port}")
+            try http.serve_at(l, how, fn(r) = answer(db.waiting(20000), r), fn(why) { print_error(why) })
+        })
+    })
+}

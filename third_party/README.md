@@ -16,3 +16,10 @@
 - **Looked at, not taken:** Mbed TLS, which could have been built in and would also cover Android. Every repair would have meant building every program again. In October 2026 its maintainers announced that they stop work on its TLS part in April 2027, and Linaro, NXP and Espressif are taking over. It stays an option for Android once that has settled.
 - **License:** Apache-2.0.
 - **How it is used:** `runtime/codi_net.h` names the functions and numbers that it needs. `tests/net/openssl.c` compares the numbers with OpenSSL's header files.
+
+## SQLite - used from the system, not copied
+
+- **What:** databases for `std.sqlite`. Programs open `libsqlite3.so.0` when they first need it. Nothing of SQLite is in this repository or in the programs that Codi builds.
+- **License:** SQLite is in the public domain.
+- **Why:** it is on both GoreeCloud servers, and among the best tested software there is. Its repairs come with the updates of the system, so no Codi program has to be built again. Building it in would have made every such program about 1.5 MB larger and left the repairs to us.
+- **How it is used:** `runtime/codi_db.h` names the functions and numbers that it needs. `tests/sqlite/sqlite.c` compares the numbers with SQLite's header file. Version 3.37 or newer is needed.

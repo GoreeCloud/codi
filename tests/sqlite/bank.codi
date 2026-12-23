@@ -1,0 +1,50 @@
+// A small bank, for `tests/database.py`. The money in it is always 1000, whatever happens to the program.
+use std.sqlite
+use std.tasks
+
+fn sum(db: sqlite.Database) -> Int! = (try (try db.first("select sum(money) as n from accounts")).or_fail("empty")).int("n")
+fn set_up(db: sqlite.Database) -> ! {
+    let new = try db.upgrade(["create table accounts (id integer primary key, money integer not null check (money >= 0)) strict; create table moves (id integer primary key, why text not null) strict",
+        "insert into accounts (id, money) values (1, 1000), (2, 0), (3, 0), (4, 0)"])
+}
+// Moves money three times, and writes down why. `n` makes every move different.
+fn move(db: sqlite.Database, n: Int) -> ! {
+    try db.change(fn(t) -> ! {
+        for k in 0..3 {
+            let from = (n + k) % 4 + 1
+            let has = try (try (try t.first("select money from accounts where id = {from}")).or_fail("no account")).int("money")
+            let part = has * (n * 7 % 10) / 10
+            let a = try t.run("update accounts set money = money - {part} where id = {from}")
+            if k == 1 and n % 11 == 3 { fail "not this one" }
+            let b = try t.run("update accounts set money = money + {part} where id = {(n * 3 + k) % 4 + 1}")
+        }
+        if (try sum(t)) != 1000 { fail "money is lost" }
+        let c = try t.run("insert into moves (id, why) values ({n}, {many(n % 50)})")
+    })
+}
+fn many(n: Int) -> Text {
+    var out = "because "
+    for i in 0..n { out += "it is so, " }
+    return out
+}
+// Arguments: the file, the first move, how many, how many at once. Says each move that is done.
+fn main() -> ! uses io, fs, env {
+    let a = args()
+    let first = try a[1].parse_int()
+    let count = try a[2].parse_int()
+    let at_once = try a[3].parse_int()
+    try sqlite.open(a[0], fn(db) -> ! {
+        try set_up(db)
+        var todo: List[Int] = []
+        for i in first..first + count { todo.push(i) }
+        let done = try tasks.map_at_most(at_once, todo, fn(n) -> Int! {
+            move(db.waiting(60000), n) catch why {
+                if why != "not this one" { fail why }
+                return 0
+            }
+            print_error("done {n}")
+            return 1
+        })
+        if (try sum(db)) != 1000 { fail "money is lost" }
+    })
+}

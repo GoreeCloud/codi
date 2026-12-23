@@ -42,6 +42,14 @@ static void ct_close_down_to(int mark); static CT_LOCAL int ct_opened;
 #define CT_OPENED() 0
 #define ct_close_down_to(mark) ((void)(mark))
 #endif
+#if defined(CT_DB) && !defined(__wasm__)
+/* What a task has in hand of `runtime/codi_db.h`. */
+struct ct_hold; static CT_LOCAL struct ct_hold *ct_holds; static void ct_put_all(struct ct_hold *mark);
+#define CT_HOLDS() ct_holds
+#else
+#define CT_HOLDS() NULL
+#define ct_put_all(mark) ((void)(mark))
+#endif
 static void ct_end_from(ct_group *g, int64_t i) {
   int64_t now = __atomic_load_n(&g->least, __ATOMIC_RELAXED);
   while (i < now && !__atomic_compare_exchange_n(&g->least, &now, i, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) { }
@@ -62,10 +70,10 @@ static void ct_do(ct_work *w) {
 #else
     /* A mistake such as an overflow is kept until it is known whether it is the first thing that went wrong. What the
        task held at that moment is given back only where the program goes on, by `rt_alone`. */
-    ct_jump here, *around = ct_out; ct_wait *waiting = ct_waiting; int depth = ct_depth, opened = CT_OPENED();
+    ct_jump here, *around = ct_out; ct_wait *waiting = ct_waiting; int depth = ct_depth, opened = CT_OPENED(); void *holds = CT_HOLDS();
     ct_out = &here;
     if (!_setjmp(here.back)) w->ends[i].state = w->item(w->all, i) ? CT_FAILED : CT_DONE;
-    else { w->ends[i] = (ct_end){ CT_TRAPPED, here.at, here.what }; ct_depth = depth; ct_waiting = waiting; ct_close_down_to(opened); }
+    else { w->ends[i] = (ct_end){ CT_TRAPPED, here.at, here.what }; ct_depth = depth; ct_waiting = waiting; ct_put_all(holds); ct_close_down_to(opened); }
     ct_out = around;
 #endif
     if (w->ends[i].state != CT_DONE) ct_end_from(&w->g, i);

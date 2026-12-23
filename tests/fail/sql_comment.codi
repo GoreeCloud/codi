@@ -1,0 +1,6 @@
+// expect: this value stands in a comment
+use std.sqlite
+fn main() -> ! {
+    let name = "Ada"
+    let r = try sqlite.in_memory(fn(db) = db.rows("select '--' from people where age > {5} -- and " + "name = {name}"))
+}
