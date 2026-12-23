@@ -44,7 +44,7 @@ Evidence: `tests/run.sh`, run on Linux x86-64 and 64-bit ARM on 2026-12-23. `tes
 - Looking up the name of a computer can't be cut short.
 - Each connection that is served takes a thread, 250 at most.
 - Other languages can call Codi, but Codi can't call them.
-- Libraries are tested on Linux, Node 22, Chrome, desktop Java and Android in an emulator only. No real phone has run one yet. Very deep recursion in a native one ends the whole program.
+- Libraries are tested on Linux, Node 22, Chrome, desktop Java, Android 7 and 16 in emulators, and one real phone (OnePlus N200, Android 17) only. Very deep recursion in a native one ends the whole program.
 - File permissions cover all files. They can't be limited to one folder.
 - `std.files` does not work on the web target, and has only been tested on Linux.
 - `codi test` runs the tests in the file it is given, not in the modules that file uses.

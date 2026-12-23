@@ -145,7 +145,7 @@ In C, every function returns one of three codes. `error` says why, unless you pa
 
 ## Limits
 
-- Tested on Linux with C, C++, Python and Kotlin, on the web with Node 22 and Chrome, and on Android 7 and 16 in an emulator. No real phone, Firefox or Safari has been tested yet.
+- Tested on Linux with C, C++, Python and Kotlin, on the web with Node 22 and Chrome, on Android 7 and 16 in emulators, and on one real phone with Android 17. Firefox and Safari have not been tested yet.
 - Android libraries are made for 64-bit processors only, and need Android 7.0 or later.
 - Web libraries can't use files.
 - Very deep recursion ends the whole program, because the system stops it. Threads on Android have less room than the main one. On the web it comes back as an error.

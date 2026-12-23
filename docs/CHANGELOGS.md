@@ -8,6 +8,7 @@
 - `Connection.read_strict_line` and `Listener.serve_long` are new in `std.net`.
 - Calling a server that does not encrypt with `net.to` now says so, instead of "wrong version number".
 - `docs/HTTP.md` explains web pages and services.
+- Libraries have run on a real phone for the first time, a OnePlus N200 with Android 17. The GoreeMark parser gives the same pages there as on Linux and the web, which ends phase 3.
 
 ## 0.0.16, not released, 2026-12-23
 

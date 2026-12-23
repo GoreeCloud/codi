@@ -61,7 +61,7 @@ tests/run.sh
 
 ## Supported platforms
 
-Tested: Linux on x86-64 and 64-bit ARM, and WebAssembly under Node.js 22 and in Chrome. Libraries also run on Android, in emulators. Everything else is planned and untested. See [IMPLEMENTED FEATURES](docs/IMPLEMENTED%20FEATURES.md), [ROADMAP](docs/ROADMAP.md) and [PLANNED FEATURES](docs/PLANNED%20FEATURES.md).
+Tested: Linux on x86-64 and 64-bit ARM, and WebAssembly under Node.js 22 and in Chrome. Libraries also run on Android, in emulators and on a real phone. Everything else is planned and untested. See [IMPLEMENTED FEATURES](docs/IMPLEMENTED%20FEATURES.md), [ROADMAP](docs/ROADMAP.md) and [PLANNED FEATURES](docs/PLANNED%20FEATURES.md).
 
 ## Command-line tools
 
