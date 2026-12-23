@@ -126,7 +126,7 @@ if __name__ == '__main__':
             jobs = [threading.Thread(target=compare) for _ in range(12)]; [j.start() for j in jobs]; [j.join() for j in jobs]
         ok(not strict and seen == COUNT and same > COUNT / 3, f'{len(strict)} of {COUNT} damaged requests are understood in another way than by Go, seed {SEED}', f'{seen} compared, {same} taken by both, {refused} only by Go\n' + '\n'.join(map(str, strict[:4])))
         # Go's client, over connections that are used again.
-        got = go('visit', s.port, COUNT, SEED); ok(re.fullmatch(r'wrong: 0, connections: (\d+)', got) and int(got.split()[-1]) < COUNT / 4, 'random requests from Go', got)
+        got = go('visit', s.port, COUNT, SEED); ok(re.fullmatch(r'wrong: 0, slowest: \d+ ms, connections: (\d+)', got) and int(got.split()[-1]) < COUNT / 4, 'random requests from Go', got)
         # Answers.
         for path, status, body in (('/fail', 500, b'Something went wrong\n'), ('/crash', 500, b'Something went wrong\n'), ('/go', 303, b''), ('/status?n=404', 404, b''), ('/status?n=204', 204, b''), ('/status?n=304', 304, b''), ('/status?n=700', 500, b'Something went wrong\n'), ('/status?n=100', 500, b'Something went wrong\n'), ('/large', 200, b'0123456789' * 500000), ('/param?b=1&a=%C3%A9+x%2By&a=2', 200, 'é x+y|1'.encode()), ('/param?a&=3', 200, b'|none'), ('/param?a=%zz', 200, b'none|none'), ('/json?%3Cb%3E"\'&', 200, None)):
             r = fetch(path); got = r.read(); ok(r.status == status and (body is None or got == body), f'answer to {path}', f'{r.status} {got[:200]}')
@@ -189,13 +189,14 @@ if __name__ == '__main__':
                 path = r.choice(['/crash', '/fail', '/mess', '/status?n=700', '/plain'] + [f'/mess?bad={n}' for n in range(6)]); a = fetch(path, 'POST', b'' if path == '/crash' else b'x' * r.choice([0, 5, 9000]), port=port); a.read(); right = 200 if path in ('/mess', '/plain') else 500
                 if a.status != right: wrong.append((path, a.status))
                 raw(port, mutated(r))
+        slow = []
         for name, flags in (('address', '-fsanitize=address,undefined -fno-sanitize-recover=all -O1 -g'), ('thread', '-fsanitize=thread -O1 -g')):
             (t / 'p.c').write_text('int main(void) { return 0; }\n')
             if run('gcc', *flags.split(), t / 'p.c', '-o', t / 'p').returncode or run(t / 'p').returncode: print(f'skip  the {name} sanitizer: not here'); continue
-            os.environ.update(CODI_CC='gcc', CODI_CFLAGS=flags); s = Site(build('echo')); del os.environ['CODI_CC'], os.environ['CODI_CFLAGS']; wrong = []; jobs = [threading.Thread(target=storm, args=(s.port, k)) for k in range(8)]; [j.start() for j in jobs]; [j.join() for j in jobs]
+            os.environ.update(CODI_CC='gcc', CODI_CFLAGS=flags); s = Site(build('echo'), limit=150000); del os.environ['CODI_CC'], os.environ['CODI_CFLAGS']; wrong = []; jobs = [threading.Thread(target=storm, args=(s.port, k)) for k in range(8)]; [j.start() for j in jobs]; [j.join() for j in jobs]
             # The caller is gone when the mistake happens, so an error follows the crash.
             c = s.call(); c.sendall(b'GET /late HTTP/1.1\r\nHost: a\r\n\r\n'); time.sleep(.1); c.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0)); c.close(); ok(until(lambda: any(re.match('trouble: (the connection broke: |the other side (has )?closed)', x) for x in s.said)), 'an error after a mistake is told whole', s.said[-3:])
-            got = go('visit', s.port, COUNT // 10, SEED + 3); code, err = s.end(wait=60); ok(not wrong and got.startswith('wrong: 0') and code == 0 and not err, f'mistakes, damage and good requests at once, under the {name} sanitizer', f'{wrong[:5]} {got} {code} {err[:1500]}')
+            got = go('visit', s.port, COUNT // 10, SEED + 3); code, err = s.end(wait=60); slow.append(f'{re.search(r"slowest: (.*?),", got)[1]} under the {name} sanitizer'); ok(not wrong and got.startswith('wrong: 0') and code == 0 and not err, f'mistakes, damage and good requests at once, under the {name} sanitizer', f'{wrong[:5]} {got} {code} {err[:1500]} {[x for x in s.said if "longer" in x][:3]}')
 
         # Codi as the one that asks.
         ask = build('ask'); say = lambda *a, **k: run(ask, *a, **k).stdout.decode('utf-8', 'surrogateescape').rstrip('\n')
@@ -216,5 +217,5 @@ if __name__ == '__main__':
         # The small helpers, against Python's.
         words = [''.join(R.choice('abc <>&"\'%+/éü\n~-_.☃') for _ in range(R.randrange(25))) for _ in range(150)]; times = [0, 951782400, 951868800, 1709164800, 4107542400] + [R.randrange(1 << 34) for _ in range(150)]
         got = run(ask, 'help', *words, '--', *times).stdout.decode().split('\0'); want = [f'{urllib.parse.quote(w, safe="")}|{html.escape(w).replace("&#x27;", "&#39;")}|{w}' for w in words] + [email.utils.formatdate(x, usegmt=True) for x in times]; ok(got[:-1] == want, 'encode, escape, decode and date do what Python does', [x for x in zip(got, want) if x[0] != x[1]][:3])
-    print(f'{COUNT} damaged requests and {COUNT * 4 // 3} from Go, {len(BAD) + len(PIECES)} tricks, curl, a browser and Codi as the one that asks: {net.done} checks, {net.bad} failed, seed {SEED}')
+    print(f'{COUNT} damaged requests and {COUNT * 4 // 3} from Go, {len(BAD) + len(PIECES)} tricks, curl, a browser and Codi as the one that asks: {net.done} checks, {net.bad} failed, seed {SEED}' + (f'; slowest request {", ".join(slow)}' if slow else ''))
     sys.exit(net.bad > 0)

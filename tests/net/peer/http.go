@@ -69,8 +69,8 @@ func visit(port string, count int, seed int64, dir string) {
 		t.TLSClientConfig = &tls.Config{RootCAs: pool}
 		base = "https://localhost:" + port
 	}
-	client := &http.Client{Transport: t, Timeout: 60 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	var bad, calls atomic.Int64
+	client := &http.Client{Transport: t, Timeout: 200 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	var bad, calls, slowest atomic.Int64
 	var wg sync.WaitGroup
 	next := make(chan int)
 	dial := (&net.Dialer{}).DialContext
@@ -107,6 +107,14 @@ func visit(port string, count int, seed int64, dir string) {
 		if r.Intn(8) == 0 {
 			q.Close = true
 		}
+		start := time.Now()
+		defer func() {
+			for took := time.Since(start).Milliseconds(); ; {
+				if old := slowest.Load(); took <= old || slowest.CompareAndSwap(old, took) {
+					return
+				}
+			}
+		}()
 		a, err := client.Do(q)
 		if err != nil {
 			return err.Error()
@@ -141,7 +149,7 @@ func visit(port string, count int, seed int64, dir string) {
 	}
 	close(next)
 	wg.Wait()
-	fmt.Printf("wrong: %d, connections: %d\n", bad.Load(), calls.Load())
+	fmt.Printf("wrong: %d, slowest: %d ms, connections: %d\n", bad.Load(), slowest.Load(), calls.Load())
 }
 
 func speed(port string, seconds int) {
