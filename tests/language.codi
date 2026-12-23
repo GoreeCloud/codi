@@ -164,3 +164,11 @@ test "interfaces" {
     var c = Cat { meals: 0 }
     expect c.sound() == "meow" and after_feeding(var c) == "purr" and "{c}" == "cat 1"
 }
+
+// `export` lets other languages call a function. Inside Codi it is an ordinary one.
+export fn exported_sum(a: Int, b: Int) -> Int = a + b
+
+test "exported functions work inside Codi too" {
+    let export = 3
+    expect exported_sum(export, 4) == 7
+}

@@ -1,4 +1,4 @@
-mod ast; mod format; mod gen; mod generics; mod lexer; mod package; mod parser;
+mod ast; mod format; mod gen; mod generics; mod lexer; mod library; mod package; mod parser;
 use ast::Module;
 use lexer::{Error, Pos};
 use package::{Graph, Trouble};
@@ -16,6 +16,7 @@ const HELP: &str = concat!("Codi ", env!("CARGO_PKG_VERSION"), " (stage-0 bootst
   codi permissions <file>    show what a program is allowed to do, and why
   codi run <file> --check-memory   also prove that all memory was released
   codi build <file> [-o out] [--target native|web] [--tests]
+  codi build <file> --library [-o folder]   make a library that C and other languages can call
   codi emit-c <file>         show the generated C
 
 Set CODI_CC to choose the C compiler (default: cc; web needs clang).");
@@ -169,7 +170,11 @@ fn cli() {
     let testing = cmd == "test" || args.iter().any(|a| a == "--tests");
     // `check` accepts files without `main`, such as libraries and test files.
     let no_main = !prog.funcs.iter().any(|f| f.name == "main" && !f.is_test);
-    let out = gen::compile(mods, testing || cmd == "check" && no_main).unwrap_or_else(|es| { for e in &es { show(mods, e, "error"); } eprintln!("{} error(s)", es.len()); exit(1) });
+    let library = args.iter().any(|a| a == "--library").then(|| {
+        if !matches!(cmd.as_str(), "build" | "emit-c") || testing { die("`--library` goes with `codi build`, without `--tests`"); }
+        let n = Path::new(file).file_stem().unwrap().to_string_lossy().to_string(); if !n.starts_with(|c: char| c.is_ascii_lowercase()) || !n.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') { stop(&format!("a library can't be called `{n}`"), "name the file with small letters, digits and _, because C functions will start with it"); } n
+    });
+    let out = gen::compile(mods, library.is_none() && (testing || matches!(cmd.as_str(), "check" | "permissions") && no_main), library.as_deref()).unwrap_or_else(|es| { for e in &es { show(mods, e, "error"); } eprintln!("{} error(s)", es.len()); exit(1) });
     let front = start.elapsed();
     for w in &out.gen.warnings { show(mods, w, "warning"); }
     match cmd.as_str() {
@@ -182,13 +187,14 @@ fn cli() {
         _ => {
             let opt = |n: &str| args.iter().position(|a| a == n).and_then(|i| args.get(i + 1));
             let web = match opt("--target").map(String::as_str) { None | Some("native") => false, Some("web") => true, Some(t) => die(&format!("unknown target `{t}`; use native or web")) };
-            let build = cmd == "build";
+            let build = cmd == "build"; if library.is_some() && web { die("a library for the web is not possible yet; leave out `--target web`"); }
             let stem = Path::new(file).file_stem().unwrap().to_string_lossy().to_string();
             let dir = std::env::temp_dir().join(format!("codi-{}", std::process::id()));
             std::fs::create_dir_all(&dir).unwrap_or_else(|e| die(&format!("can't make a build folder: {e}")));
             let dest = if build { opt("-o").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(if web { format!("{stem}.wasm") } else { stem })) } else { dir.join("program") };
             let c = dir.join("program.c");
             std::fs::write(&c, &out.c).unwrap_or_else(|e| die(&format!("can't write the build file: {e}")));
+            if let Some(n) = &library { let r = make_library(n, &dir, &out, opt("-o").map_or(".", String::as_str), args.iter().any(|a| a == "--check-memory")); let _ = std::fs::remove_dir_all(&dir); r.unwrap_or_else(|e| die(&e)); return; }
             let hacl = if out.sha && !web { let h = dir.join("hacl"); for (f, text) in HACL { let p = h.join(f); std::fs::create_dir_all(p.parent().unwrap()).and_then(|_| std::fs::write(&p, text)).unwrap_or_else(|e| die(&format!("can't write the build file: {e}"))); } Some(h) } else { None };
             cc(&c, &dest, web, hacl.as_deref(), args.iter().any(|a| a == "--check-memory"));
             if build {
@@ -239,16 +245,38 @@ fn cc(src: &Path, dest: &Path, web: bool, hacl: Option<&Path>, check_memory: boo
     }
 }
 
+/// Builds libNAME.so, libNAME.a and NAME.h. Only exported functions can be seen from outside, so two libraries get along.
+fn make_library(name: &str, dir: &Path, out: &gen::Output, to: &str, check_memory: bool) -> Result<(), String> {
+    let to = Path::new(to); std::fs::create_dir_all(to).map_err(|e| format!("can't make the folder {}: {e}", to.display()))?; let bad = |e: std::io::Error| format!("can't write the build file: {e}");
+    let cc = std::env::var("CODI_CC").unwrap_or_else(|_| "cc".into()); let ar = std::env::var("CODI_AR").unwrap_or_else(|_| "ar".into()); let flags = std::env::var("CODI_CFLAGS").unwrap_or_default();
+    let run = |mut c: Command, what: &str| match c.output() { Ok(o) if o.status.success() => Ok(()), Ok(o) => Err(format!("{}\n{what} failed", String::from_utf8_lossy(&o.stderr))), Err(e) => Err(format!("can't start `{}`: {e}", c.get_program().to_string_lossy())) };
+    let compile = |src: &Path, obj: &Path, more: &[&Path]| { let mut c = Command::new(&cc); c.args(["-std=gnu11", "-O2", "-w", "-fno-strict-aliasing", "-fPIC", "-fvisibility=hidden"]).args(flags.split_whitespace()); if check_memory { c.arg("-DCT_CHECK_MEMORY"); } for m in more { c.arg("-I").arg(m); } c.arg("-c").arg(src).arg("-o").arg(obj); run(c, "compiling the library") };
+    let mut objs = vec![dir.join(format!("{name}.o"))]; let h = dir.join("hacl"); let inc = h.join("include");
+    if out.sha {
+        for (f, text) in HACL { let p = h.join(f); std::fs::create_dir_all(p.parent().unwrap()).and_then(|_| std::fs::write(&p, text)).map_err(bad)?; }
+        // Each library has a copy under names of its own. HACL* leaves this file open for that.
+        let mut names = String::new(); for b in ["224", "256", "384", "512"] { for f in ["malloc", "copy", "reset", "update", "digest", "free", "hash"] { names += &format!("#define Hacl_Hash_SHA2_{f}_{b} {name}_hacl_{f}_{b}\n"); } for f in ["init", "update_nblocks", "update_last", "finish"] { names += &format!("#define Hacl_Hash_SHA2_sha{b}_{f} {name}_hacl_sha{b}_{f}\n"); } }
+        std::fs::write(h.join("python_hacl_namespaces.h"), names).map_err(bad)?; let o = dir.join(format!("{name}_sha2.o")); compile(&h.join("Hacl_Hash_SHA2.c"), &o, &[&h, &inc])?; objs.push(o);
+    }
+    let more: Vec<&Path> = if out.sha { vec![&h, &inc] } else { vec![] }; compile(&dir.join("program.c"), &objs[0], &more)?;
+    let (so, a, head) = (to.join(format!("lib{name}.so")), to.join(format!("lib{name}.a")), to.join(format!("{name}.h")));
+    let mut c = Command::new(&cc); c.arg("-shared").args(flags.split_whitespace()); if !cfg!(target_os = "macos") { c.arg(format!("-Wl,-soname,lib{name}.so")); } c.args(&objs).arg("-o").arg(&so).args(["-lm", "-pthread"]); run(c, "linking the library")?;
+    let _ = std::fs::remove_file(&a); let mut c = Command::new(&ar); c.arg("rcs").arg(&a).args(&objs); run(c, "packing the library")?;
+    std::fs::write(&head, &out.header).map_err(|e| format!("can't write {}: {e}", head.display()))?; println!("built {}, {} and {}", so.display(), a.display(), head.display()); Ok(())
+}
+
 fn permissions(mods: &[Module], g: &gen::Gen) {
     let (file, prog) = (&mods[0].file, &mods[0].prog);
-    let Some(m) = prog.funcs.iter().find(|f| f.name == "main" && !f.is_test) else { die("this file has no `main`, so it has no permissions of its own") };
-    println!("{file} is allowed to:");
-    let mut held: Vec<&str> = vec![]; for (u, _) in &m.uses { for p in gen::parts(u) { if !held.contains(&p) { held.push(p); } } }
+    // A program starts at `main`, and a library at each function it exports.
+    let mut start: Vec<&ast::Func> = prog.funcs.iter().filter(|f| f.name == "main" && !f.is_test).collect(); let library = start.is_empty();
+    if library { start = prog.funcs.iter().filter(|f| f.exported).collect(); if start.is_empty() { die("this file has no `main` and exports nothing, so it has no permissions of its own") } }
+    println!("{file}{} is allowed to:", if library { ", as a library," } else { "" });
+    let mut held: Vec<&str> = vec![]; for (u, _) in start.iter().flat_map(|f| &f.uses) { for p in gen::parts(u) { if !held.contains(&p) { held.push(p); } } }
     if held.is_empty() { println!("  nothing outside its own memory"); }
     for u in &held {
         println!("  {u:<8} {}", gen::EFFECTS.iter().find(|e| e.0 == *u).unwrap().1);
         // Shortest path from main to a built-in that needs this permission.
-        let (mut queue, mut seen, mut found) = (std::collections::VecDeque::from([vec!["main".to_string()]]), std::collections::BTreeSet::new(), false);
+        let (mut queue, mut seen, mut found) = (start.iter().map(|f| vec![f.name.clone()]).collect::<std::collections::VecDeque<_>>(), std::collections::BTreeSet::new(), false);
         while let Some(p) = queue.pop_front() {
             let at = p.last().unwrap();
             if let Some(r) = g.reach.get(at).and_then(|r| r.iter().find(|r| r.0 == *u)) { // A standard function is named by the line that calls it, not by its insides.

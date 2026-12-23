@@ -1,0 +1,58 @@
+// A library that C, C++ and Python call in the tests: a small notebook.
+use std.files
+
+struct Book { title: Text, lines: List[Text], mood: Mood }
+enum Mood { Calm, Busy(Int, Book) }
+
+export fn add(a: Int, b: Int) -> Int = a + b
+export fn half(x: Float) -> Float = x / 2.0
+export fn both(a: Bool, b: Bool) -> Bool = a and b
+export fn shout(text: Text) -> Text = "{text}!"
+export fn hello() -> Text = "hello"
+export fn echo(text: Text) -> Text = text
+export fn number(text: Text) -> Int! = text.parse_int()
+export fn check(n: Int) -> ! { if n < 0 { fail "{n} is below zero" } }
+export fn nothing() {}
+
+export fn Book.new(title: Text) -> Book = Book { title: title, lines: [], mood: Mood.Calm }
+export fn Book.parse(text: Text) -> Book! {
+    let l = text.split("\n")
+    if l[0] == "" { fail "the first line has to be a title" }
+    var b = Book.new(l[0])
+    for i in 1..l.len { b.add_line(l[i]) }
+    return b
+}
+export fn Book.title(b: Book) -> Text = b.title
+export fn Book.add_line(var b: Book, line: Text) { b.lines.push(line) }
+export fn Book.size(b: Book) -> Int = b.lines.len
+export fn Book.line(b: Book, at: Int) -> Text = b.lines[at]
+export fn Book.joined(b: Book, other: Book) -> Book = Book { title: b.title + other.title, lines: b.lines.fold(other.lines, fn(all, l) = all_with(all, l)), mood: b.mood }
+fn all_with(l: List[Text], t: Text) -> List[Text] {
+    var out = l
+    out.push(t)
+    return out
+}
+// Changes one book while reading another, which a caller may make the same one.
+export fn Book.take_all(var b: Book, other: Book) -> Int {
+    for l in other.lines { b.lines.push(l + "'") }
+    b.title += other.title
+    return other.lines.len
+}
+export fn Book.swap(var b: Book, var other: Book) {
+    let t = b
+    b = other
+    other = t
+}
+// Adds one line, then runs into a mistake.
+export fn Book.break_off(var b: Book) {
+    b.lines.push("half done")
+    b.lines[99] = "never"
+}
+export fn Book.mood(b: Book) -> Mood = b.mood
+export fn Book.busy(b: Book, level: Int) -> Mood = Mood.Busy(level, b)
+export fn Mood.level(m: Mood) -> Int = match m { Calm => 0, Busy(n, b) => n + b.lines.len }
+
+export fn sha256(path: Text) -> Text! uses fs.read = (try files.sha256(path, 1000)).sha256
+// Names that C and C++ keep for themselves.
+export fn keep(int: Int, class: Text, result: Bool) -> Int = int
+export fn deep(n: Int) -> Int = if n == 0 { 1 / n } else { deep(n - 1) }

@@ -1,0 +1,4 @@
+// expect: would both be `doc_size` in C
+struct Doc { n: Int }
+export fn Doc.size(d: Doc) -> Int = d.n
+export fn doc_size() -> Int = 1

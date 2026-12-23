@@ -83,7 +83,7 @@ pub type Generic = (String, Vec<(String, Pos)>);
 #[derive(Clone, Debug)]
 pub struct Param { pub name: String, pub ty: Type, pub pos: Pos, pub var: bool }
 #[derive(Clone, Debug)]
-pub struct Func { pub name: String, pub pos: Pos, pub generics: Vec<Generic>, pub params: Vec<Param>, pub ret: Type, pub uses: Vec<(String, Pos)>, pub body: Vec<Stmt>, pub is_test: bool, pub public: bool }
+pub struct Func { pub name: String, pub pos: Pos, pub generics: Vec<Generic>, pub params: Vec<Param>, pub ret: Type, pub uses: Vec<(String, Pos)>, pub body: Vec<Stmt>, pub is_test: bool, pub public: bool, /** Other languages may call it. */ pub exported: bool }
 #[derive(Clone, Debug)]
 pub struct Field { pub name: String, pub ty: Type, pub public: bool }
 #[derive(Clone, Debug)]

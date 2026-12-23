@@ -1,0 +1,2 @@
+// expect: `l` has the type List[Int], which other languages can't hold
+export fn f(l: List[Int]) -> Int = l.len

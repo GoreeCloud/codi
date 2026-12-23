@@ -57,6 +57,18 @@ static int ct_itoa(int64_t v, char *out) {
 }
 static const char *const ct_files[] = { CT_FILES };
 /* `at` holds the file number and the line. */
+#ifdef CT_LIBRARY
+/* In a library the caller goes on: the reason is kept, and the exported function that was called returns. */
+#include <setjmp.h>
+#include <pthread.h>
+static pthread_mutex_t ct_lock = PTHREAD_MUTEX_INITIALIZER; static jmp_buf ct_stop; static char ct_why[400]; static int ct_why_len;
+static void ct_say(const char *s, int n) { while (n-- > 0 && ct_why_len < (int)sizeof ct_why) ct_why[ct_why_len++] = *s++; }
+CT_COLD static void ct_trap(const char *what, int at) {
+  char b[24]; int n = ct_itoa(at & 0xfffff, b); ct_why_len = 0;
+  if (at) { const char *f = ct_files[at >> 20]; ct_say("stopped at ", 11); ct_say(f, (int)strlen(f)); ct_say(", line ", 7); ct_say(b, n); ct_say(": ", 2); }
+  ct_say(what, (int)strlen(what)); _longjmp(ct_stop, 1);
+}
+#else
 CT_COLD static void ct_trap(const char *what, int at) {
   char b[24]; int n = ct_itoa(at & 0xfffff, b);
 #ifndef __wasm__
@@ -65,6 +77,7 @@ CT_COLD static void ct_trap(const char *what, int at) {
   ct_err("codi: stopped at "); ct_err(ct_files[at >> 20]); ct_err(", line "); ct_host_write(2, b, n); ct_err(": "); ct_err(what); ct_err("\n");
   ct_host_exit(101);
 }
+#endif
 #ifdef __wasm__
 /* Free lists by power of two, on top of a growing heap. Each block keeps its class in 8 bytes before it. */
 static void *ct_free_list[32];

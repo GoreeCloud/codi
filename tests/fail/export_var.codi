@@ -1,0 +1,2 @@
+// expect: `n` can't be `var` in an exported function
+export fn f(var n: Int) { n += 1 }

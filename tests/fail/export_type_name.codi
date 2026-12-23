@@ -1,0 +1,4 @@
+// expect: `doc_free` and what releases Doc would both be `doc_free` in C
+struct Doc { n: Int }
+export fn doc_free() {}
+export fn Doc.size(d: Doc) -> Int = d.n

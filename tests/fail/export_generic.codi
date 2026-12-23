@@ -1,0 +1,2 @@
+// expect: `f` has type parameters, so it can't be exported
+export fn f[T](x: T) {}
