@@ -14,7 +14,10 @@ fn act(c: net.Connection, what: Text) -> Text! {
         }
     }
     if what == "send" {
-        for i in 0..100000 { try c.send("0123456789012345678901234567890123456789\n") }
+        // Far more than two systems keep for a reader that never comes, which can be over 30 MB.
+        var piece = ""
+        for i in 0..10000 { piece += "0123456789" }
+        for i in 0..2000 { try c.send(piece) }
         return "sent"
     }
     if what == "address" { return c.address() }

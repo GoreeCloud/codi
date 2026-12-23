@@ -178,7 +178,7 @@ if __name__ == '__main__':
         got = ask(lambda c: scatter(c, data[:5000] + b'\n', R), 'lines'); ok(got == ''.join(f'[{x}]' for x in (data[:5000] + b'\n').decode().replace('\r\n', '\n').split('\n')[:-1]), 'reads it as lines', got[-200:])
         def reset(c): c.sendall(b'a\n'); time.sleep(.2); c.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
         ok(ask(reset, 'lines') == 'error: the connection broke: Connection reset by peer', 'a reset is an error, not the end'); ok(ask(lambda c: c.recv(10), 'send') in ('error: the connection broke: Connection reset by peer', 'error: the connection broke: Broken pipe'), 'so is sending to nobody')
-        ok(ask(lambda c: time.sleep(3), 'all', 100) == 'error: this took longer than 100 ms', 'a silent server is given up'); ok(ask(lambda c: time.sleep(3), 'send', 100) == 'error: this took longer than 100 ms', 'and one that does not listen')
+        ok(ask(lambda c: time.sleep(3), 'all', 100) == 'error: this took longer than 100 ms', 'a silent server is given up'); got = ask(lambda c: time.sleep(3), 'send', 300); ok(got == 'error: this took longer than 300 ms', 'and one that does not listen', got)
         ok(ask(lambda c: None, 'address') == '127.0.0.1', 'says who it talks to'); got = ask(lambda c: c.sendall(b'named'), 'all', host='localhost'); ok(got == 'named', 'finds a computer by name, whichever address works', got)
         if six: ok(ask(lambda c: c.sendall(b'six'), 'all', host='::1', family=socket.AF_INET6) == 'six', 'calls an IPv6 address')
         got = said('no-such-computer.invalid', '1', 'all', '30000'); ok(got.startswith("error: can't reach no-such-computer.invalid, port 1: "), 'a name that does not exist', got)

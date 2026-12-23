@@ -136,9 +136,9 @@ test "waits end when the result is no longer needed" uses net, clock {
         let r = try talk(fn(c) = c.read(), fn(c) = c.read())
     }) catch why { said.push(why) }
     tasks.within(60, fn() -> ! {
-        let big = many("0123456789abcdef", 1000000)
+        let big = many("0123456789abcdef", 100000)
         let r = try talk(fn(c) -> Bool! {
-            try c.send(big)
+            for i in 0..100 { try c.send(big) }
             return true
             }, fn(c) -> Bool! {
                 try tasks.sleep(20000)
