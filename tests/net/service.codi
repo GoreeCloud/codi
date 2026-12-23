@@ -1,0 +1,56 @@
+// A small service for `tests/net.py`, which sends it orders and checks every answer.
+// Arguments: address, port, how many at once, and the limit for each connection.
+use std.net
+
+fn answer(c: net.Connection) -> ! uses net.connect {
+    while true {
+        match try c.read_line(200) {
+            None => return
+            Some(line) => {
+                let at = line.split(" ")
+                let what = at[0]
+                if what == "say" { try c.send("{line.slice(4, line.len)}\n") }
+                if what == "back" { try c.send(try c.read_exactly(try at[1].parse_int())) }
+                if what == "sum" {
+                    var all = 0
+                    for t in at { if t != "sum" { all += try t.parse_int() } }
+                    try c.send("{all}\n")
+                }
+                if what == "large" {
+                    var piece = ""
+                    for i in 0..1000 { piece += "0123456789" }
+                    for i in 0..try at[1].parse_int() { try c.send(piece) }
+                }
+                if what == "fail" { fail "asked to fail" }
+                if what == "crash" { try c.send("{1 / (at.len - 1)}") }
+                // Calls somebody else, and makes a mistake while both connections are open.
+                if what == "call" {
+                    try net.connect("127.0.0.1", try at[1].parse_int(), fn(other) -> ! {
+                        try other.send("hello")
+                        let answer = try other.read()
+                        try c.send("{1 / (answer.len - 2)}")
+                    })
+                }
+                if what == "who" { try c.send(c.address()) }
+                if what == "quit" { return }
+            }
+        }
+    }
+}
+
+fn main() -> ! uses io, net, clock, env {
+    let a = args()
+    var how = net.on(try a[1].parse_int())
+    how.address = a[0]
+    how.at_once = try a[2].parse_int()
+    how.limit = try a[3].parse_int()
+    try net.listen(how.address, how.port, fn(l) -> ! {
+        print("port {l.port}")
+        try l.serve(how, answer, fn(why) {
+            print("trouble: {why}")
+            // Telling can go wrong too.
+            if why == "asked to fail" { print("{1 / (why.len - 13)}") }
+        })
+    })
+    print("ended")
+}

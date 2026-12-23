@@ -37,7 +37,7 @@ def main():
         build(src, '--check-memory', '-o', t / 'm'); r = batch(docs, t / 'm')[1]; ok(b'memory: all released' in r.stderr, 'all memory is released', r.stderr)
         (t / 'p.c').write_text('int main(void) { return 0; }\n'); san = '-fsanitize=address,undefined'
         if run('gcc', san, t / 'p.c', '-o', t / 'p').returncode == 0 and run(t / 'p').returncode == 0: build(src, '-o', t / 'a', CODI_CC='gcc', CODI_CFLAGS=f'{san} -fno-sanitize-recover=all -O1'); same('with the address sanitizer', docs, batch(docs, t / 'a')[0], want)
-        r = run(CODI, 'permissions', 'examples/goreemark/goreemark.codi'); ok('nothing outside its own memory' in r.stdout and 'It cannot use: io, fs.read, fs.write, clock, secrets, net, env, random, process' in r.stdout, 'the parser holds no permission at all', r)
+        r = run(CODI, 'permissions', 'examples/goreemark/goreemark.codi'); ok('nothing outside its own memory' in r.stdout and 'It cannot use: io, fs.read, fs.write, clock, secrets, net.connect, net.listen, env, random, process' in r.stdout, 'the parser holds no permission at all', r)
 
         # The library, called from JavaScript and Kotlin.
         text = [(d.decode(), w) for d, w, is_text in all_ if is_text]; lib = 'examples/goreemark/goreemark.codi'; (t / 'cases.json').write_text(json.dumps([{'source': d, 'want': w} for d, w in text])); shutil.copy(HERE / 'goreemark/use.mjs', t)

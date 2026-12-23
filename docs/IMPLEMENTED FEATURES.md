@@ -7,7 +7,7 @@ Evidence: `tests/run.sh`, run on Linux x86-64 and 64-bit ARM on 2026-12-23. `tes
 | Types | Int, Float, Bool, Text, List, Secret, structs, enums with data, recursive enums | `tests/language.codi` |
 | Safety | Overflow, division by zero and list bounds stop the program with a line number | `tests/run.sh` "stops on" |
 | Errors | `T!`, `fail`, `try`, `catch`; ignoring an error does not compile | `tests/fail/ignored_error.codi` |
-| Permissions | io, fs.read, fs.write, clock, env, secrets enforced through the whole call chain; `fs` means both file permissions; `codi permissions` explains why | `tests/fail/permission*.codi` |
+| Permissions | io, fs.read, fs.write, net.connect, net.listen, clock, env, secrets enforced through the whole call chain; `fs` and `net` mean both of theirs; `codi permissions` explains why | `tests/fail/permission*.codi` |
 | Secrets | A `Secret` can't be printed, compared or put in text without `expose` | `tests/fail/secret_leak.codi` |
 | Matching | Missing cases do not compile | `tests/fail/missing_case.codi` |
 | Values | Copies are independent; a list can't change while a loop reads it | "lists are values", `tests/fail/loop_change.codi` |
@@ -20,10 +20,11 @@ Evidence: `tests/run.sh`, run on Linux x86-64 and 64-bit ARM on 2026-12-23. `tes
 | Interfaces | Promised by a type, checked there, and asked for by generic code; permissions included | `tests/interfaces/`, `tests/fail/if_*.codi`, `tests/fuzz.py` |
 | Functions as values | Written in place or named; they copy what they use, and can't hide a permission | `tests/closures.codi`, `tests/fail/fn_*.codi`, `tests/fuzz.py` |
 | Several tasks at once | Same answer as one after another, whatever fails or stops; tasks are cancelled, limited in time, and never outlive the call that started them; one after another on the web | `tests/tasks/`, `tests/tasks.py`, `tests/android.py`, `tests/fail/tasks_*.codi` |
+| Connections | Calling and serving over plain TCP; always closed, limited in time and size; a server survives crashes, rude callers and too few open files, and ends its work when asked to stop | `tests/net/`, `tests/net.py`, `tests/android.py`, `tests/fail/net_*.codi` |
 | Formatter | One layout for all code; checks its own result before writing | `tests/format/`, `tests/fuzz.py` |
 | Command line | Arguments, typed input, error output, exit codes | `tests/run.sh`, `examples/ucli-file` |
 | A real parser | The GoreeMark parser in Codi gives the same pages as the Rust version, on Linux, the web and Android | `tests/goreemark.py`, `tests/android.py` |
-| Standard modules | `std.files`, `std.json` and `std.tasks` | `tests/files.codi`, `tests/json.codi`, `tests/ucli.py`, `tests/tasks.py` |
+| Standard modules | `std.files`, `std.json`, `std.tasks` and `std.net` | `tests/files.codi`, `tests/json.codi`, `tests/ucli.py`, `tests/tasks.py`, `tests/net.py` |
 | Damaged input | Random damage to real files is refused with a message, without a crash or a hang | `tests/broken.py` |
 | Memory | Released automatically on every path, including early returns and errors; `--check-memory` proves it for a run | `tests/memory.codi`, `tests/fuzz.py`, `tests/run.sh` |
 | Targets | Native and web builds print identical output for the suite | "native and web agree" |
@@ -35,7 +36,10 @@ Evidence: `tests/run.sh`, run on Linux x86-64 and 64-bit ARM on 2026-12-23. `tes
 - Calls into a library take turns, also when each of them runs tasks.
 - A program that stops on an error, such as overflow, exits without releasing memory first. The system reclaims it.
 - Packages are folders on this computer. Nothing is downloaded, and there is no choosing between versions.
-- No networking. Other languages can call Codi, but Codi can't call them.
+- Connections are not encrypted, and there is no HTTP. `net.connect` covers every computer; it can't be limited to one.
+- Looking up the name of a computer can't be cut short.
+- Each connection that is served takes a thread, 250 at most.
+- Other languages can call Codi, but Codi can't call them.
 - Libraries are tested on Linux, Node 22, Chrome, desktop Java and Android in an emulator only. No real phone has run one yet. Very deep recursion in a native one ends the whole program.
 - File permissions cover all files. They can't be limited to one folder.
 - `std.files` does not work on the web target, and has only been tested on Linux.
@@ -43,7 +47,7 @@ Evidence: `tests/run.sh`, run on Linux x86-64 and 64-bit ARM on 2026-12-23. `tes
 - A function that is handed another one can do what that one does, and its own signature does not say so.
 - A list can't mix different types that keep to the same interface.
 - `sorted()` needs Int, Float, Text or a type that promises `Order`; `sorted_by` works for anything. `sorted()` takes about 5.5 times as long as Rust's.
-- `net`, `env`, `random` and `process` are reserved names with no library behind them.
+- `random` and `process` are reserved names with no library behind them.
 - Text positions are byte offsets, so slicing can split a multi-byte character.
 - Very deep recursion ends with a system stack fault rather than a clear message.
 - The compiler reports at most one error per function.

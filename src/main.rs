@@ -23,7 +23,7 @@ const HELP: &str = concat!("Codi ", env!("CARGO_PKG_VERSION"), " (stage-0 bootst
 Set CODI_CC to choose the C compiler (default: cc; web needs clang). Android needs Google's NDK.");
 
 /// Standard modules, brought in with `use`.
-const STD: &[(&str, &str)] = &[("std.files", include_str!("../std/files.codi")), ("std.json", include_str!("../std/json.codi")), ("std.tasks", include_str!("../std/tasks.codi"))];
+const STD: &[(&str, &str)] = &[("std.files", include_str!("../std/files.codi")), ("std.json", include_str!("../std/json.codi")), ("std.tasks", include_str!("../std/tasks.codi")), ("std.net", include_str!("../std/net.codi"))];
 /// SHA-256 from HACL*, unmodified. See third_party/README.md.
 macro_rules! hacl { ($($f:literal),*) => { &[$(($f, include_str!(concat!("../third_party/hacl/", $f)))),*] } }
 const HACL: &[(&str, &str)] = hacl!("Hacl_Hash_SHA2.c", "Hacl_Hash_SHA2.h", "Hacl_Streaming_Types.h", "python_hacl_namespaces.h", "internal/Hacl_Hash_SHA2.h", "internal/Hacl_Streaming_Types.h",
@@ -333,7 +333,7 @@ fn permissions(mods: &[Module], g: &gen::Gen) {
     let mut held: Vec<&str> = vec![]; for (u, _) in start.iter().flat_map(|f| &f.uses) { for p in gen::parts(u) { if !held.contains(&p) { held.push(p); } } }
     if held.is_empty() { println!("  nothing outside its own memory"); }
     for u in &held {
-        println!("  {u:<8} {}", gen::EFFECTS.iter().find(|e| e.0 == *u).unwrap().1);
+        println!("  {u:<11} {}", gen::EFFECTS.iter().find(|e| e.0 == *u).unwrap().1);
         // Shortest path from main to a built-in that needs this permission.
         let (mut queue, mut seen, mut found) = (start.iter().map(|f| vec![f.name.clone()]).collect::<std::collections::VecDeque<_>>(), std::collections::BTreeSet::new(), false);
         while let Some(p) = queue.pop_front() {

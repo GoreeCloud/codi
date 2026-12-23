@@ -1,0 +1,3 @@
+// expect: the field `id` of std.net.Connection is private to its module
+use std.net
+fn main() -> ! { let c = net.Connection { id: 1 } }

@@ -1,0 +1,107 @@
+// Connections to other computers. A connection exists while the function that got it runs, and is closed when that ends,
+// however it ends. Nothing here is encrypted.
+use std.tasks
+
+pub struct Connection { id: Int }
+pub struct Listener { id: Int, pub port: Int }
+
+// Calls another computer, and hands the connection to `work`.
+pub fn connect[T](host: Text, port: Int, work: fn(Connection) -> T!) -> T! uses net.connect = during(try rt_connect(host, port), work)
+
+// Everything is sent, or it fails.
+pub fn Connection.send(c: Connection, data: Text) -> ! = rt_send(c.id, data)
+// What has come in, as soon as there is something. Empty when the other side has sent everything.
+pub fn Connection.read(c: Connection) -> Text! = rt_read(c.id, PIECE)
+// Exactly this many bytes.
+pub fn Connection.read_exactly(c: Connection, count: Int) -> Text! {
+    var all = ""
+    while all.len < count {
+        let piece = try rt_read(c.id, count - all.len)
+        if piece == "" { fail "the connection ended after {all.len} of {count} bytes" }
+        all += piece
+    }
+    return all
+}
+// Everything until the other side has sent it all, if that is at most this many bytes.
+pub fn Connection.read_all(c: Connection, most: Int) -> Text! {
+    var all = ""
+    while true {
+        let piece = try rt_read(c.id, PIECE)
+        if piece == "" { return all }
+        if all.len + piece.len > most { fail "more than {most} bytes came in" }
+        all += piece
+    }
+}
+// The next line of at most this many bytes, without its end. None when there are no more.
+pub fn Connection.read_line(c: Connection, most: Int) -> Option[Text]! {
+    let line = try rt_line(c.id, most)
+    return if line.len == 0 { Option.None } else { Option.Some(line[0]) }
+}
+// Tells the other side that nothing more will be sent. Reading goes on.
+pub fn Connection.finish(c: Connection) -> ! = rt_finish(c.id)
+// The address of the other side.
+pub fn Connection.address(c: Connection) -> Text = rt_address(c.id)
+const PIECE = 65536
+
+// Waits for calls at an address of this computer. "127.0.0.1" lets in only programs on this computer, "0.0.0.0" everybody who
+// can reach it, and "::" as well through IPv6. With port 0 the system picks a free one.
+pub fn listen[T](address: Text, port: Int, work: fn(Listener) -> T!) -> T! uses net.listen {
+    let id = try rt_listen(address, port)
+    let result = work(Listener { id: id, port: rt_port(id) }) catch why {
+        let closed = rt_close(id, false)
+        fail why
+    }
+    let closed = rt_close(id, false)
+    return result
+}
+// Waits for the next call, and hands the connection to `work`.
+pub fn Listener.accept[T](l: Listener, work: fn(Connection) -> T!) -> T! uses net.listen = during(try rt_accept(l.id, false), work)
+
+// How to serve: where, how many at once, and how many thousandths of a second each connection may take.
+pub struct Server { pub address: Text, pub port: Int, pub at_once: Int, pub limit: Int }
+// Only for programs on this computer, 16 at once, with 30 seconds each. All of it can be changed.
+pub fn on(port: Int) -> Server = Server { address: "127.0.0.1", port: port, at_once: 16, limit: 30000 }
+
+// Answers every call until the program is asked to stop (Ctrl+C, or how a system stops a service). It then takes no new calls,
+// and ends when the last answer is done. What goes wrong in one connection, even a mistake such as an overflow, ends only that
+// connection, and is told to `trouble`.
+pub fn serve(server: Server, answer: fn(Connection) -> !, trouble: fn(Text)) -> ! uses net.listen, clock {
+    try server.sensible()
+    return listen(server.address, server.port, fn(l) -> ! { try l.serve(server, answer, trouble) })
+}
+// The same for a listener that is there already.
+pub fn Listener.serve(l: Listener, server: Server, answer: fn(Connection) -> !, trouble: fn(Text)) -> ! uses net.listen, clock {
+    try server.sensible()
+    var workers: List[Int] = []
+    for i in 0..server.at_once { workers.push(i) }
+    let started = rt_watch(true)
+    tasks.map_at_most(server.at_once, workers, fn(w) -> Bool! {
+        while true {
+            let id = try rt_accept(l.id, true)
+            if id < 0 { return true }
+            var well = true
+            rt_alone(fn() -> ! { try tasks.within(server.limit, fn() = answer(Connection { id: id })) }) catch why {
+                well = false
+                if rt_wanted() { rt_alone(fn() -> ! { trouble(why) }) catch _ {} }
+            }
+            let closed = rt_close(id, well)
+        }
+    }) catch why {
+        let stopped = rt_watch(false)
+        fail why
+    }
+    let stopped = rt_watch(false)
+}
+
+fn Server.sensible(s: Server) -> ! {
+    if s.at_once < 1 or s.at_once > 250 { fail "a server can do 1 to 250 things at once, not {s.at_once}" }
+    if s.limit < 1 { fail "a connection needs some time, not {s.limit} ms" }
+}
+fn during[T](id: Int, work: fn(Connection) -> T!) -> T! {
+    let result = work(Connection { id: id }) catch why {
+        let closed = rt_close(id, false)
+        fail why
+    }
+    let closed = rt_close(id, true)
+    return result
+}

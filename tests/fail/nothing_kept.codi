@@ -1,0 +1,3 @@
+// expect: `std.tasks.map` needs a function that gives a value back, and this one gives none
+use std.tasks
+fn main() -> ! uses io { let r = try tasks.map([1, 2], fn(x) -> ! { print(x) }) }

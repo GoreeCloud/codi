@@ -25,14 +25,20 @@ fn system(n: &str) -> Option<(&'static str, Vec<Type>, Type, &'static str)> {
         "rt_sha256" => ("rt_sha256", vec![Text, Int], f(l(Text)), "fs.read"), "rt_bytes" => ("rt_bytes", vec![l(Int)], Text, ""),
         "rt_char" => ("rt_char", vec![Text, Int], Int, ""),
         "rt_limit" => ("rt_limit", vec![Int], Int, "clock"), "rt_unlimit" => ("rt_unlimit", vec![], Bool, "clock"), "rt_sleep" => ("rt_sleep", vec![Int], f(Nothing), "clock"), "rt_wanted" => ("rt_wanted", vec![], Bool, ""),
+        "rt_connect" => ("rt_connect", vec![Text, Int], f(Int), "net.connect"), "rt_listen" => ("rt_listen", vec![Text, Int], f(Int), "net.listen"), "rt_accept" => ("rt_accept", vec![Int, Bool], f(Int), "net.listen"),
+        "rt_watch" => ("rt_watch", vec![Bool], Bool, "net.listen"), "rt_port" => ("rt_port", vec![Int], Int, ""), "rt_address" => ("rt_address", vec![Int], Text, ""), "rt_close" => ("rt_close", vec![Int, Bool], Bool, ""),
+        "rt_read" => ("rt_read", vec![Int, Int], f(Text), ""), "rt_line" => ("rt_line", vec![Int, Int], f(l(Text)), ""), "rt_send" => ("rt_send", vec![Int, Text], f(Nothing), ""), "rt_finish" => ("rt_finish", vec![Int], f(Nothing), ""),
         _ => return None,
     })
 }
 
+/// What needs `runtime/codi_net.h`.
+const NET: &[&str] = &["rt_connect", "rt_listen", "rt_accept", "rt_watch", "rt_port", "rt_address", "rt_close", "rt_read", "rt_line", "rt_send", "rt_finish"];
+
 pub const EFFECTS: &[(&str, &str)] = &[("io", "print to the console"), ("fs.read", "read files"), ("fs.write", "write files"), ("clock", "read the time"), ("secrets", "open Secret values"),
-    ("net", "use the network"), ("env", "read its arguments and environment"), ("random", "use random numbers"), ("process", "start other programs")];
+    ("net.connect", "call other computers"), ("net.listen", "let other computers call it"), ("env", "read its arguments and environment"), ("random", "use random numbers"), ("process", "start other programs")];
 /// Short names that stand for several permissions at once.
-const GROUPS: &[(&str, &str)] = &[("fs", "read and write files")];
+const GROUPS: &[(&str, &str)] = &[("fs", "read and write files"), ("net", "use the network")];
 /// The single permissions behind a name: `fs` gives `fs.read` and `fs.write`. Empty if there is no such name.
 pub fn parts(u: &str) -> Vec<&'static str> { EFFECTS.iter().map(|e| e.0).filter(|e| *e == u || e.strip_prefix(u).map_or(false, |r| r.starts_with('.'))).collect() }
 
@@ -65,7 +71,7 @@ pub struct Gen {
     /// Functions without a name: declarations and code. While one is generated, the outside values it uses.
     pub lambdas: Vec<(String, String)>, held_by: Vec<Vec<(String, Type)>>,
     // The function being generated.
-    scopes: Vec<HashMap<String, Var>>, n: usize, pub may_try: bool, pub finding: usize, pub found: HashMap<String, Type>, ret: Option<Type>, uses: Vec<String>, held: Vec<&'static str>, seen_uses: BTreeSet<&'static str>, loops: usize, frozen: Vec<String>, pub changed: Vec<String>, pub shared: BTreeSet<String>, indexed: BTreeSet<String>, pub fname: String,
+    scopes: Vec<HashMap<String, Var>>, n: usize, pub may_try: bool, /** This is code for a `T` that stands for nothing, so there `T` has no value. */ empty: bool, pub finding: usize, pub found: HashMap<String, Type>, ret: Option<Type>, uses: Vec<String>, held: Vec<&'static str>, seen_uses: BTreeSet<&'static str>, loops: usize, frozen: Vec<String>, pub changed: Vec<String>, pub shared: BTreeSet<String>, indexed: BTreeSet<String>, pub fname: String,
     pub calls: BTreeMap<String, Vec<(String, usize)>>, pub reach: BTreeMap<String, Vec<(String, String, usize)>>,
     pub warnings: Vec<Error>,
 }
@@ -129,11 +135,11 @@ pub fn compile(mods: &[Module], tests: bool, library: Option<&crate::library::Li
         format!("static int ct_run(void) {{\n  int64_t code = 0;\n{run}  ct_memory_report(); return (int)(code & 255);\n}}\n#ifdef __wasm__\n__attribute__((export_name(\"codi_main\"))) int ct_entry(void) {{ return ct_run(); }}\n#else\nint main(int argc, char **argv) {{ ct_argc = argc; ct_argv = argv; ct_host_exit(ct_run()); }}\n#endif\n")
     };
     g.types.insert(Type::Fallible(Box::new(Type::Nothing)));
-    let tasks = g.sys.iter().any(|s| ["rt_tasks", "rt_limit", "rt_sleep", "rt_wanted"].contains(s));
-    let sys = if g.sys.is_empty() { String::new() } else { g.sys.iter().filter(|s| !["rt_limit", "rt_unlimit", "rt_wanted"].contains(s)).map(|s| format!("#define CT_USE_{s}\n")).collect::<String>() + include_str!("../runtime/codi_sys.h") };
+    let net = g.sys.iter().any(|s| NET.contains(s)); let tasks = net || g.sys.iter().any(|s| ["rt_tasks", "rt_limit", "rt_sleep", "rt_wanted"].contains(s));
+    let sys = if g.sys.is_empty() { String::new() } else { g.sys.iter().filter(|s| !["rt_limit", "rt_unlimit", "rt_wanted"].contains(s)).map(|s| format!("#define CT_USE_{s}\n")).collect::<String>() + include_str!("../runtime/codi_sys.h") + if net { include_str!("../runtime/codi_net.h") } else { "" } };
     let types = match g.emit_types() { Ok(t) => t, Err(e) => return Err(vec![e]) };
     let files: Vec<String> = mods.iter().map(|m| cstr(&m.file)).collect();
-    Ok(Output { faces, c: format!("{}{}#define CT_FILES {}\n{}\n{}{types}\n{sys}\n{protos}\n{bodies}\n{entry}", library.map_or(String::new(), |l| format!("#define CT_LIBRARY \"{}\"\n", l.name)), if tasks { format!("#define CT_TASKS\n{}", ["rt_limit", "rt_unlimit", "rt_wanted"].iter().filter(|s| g.sys.contains(**s)).map(|s| format!("#define CT_USE_{s}\n")).collect::<String>()) } else { String::new() }, files.join(", "), include_str!("../runtime/codi_rt.h"), if tasks { include_str!("../runtime/codi_tasks.h") } else { "" }), tasks, sha: g.sys.contains("rt_sha256"), gen: g, tests: ntests })
+    Ok(Output { faces, c: format!("{}{}#define CT_FILES {}\n{}\n{}{types}\n{sys}\n{protos}\n{bodies}\n{entry}", library.map_or(String::new(), |l| format!("#define CT_LIBRARY \"{}\"\n", l.name)), if tasks { format!("#define CT_TASKS\n{}{}", if net { "#define CT_NET\n" } else { "" }, ["rt_limit", "rt_unlimit", "rt_wanted"].iter().filter(|s| g.sys.contains(**s)).map(|s| format!("#define CT_USE_{s}\n")).collect::<String>()) } else { String::new() }, files.join(", "), include_str!("../runtime/codi_rt.h"), if tasks { include_str!("../runtime/codi_tasks.h") } else { "" }), tasks, sha: g.sys.contains("rt_sha256"), gen: g, tests: ntests })
 }
 
 pub const BUILTINS: &[&str] = &["print", "print_error", "clock_ms", "read_file", "write_file", "sqrt", "to_float", "to_int", "text", "secret", "expose", "wrap_add", "wrap_mul"];
@@ -274,9 +280,9 @@ impl Gen {
 
     // ---- functions ----
     fn func(&mut self, f: &Func, cname: &str, module: &str, targs: Vec<Type>) -> Res<(String, String)> {
-        self.cur = module.into(); self.depth = 0; self.tparams = f.generics.iter().map(|g| g.0.clone()).zip(targs).collect();
+        self.cur = module.into(); self.depth = 0; self.empty = targs.contains(&Type::Nothing); self.tparams = f.generics.iter().map(|g| g.0.clone()).zip(targs).collect();
         let ret = self.globalize(&f.ret, f.pos)?; self.know(&ret);
-        for (u, pos) in &f.uses { if parts(u).is_empty() { return hint(*pos, format!("there is no permission named `{u}`"), format!("choose from: {}. `fs` means both `fs.read` and `fs.write`", EFFECTS.iter().map(|e| e.0).collect::<Vec<_>>().join(", "))); } }
+        for (u, pos) in &f.uses { if parts(u).is_empty() { return hint(*pos, format!("there is no permission named `{u}`"), format!("choose from: {}. `fs` means both `fs.read` and `fs.write`, and `net` both `net.connect` and `net.listen`", EFFECTS.iter().map(|e| e.0).collect::<Vec<_>>().join(", "))); } }
         self.scopes = vec![HashMap::new()]; self.loops = 0; self.frozen.clear(); self.changed.clear(); self.shared.clear(); self.indexed.clear(); self.seen_uses.clear();
         self.ret = Some(ret.clone()); self.uses = f.uses.iter().map(|u| u.0.clone()).collect(); self.held = f.uses.iter().flat_map(|u| parts(&u.0)).collect();
         self.fname = if f.is_test { format!("test \"{}\"", f.name) } else { pretty(&qual(module, &f.name)) };
@@ -361,7 +367,7 @@ impl Gen {
     fn handled(&self, x: &V, pos: Pos) -> Res<()> { if let Type::Fallible(_) = x.ty { hint(pos, "this can fail, and the error is not handled", "put `try` in front to pass the error up, or add `catch` with a fallback") } else { Ok(()) } }
     pub fn value(&mut self, e: &Expr, want: Option<&Type>) -> Res<V> {
         let x = self.expr(e, want)?; self.handled(&x, e.pos)?;
-        if matches!(x.ty, Type::Nothing | Type::Never) { return err(e.pos, "this does not produce a value"); }
+        if matches!(x.ty, Type::Nothing | Type::Never) && !(self.empty && x.ty == Type::Nothing) { return err(e.pos, "this does not produce a value"); }
         if let Some(w) = want { self.fit(&x.ty, w, e.pos)?; }
         Ok(x)
     }
@@ -787,6 +793,20 @@ impl Gen {
         let (code, _) = self.seq(&l, |y| format!("({{ {c} {k} = {}; {k}.call({}); }})", y[0], std::iter::once(format!("{k}.env")).chain(y[1..].iter().cloned()).collect::<Vec<_>>().join(", ")));
         Ok(vfx(code, *r))
     }
+    /// `rt_alone(work)`: does it as a task of its own, so that a mistake which would stop the program comes back as an error.
+    fn alone(&mut self, args: &[Expr], pos: Pos) -> Res<V> {
+        let [f] = args else { return err(pos, "`rt_alone` takes 1 value") }; let f = self.value(f, None)?;
+        let Type::Func(ps, r) = &f.ty else { return err(pos, "`rt_alone` takes a function") }; if !ps.is_empty() || !matches!(**r, Type::Fallible(_)) { return err(pos, "`rt_alone` takes a function that may fail") }
+        let ret = (**r).clone(); self.know(&ret); self.sys.insert("rt_tasks"); self.n += 1; let id = self.n; let (cf, cr) = (ctype(&f.ty), ctype(&ret));
+        self.lambdas.push((format!("static {cr} alone_{id}({cf} f);\n"), format!("struct by_{id} {{ {cf} f; {cr} r; }};
+static int one_{id}(void *all, int64_t i) {{ struct by_{id} *x = all; (void)i; x->r = x->f.call(x->f.env); return x->r.e != NULL; }}
+static {cr} alone_{id}({cf} f) {{
+  struct by_{id} x = {{ f }}; ct_end end = {{ 0 }}; ct_run_tasks(1, 1, one_{id}, &x, &end);
+  if (end.state == CT_TRAPPED) {{ {cr} r = {{ 0 }}; r.e = ct_stop_text(end); return r; }} return x.r;
+}}
+")));
+        let a = [self.look(&f)]; let (code, _) = self.seq(&a, |x| format!("alone_{id}({})", x.join(", "))); Ok(vfx(code, ret))
+    }
     /// `rt_tasks(values, most, work)`: does the work for every value, several at once. The engine is in `runtime/codi_tasks.h`.
     fn tasks(&mut self, args: &[Expr], pos: Pos) -> Res<V> {
         let [l, most, f] = args else { return err(pos, "`rt_tasks` takes 3 values") }; let (l, most, f) = (self.value(l, None)?, self.value(most, Some(&Type::Int))?, self.value(f, None)?);
@@ -874,6 +894,7 @@ static int one_{id}(void *all, int64_t i) {{ struct all_{id} *x = all; {cr} r = 
             let h = self.hash_code(&x.ty, "@1"); let (code, fx) = self.seq(&[self.look(&x)], |y| h.replace("@1", &y[0])); return Ok(V { code, ty: Type::Int, place: None, fx });
         }
         if n == "rt_tasks" && self.cur.starts_with("std.") { return self.tasks(args, pos); }
+        if n == "rt_alone" && self.cur.starts_with("std.") { return self.alone(args, pos); }
         if let (Some((c, ps, ret, eff)), true) = (system(n), self.cur.starts_with("std.")) {
             if args.len() != ps.len() { return err(pos, format!("`{n}` takes {} value(s)", ps.len())); }
             if !eff.is_empty() { self.need(eff, n, pos)?; self.reach.entry(me).or_default().push((eff.into(), n.into(), line)); }

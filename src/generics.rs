@@ -34,6 +34,14 @@ pub fn cid(s: &str) -> String {
 }
 
 impl Gen {
+    /// Whether a value of one of these types would have to be kept somewhere. Giving back `T!` is the one use that needs none.
+    fn stores(&self, t: &Type, none: &[&String]) -> bool {
+        match t {
+            Type::Fallible(p) if matches!(&**p, Type::Param(k) if none.contains(&k)) => false,
+            Type::Param(k) => none.contains(&k), Type::List(t) | Type::Secret(t) | Type::Fallible(t) => self.stores(t, none), Type::App(_, a) => a.iter().any(|t| self.stores(t, none)),
+            Type::Func(a, r) => a.iter().any(|t| self.stores(t, none)) || self.stores(r, none), Type::User(n) => self.insts.get(n).map_or(false, |x| x.1.iter().any(|t| self.stores(t, none))), _ => false,
+        }
+    }
     // ---- names ----
     /// Finds what a name means here: this module first, then a module named before the dot, then the prelude.
     pub fn resolve(&self, n: &str, pos: Pos, exists: impl Fn(&Self, &str) -> bool) -> Res<Option<String>> {
@@ -162,7 +170,9 @@ impl Gen {
     /// Matches a declared type against a real one, learning what each type parameter stands for.
     fn unify(&self, pat: &Type, t: &Type, map: &mut Binds, keys: &[String]) -> bool {
         match (pat, t) {
-            // A type parameter stands for a value, so it can't be "nothing" or "may fail".
+            // A type parameter stands for a value, so it can't be "nothing" or "may fail". The one exception is the `T!` that a
+            // function gives back: `fn() -> !` fits there too, and then there is no value. `instance` checks that nobody keeps one.
+            (Type::Fallible(p), Type::Fallible(n)) if **n == Type::Nothing && matches!(&**p, Type::Param(k) if keys.contains(k)) => { let Type::Param(k) = &**p else { unreachable!() }; *map.entry(k.clone()).or_insert(Type::Nothing) == Type::Nothing }
             (Type::Param(k), Type::Fallible(_) | Type::Nothing | Type::Never) if keys.contains(k) => false,
             (Type::Param(k), _) if keys.contains(k) => match map.get(k) { Some(b) => b == t, None => { map.insert(k.clone(), t.clone()); true } },
             (Type::List(a), Type::List(b)) | (Type::Secret(a), Type::Secret(b)) | (Type::Fallible(a), Type::Fallible(b)) => self.unify(a, b, map, keys),
@@ -372,6 +382,10 @@ impl Gen {
     /// The name of a function with its real types, which is written out later.
     fn instance(&mut self, full: &str, targs: Vec<Type>, pos: Pos) -> Res<String> {
         let name = inst_name(full, &targs);
+        if targs.contains(&Type::Nothing) {
+            let sig = &self.funcs[full]; let none: Vec<&String> = sig.keys.iter().zip(&targs).filter(|x| *x.1 == Type::Nothing).map(|x| x.0).collect();
+            if self.stores(&sig.ret, &none) || sig.params.iter().any(|p| self.stores(&p.0, &none)) { return hint(pos, format!("`{}` needs a function that gives a value back, and this one gives none", pretty(full)), "return something, or use a function that is made for this, such as `tasks.each`"); }
+        }
         // Types this deep, this many calls in, only come from a function that grows them each time round.
         if name.len() > 4000 || self.steps > 50 && targs.iter().any(|t| self.nesting(t) > 50) { return hint(pos, format!("`{}` keeps calling itself with bigger types", pretty(full)), "call it with the same types"); }
         if !targs.is_empty() && !targs.iter().any(|t| self.open(t)) && self.made.insert(name.clone()) { self.queue.push(Inst { full: full.into(), args: targs, name: name.clone(), steps: self.steps + 1 }); }

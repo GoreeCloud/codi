@@ -1,6 +1,16 @@
 # Changelogs
 
-## Unreleased: 0.0.14, 2026-12-23
+## Unreleased: 0.0.15, 2026-12-23
+
+- `std.net` calls other computers and serves them, over plain TCP. A connection is always closed when the function that got it ends.
+- `net.serve` lets in only programs on the same computer unless told otherwise, limits how many it serves at once and for how long, survives a crash in one connection, and finishes its work when asked to stop.
+- Changed: the permission `net` is now two, `net.connect` and `net.listen`. `net` still means both.
+- `fn() -> !` fits where a function that gives back any `T!` is asked for, as in `tasks.within(100, fn() -> ! { ... })`.
+- A task that fails no longer wakes other tasks when there is nobody after it to cancel.
+- `docs/NETWORKING.md` explains connections.
+- The 24-hour memory run ended well: 15.4 billion lines, everything released, and never more than 13 MB in use.
+
+## 0.0.14, not released, 2026-12-23
 
 - `std.tasks` runs several tasks at once: `map`, `map_at_most`, `each`, `both`, `within`, `sleep`, `wanted` and `check`. The answer, or the error, is always the one that doing them one after another gives.
 - A task that fails cancels those after it, and no task goes on after the call that started it.
