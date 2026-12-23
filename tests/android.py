@@ -56,6 +56,6 @@ with tempfile.TemporaryDirectory() as t:
         # Connections, with both sides on the device itself.
         r = run(CODI, 'build', 'tests/net/home.codi', '--library', '--target', 'android', '-o', t / 'n'); ok(r.returncode == 0, 'builds the library that uses connections', r)
         r = run(llvm / 'clang', f'--target={cpu}-linux-android24', '-I', t / 'n', 'tests/net/use.c', '-L', t / 'n/jniLibs' / abi, '-lhome', '-Wl,-z,max-page-size=16384', '-o', t / 'home'); ok(r.returncode == 0, 'the C program that uses it links', r); [run(adb, 'push', p, far + '/') for p in (t / 'n/jniLibs' / abi / 'libhome.so', t / 'home')]
-        r = sh(f'cd {far} && chmod 755 home && LD_LIBRARY_PATH={far} ./home 2> home.err; echo "exit $?"'); ok(r.stdout.replace('\r', '') == 'all is well\nexit 0\n', 'on Android: connections work, end in time, and are all closed', r.stdout + sh(f'cat {far}/home.err').stdout)
+        r = sh(f'cd {far} && chmod 755 home && LD_LIBRARY_PATH={far} ./home 2> home.err; echo "exit $?"'); ok(r.stdout.replace('\r', '') == 'all is well\nexit 0\n', 'on Android: connections and web pages work, end in time, and are all closed', r.stdout + sh(f'cat {far}/home.err').stdout)
     finally: sh(f'rm -rf {far}')
 print(f'{done} Android checks, {bad} failed'); sys.exit(bad > 0)

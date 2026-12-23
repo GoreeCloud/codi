@@ -50,7 +50,12 @@ pub fn Connection.read_all(c: Connection, most: Int) -> Text! {
 }
 // The next line of at most this many bytes, without its end. None when there are no more.
 pub fn Connection.read_line(c: Connection, most: Int) -> Option[Text]! {
-    let line = try rt_line(c.id, most)
+    let line = try rt_line(c.id, most, false)
+    return if line.len == 0 { Option.None } else { Option.Some(line[0]) }
+}
+// The same, but the line has to end with both a carriage return and a line feed, as many protocols ask for.
+pub fn Connection.read_strict_line(c: Connection, most: Int) -> Option[Text]! {
+    let line = try rt_line(c.id, most, true)
     return if line.len == 0 { Option.None } else { Option.Some(line[0]) }
 }
 // Tells the other side that nothing more will be sent. Reading goes on.
@@ -103,7 +108,11 @@ pub fn Listener.accept[T](l: Listener, work: fn(Connection) -> T!) -> T! uses ne
 // connection, and is told to `trouble`.
 pub fn serve(server: Server, answer: fn(Connection) -> !, trouble: fn(Text)) -> ! uses net.listen, clock = listen(server, fn(l) = l.serve(answer, trouble))
 // The same for a listener that is there already.
-pub fn Listener.serve(l: Listener, answer: fn(Connection) -> !, trouble: fn(Text)) -> ! uses net.listen, clock {
+pub fn Listener.serve(l: Listener, answer: fn(Connection) -> !, trouble: fn(Text)) -> ! uses net.listen, clock = serve_all(l, false, answer, trouble)
+// The same for connections that may stay for long. `limit` then only holds for agreeing on the encryption, and `answer` has to see
+// to the rest with `tasks.within`.
+pub fn Listener.serve_long(l: Listener, answer: fn(Connection) -> !, trouble: fn(Text)) -> ! uses net.listen, clock = serve_all(l, true, answer, trouble)
+fn serve_all(l: Listener, long: Bool, answer: fn(Connection) -> !, trouble: fn(Text)) -> ! uses net.listen, clock {
     var workers: List[Int] = []
     for i in 0..l.server.at_once { workers.push(i) }
     let started = rt_watch(true)
@@ -115,8 +124,9 @@ pub fn Listener.serve(l: Listener, answer: fn(Connection) -> !, trouble: fn(Text
             rt_alone(fn() -> ! {
                 try tasks.within(l.server.limit, fn() -> ! {
                     try rt_greet(id, l.id)
-                    try answer(Connection { id: id })
+                    if not long { try answer(Connection { id: id }) }
                 })
+                if long { try answer(Connection { id: id }) }
             }) catch why {
                 well = false
                 if rt_wanted() { rt_alone(fn() -> ! { trouble(why) }) catch _ {} }

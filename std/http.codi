@@ -1,0 +1,479 @@
+// Web pages and web services: HTTP/1.1, as a server and as the one that asks. It is strict: what could be read in two ways
+// is refused, because that is how a request is smuggled past another program.
+use std.json
+use std.net
+use std.tasks
+
+pub struct Header { pub name: Text, pub value: Text }
+
+// What somebody asks for. `path` is decoded, starts with "/", and never holds a part ".." that leads out of a folder. `query`
+// is what comes after the "?", as it was sent. `from` is the address of whoever called.
+pub struct Request { pub method: Text, pub path: Text, pub query: Text, pub headers: List[Header], pub body: Text, pub from: Text }
+// The first header with this name. Capital letters make no difference.
+pub fn Request.header(r: Request, name: Text) -> Option[Text] = lookup(r.headers, name)
+// A value from the query, such as "tea" for `find` in "/shop?find=tea".
+pub fn Request.param(r: Request, name: Text) -> Option[Text] = pick(r.query, name)
+// A value from a form that a web page has sent.
+pub fn Request.form(r: Request, name: Text) -> Option[Text] {
+    let kind = lower(r.header("content-type").otherwise("").split(";")[0].trim())
+    return if kind == "application/x-www-form-urlencoded" { pick(r.body, name) } else { Option.None }
+}
+
+pub struct Response { pub status: Int, pub headers: List[Header], pub body: Text }
+pub fn Response.header(r: Response, name: Text) -> Option[Text] = lookup(r.headers, name)
+pub fn Response.with_header(r: Response, name: Text, value: Text) -> Response {
+    var new = r
+    new.headers.push(Header { name: name, value: value })
+    return new
+}
+pub fn Response.with_status(r: Response, status: Int) -> Response {
+    var new = r
+    new.status = status
+    return new
+}
+pub fn reply(status: Int, kind: Text, body: Text) -> Response = Response { status: status, headers: [Header { name: "Content-Type", value: kind }], body: body }
+pub fn plain(body: Text) -> Response = reply(200, "text/plain; charset=utf-8", body)
+// Text that comes from somebody else has to go through `escape` before it is put into a page.
+pub fn html(body: Text) -> Response = reply(200, "text/html; charset=utf-8", body)
+pub fn json(value: json.Json) -> Response = reply(200, "application/json", json.write(value, 0))
+pub fn not_found() -> Response = plain("Not found\n").with_status(404)
+// Sends a browser on to another address, to look at what is there.
+pub fn redirect(to: Text) -> Response = Response { status: 303, headers: [Header { name: "Location", value: to }], body: "" }
+// Makes text safe inside a web page, also between quotes.
+pub fn escape(t: Text) -> Text {
+    var out = ""
+    var start = 0
+    for at in 0..t.len {
+        let new = match rt_char(t, at) >> 3 { 38 => "&amp;", 60 => "&lt;", 62 => "&gt;", 34 => "&quot;", 39 => "&#39;", _ => "" }
+        if new != "" {
+            out += t.slice(start, at) + new
+            start = at + 1
+        }
+    }
+    return out + t.slice(start, t.len)
+}
+
+// How to serve. `place` says where, how many at once, with which certificate, and how long one request may take. `body` is the
+// most that a request may bring along, in bytes, and `idle` how long a connection may wait for the next one. `names` are the ones
+// that it answers to, as in "https://notes.home/"; "*" means any. Without them, a server that only this computer can reach
+// answers to "localhost" and the like. Otherwise a web page from elsewhere could have its own name lead here, and read along.
+pub struct Server { pub place: net.Server, pub body: Int, pub idle: Int, pub names: List[Text] }
+// For programs on this computer, 64 connections at once, 30 seconds for each request, 1 MB of body and 5 seconds of waiting.
+pub fn on(port: Int) -> Server {
+    var place = net.on(port)
+    place.at_once = 64
+    return Server { place: place, body: 1000000, idle: 5000, names: [] }
+}
+// Answers every request until the program is asked to stop. If `answer` fails, or makes a mistake such as an overflow, the caller
+// gets "500 Internal Server Error" without the reason, and the reason goes to `trouble`.
+pub fn serve(how: Server, answer: fn(Request) -> Response!, trouble: fn(Text)) -> ! uses net.listen, clock = net.listen(how.place, fn(l) = serve_at(l, how, answer, trouble))
+// The same for a listener that is there already.
+pub fn serve_at(l: net.Listener, how: Server, answer: fn(Request) -> Response!, trouble: fn(Text)) -> ! uses net.listen, clock = l.serve_long(fn(c) = conversation(c, how, answer, trouble), trouble)
+
+fn conversation(c: net.Connection, how: Server, answer: fn(Request) -> Response!, trouble: fn(Text)) -> ! uses clock {
+    var wait = how.place.limit
+    while true {
+        // Nobody has to be told that somebody left, or never asked.
+        let line = tasks.within(wait, fn() = opening(c)) catch why {
+            let bad = status_in(why)
+            if bad > 0 { try tasks.within(how.place.limit, fn() = refuse(c, bad)) }
+            return
+        }
+        if line == "" { return }
+        if not try tasks.within(how.place.limit, fn() = one(c, line, how, answer, trouble)) { return }
+        wait = how.idle
+    }
+}
+// The first line of a request, or nothing at the end. One empty line before it does no harm; some send one after a form.
+fn opening(c: net.Connection) -> Text! {
+    let line = try strict_line(c, 8192, 414)
+    return if line.otherwise("-") == "" { (try strict_line(c, 8192, 414)).otherwise("") } else { line.otherwise("") }
+}
+// Answers one request, and says whether there may be another one.
+fn one(c: net.Connection, line: Text, how: Server, answer: fn(Request) -> Response!, trouble: fn(Text)) -> Bool! uses clock {
+    let asked = read_request(c, line, how.body) catch why {
+        let bad = status_in(why)
+        if bad == 0 { fail why }
+        try refuse(c, bad)
+        return false
+    }
+    let host = asked.request.header("host").otherwise("")
+    if not answers_to(how, host) {
+        rt_alone(fn() -> ! { trouble("a call for `{host}` was refused; `names` says what this server answers to") }) catch _ {}
+        try refuse(c, 421)
+        return false
+    }
+    var keep = asked.keep
+    let said = rt_alone(fn() -> Text! {
+        let r = try answer(asked.request)
+        return try written(r, asked.request.method == "HEAD", keep)
+    }) catch why {
+        // Too late to say anything.
+        if not tasks.wanted() { fail why }
+        rt_alone(fn() -> ! { trouble("{asked.request.method} {asked.request.path}: {why}") }) catch _ {}
+        keep = false
+        try written(plain("Something went wrong\n").with_status(500), asked.request.method == "HEAD", false)
+    }
+    try c.send(said)
+    return keep
+}
+fn answers_to(how: Server, host: Text) -> Bool {
+    let home = how.place.address.starts_with("127.") or how.place.address == "::1"
+    let names = if how.names.len == 0 and home { ["localhost", "127.0.0.1", "[::1]", how.place.address] } else { how.names }
+    // Only browsers can be led astray, and they always say whom they want.
+    if names.len == 0 or names.contains("*") or host == "" { return true }
+    let end = if host.starts_with("[") { host.find("]") + 1 } else { host.find(":") }
+    let name = lower(if end < 0 { host } else { host.slice(0, end) })
+    return names.any(fn(n) = lower(n) == name)
+}
+fn refuse(c: net.Connection, status: Int) -> ! uses clock = c.send(try written(plain("{reason(status)}\n").with_status(status), false, false))
+
+struct Asked { request: Request, keep: Bool }
+// Errors that start with a number are what the caller is told.
+fn status_in(why: Text) -> Int = if why.len > 4 and why.slice(3, 4) == " " { why.slice(0, 3).parse_int() catch 0 } else { 0 }
+fn strict_line(c: net.Connection, most: Int, too_long: Int) -> Option[Text]! = c.read_strict_line(most) catch why {
+    if why.starts_with("a line is longer than ") { fail "{too_long} {why}" }
+    if why == "a line ends in the wrong way" { fail "400 {why}" }
+    fail why
+}
+fn read_request(c: net.Connection, line: Text, most: Int) -> Asked! {
+    let part = line.split(" ")
+    if part.len != 3 or not is_token(part[0]) or not is_visible(part[1]) { fail "400 this is not a request" }
+    if part[2] != "HTTP/1.1" and part[2] != "HTTP/1.0" {
+        if part[2].starts_with("HTTP/") and part[2].len == 8 { fail "505 another version of HTTP" }
+        fail "400 this is not a request"
+    }
+    let now = part[2] == "HTTP/1.1"
+    var target = part[1]
+    var place = ""
+    let start = lower(target.slice(0, if target.len < 8 { target.len } else { 8 }))
+    if start.starts_with("http://") or start == "https://" {
+        let rest = target.slice(if start == "https://" { 8 } else { 7 }, target.len)
+        let slash = rest.find("/")
+        if slash < 1 or not is_host(rest.slice(0, slash)) { fail "400 this is not an address with a path" }
+        place = rest.slice(0, slash)
+        target = rest.slice(slash, rest.len)
+    }
+    if target.contains("#") { fail "400 this is not an address" }
+    let mark = target.find("?")
+    let path = if mark < 0 { target } else { target.slice(0, mark) }
+    var headers = try read_headers(c)
+    let hosts = all_of(headers, "host")
+    if hosts.len > 1 or (now and hosts.len == 0) or (hosts.len == 1 and not is_host(hosts[0])) { fail "400 it does not say clearly for whom it is" }
+    // A whole address in the first line counts more than the header.
+    if place != "" {
+        headers = headers.filter(fn(h) = lower(h.name) != "host")
+        headers.push(Header { name: "Host", value: place })
+    }
+    let size = try body_size(headers, now)
+    if size > most { fail "413 the body is too large" }
+    let expects = all_of(headers, "expect")
+    if expects.len > 0 {
+        if expects.len > 1 or lower(expects[0]) != "100-continue" { fail "417 this can't be done" }
+        if now and size != 0 { try c.send("HTTP/1.1 100 Continue\r\n\r\n") }
+    }
+    let body = if size == CHUNKED { try read_chunks(c, most) } else { try c.read_exactly(if size < 0 { 0 } else { size }) }
+    let request = Request { method: part[0], path: if path == "*" and part[0] == "OPTIONS" { path } else { try clean_path(path) }, query: if mark < 0 { "" } else { target.slice(mark + 1, target.len) }, headers: headers, body: body, from: c.address() }
+    return Asked { request: request, keep: now and not has_word(headers, "connection", "close") }
+}
+
+const MOST_HEADERS = 100
+fn read_headers(c: net.Connection) -> List[Header]! {
+    var out: List[Header] = []
+    var room = 65536
+    while true {
+        let line = (try strict_line(c, if room < 8192 { room } else { 8192 }, 431)).otherwise("-")
+        if line == "" { return out }
+        room -= line.len
+        let colon = line.find(":")
+        // A line that starts with a space would go on with the one before it, and not everybody reads that the same way.
+        if colon < 1 or not is_token(line.slice(0, colon)) or not is_value(line) { fail "400 a header is damaged" }
+        if out.len == MOST_HEADERS or room <= 0 { fail "431 too many headers" }
+        out.push(Header { name: line.slice(0, colon), value: trimmed(line.slice(colon + 1, line.len)) })
+    }
+}
+
+const NONE = -1
+const CHUNKED = -2
+// How long the body is. A length and pieces at once, or two lengths, is the classic way to smuggle.
+fn body_size(headers: List[Header], now: Bool) -> Int! {
+    let coded = all_of(headers, "transfer-encoding")
+    let lengths = all_of(headers, "content-length")
+    if coded.len > 0 {
+        if lengths.len > 0 or not now { fail "400 it says in two ways how long it is" }
+        if coded.len > 1 or lower(coded[0]) != "chunked" { fail "501 this way of sending is not known here" }
+        return CHUNKED
+    }
+    if lengths.len == 0 { return NONE }
+    if lengths.len > 1 or not is_number(lengths[0]) { fail "400 its length is not clear" }
+    return try lengths[0].parse_int()
+}
+fn read_chunks(c: net.Connection, most: Int) -> Text! {
+    var all = ""
+    while true {
+        let line = (try strict_line(c, 1024, 400)).otherwise("")
+        let mark = line.find(";")
+        let size = hex_number(if mark < 0 { line } else { line.slice(0, mark) })
+        if size < 0 or not is_value(line) { fail "400 a piece does not say how long it is" }
+        if size == 0 {
+            // What comes after the last piece is read, and dropped.
+            let rest = try read_headers(c)
+            return all
+        }
+        if size > most - all.len { fail "413 the body is too large" }
+        all += try c.read_exactly(size)
+        if (try c.read_exactly(2)) != "\r\n" { fail "400 a piece is longer than it says" }
+    }
+}
+
+// The text to send for a response.
+fn written(r: Response, head: Bool, keep: Bool) -> Text! uses clock {
+    if r.status < 200 or r.status > 599 { fail "{r.status} is not a status for an answer" }
+    var out = "HTTP/1.1 {r.status} {reason(r.status)}\r\nDate: {date(rt_unix())}\r\n"
+    for h in r.headers {
+        try sendable(h)
+        out += "{h.name}: {h.value}\r\n"
+    }
+    // Browsers should take the kind that is written there, and not guess another one.
+    if r.header("x-content-type-options") == Option.None { out += "X-Content-Type-Options: nosniff\r\n" }
+    if not keep { out += "Connection: close\r\n" }
+    if r.status == 204 or r.status == 304 {
+        if r.body != "" { fail "an answer with status {r.status} has no body" }
+        return out + "\r\n"
+    }
+    return out + "Content-Length: {r.body.len}\r\n\r\n" + if head { "" } else { r.body }
+}
+// A line break in a header would let whoever wrote it add headers, or a whole second answer.
+fn sendable(h: Header) -> ! {
+    if not is_token(h.name) { fail "`{h.name}` is not a name for a header" }
+    if not is_value(h.value) or trimmed(h.value) != h.value { fail "the value of the header `{h.name}` can't be sent" }
+    if ["connection", "content-length", "transfer-encoding", "date", "host"].contains(lower(h.name)) { fail "the header `{h.name}` is written by std.http itself" }
+}
+
+// A question to a web server. `limit` is how many thousandths of a second all of it may take, and `most` how many bytes may
+// come back.
+pub struct Question { pub method: Text, pub url: Text, pub headers: List[Header], pub body: Text, pub limit: Int, pub most: Int, trust: List[Text] }
+pub fn ask(method: Text, url: Text) -> Question = Question { method: method, url: url, headers: [], body: "", limit: 30000, most: 10000000, trust: [] }
+pub fn Question.with_header(q: Question, name: Text, value: Text) -> Question {
+    var new = q
+    new.headers.push(Header { name: name, value: value })
+    return new
+}
+pub fn Question.with_body(q: Question, kind: Text, body: Text) -> Question {
+    var new = q.with_header("Content-Type", kind)
+    new.body = body
+    return new
+}
+// Trusts only these certificates, as with `net.to(...).trusting(...)`.
+pub fn Question.trusting(q: Question, certificates: Text) -> Question {
+    var new = q
+    new.trust = [certificates]
+    return new
+}
+// Gets what is at an address. "https://" is encrypted, and "http://" is not. An answer such as 404 is an answer, not an error.
+// It does not go on to another address by itself: `status` is then 301 to 308, and the header `Location` says where to.
+pub fn get(url: Text) -> Response! uses net.connect, clock = ask("GET", url).send()
+pub fn Question.send(q: Question) -> Response! uses net.connect, clock {
+    let at = try parsed(q.url)
+    if not is_token(q.method) or q.method == "CONNECT" { fail "`{q.method}` is not a method" }
+    var out = "{q.method} {at.target} HTTP/1.1\r\nHost: {at.name}\r\n"
+    for h in q.headers {
+        try sendable(h)
+        out += "{h.name}: {h.value}\r\n"
+    }
+    if lookup(q.headers, "user-agent") == Option.None { out += "User-Agent: codi\r\n" }
+    if lookup(q.headers, "accept") == Option.None { out += "Accept: */*\r\n" }
+    if q.body != "" or ["POST", "PUT", "PATCH"].contains(q.method) { out += "Content-Length: {q.body.len}\r\n" }
+    out += "Accept-Encoding: identity\r\nConnection: close\r\n\r\n"
+    var to = if at.safe { net.to(at.host, at.port) } else { net.plain(at.host, at.port) }
+    for t in q.trust { to = to.trusting(t) }
+    return tasks.within(q.limit, fn() = net.connect(to, fn(c) -> Response! {
+        // A server may answer before it has everything, and stop listening. What it says then matters more.
+        var broke = ""
+        c.send(out + q.body) catch why { broke = why }
+        return read_response(c, q.method, q.most) catch why {
+            let bad = status_in(why)
+            if bad == 413 { fail "the answer of {at.name} is larger than {q.most} bytes; `most` sets that limit" }
+            fail if broke != "" { broke } else { if bad > 0 { "the answer of {at.name} is damaged: {why.slice(4, why.len)}" } else { why } }
+        }
+    }))
+}
+fn read_response(c: net.Connection, method: Text, most: Int) -> Response! {
+    // Some servers first say that they are at work.
+    for i in 0..10 {
+        let line = (try strict_line(c, 8192, 400)).otherwise("")
+        let status = if line.len >= 12 and (line.starts_with("HTTP/1.1 ") or line.starts_with("HTTP/1.0 ")) and is_number(line.slice(9, 12)) and is_value(line) and (line.len == 12 or line.slice(12, 13) == " ") { try line.slice(9, 12).parse_int() } else { 0 }
+        if status < 100 or status == 101 { fail "400 it does not start as an answer should" }
+        let headers = try read_headers(c)
+        if status < 200 { continue }
+        let size = if method == "HEAD" or status == 204 or status == 304 { 0 } else { try body_size(headers, line.starts_with("HTTP/1.1")) }
+        if size > most { fail "413 the answer is too large" }
+        let body = if size == CHUNKED { try read_chunks(c, most) } else { if size == NONE { try c.read_all(most) } else { try c.read_exactly(size) } }
+        return Response { status: status, headers: headers, body: body }
+    }
+    fail "400 it never comes to the point"
+}
+
+struct Address { safe: Bool, host: Text, port: Int, name: Text, target: Text }
+fn parsed(url: Text) -> Address! {
+    if not is_visible(url) or url.contains("\\") { fail "`{url}` can't be an address; `encode` makes any text fit into one" }
+    let colon = url.find("://")
+    let scheme = if colon < 0 { "" } else { lower(url.slice(0, colon)) }
+    if scheme != "https" and scheme != "http" { fail "`{url}` has to start with https:// or http://" }
+    let whole = url.split("#")[0]
+    let rest = whole.slice(colon + 3, whole.len)
+    var end = rest.len
+    for mark in ["/", "?"] {
+        let at = rest.find(mark)
+        if at >= 0 and at < end { end = at }
+    }
+    let name = rest.slice(0, end)
+    if name.contains("@") { fail "a name or password does not belong into an address" }
+    if name == "" or not is_host(name) { fail "`{url}` does not say which computer" }
+    let ip6 = name.starts_with("[")
+    let from = if ip6 { name.find("]") + 1 } else { 0 }
+    let mark = name.slice(from, name.len).find(":")
+    let host = if mark < 0 { name } else { name.slice(0, from + mark) }
+    let port = if mark < 0 { if scheme == "https" { 443 } else { 80 } } else { try name.slice(from + mark + 1, name.len).parse_int() }
+    let target = rest.slice(end, rest.len)
+    return Address { safe: scheme == "https", host: if ip6 { host.slice(1, host.len - 1) } else { host }, port: port, name: name, target: if target.starts_with("/") { target } else { "/" + target } }
+}
+
+// Makes text fit into a part of an address: "a b&c" becomes "a%20b%26c".
+pub fn encode(t: Text) -> Text {
+    var out = ""
+    var start = 0
+    for at in 0..t.len {
+        let b = t.byte(at)
+        if not (is_letter(b) or is_digit(b) or b == 45 or b == 46 or b == 95 or b == 126) {
+            out += t.slice(start, at) + "%" + HEX.slice(b / 16, b / 16 + 1) + HEX.slice(b % 16, b % 16 + 1)
+            start = at + 1
+        }
+    }
+    return out + t.slice(start, t.len)
+}
+// The way back. Fails if a "%" is not followed by two digits.
+pub fn decode(t: Text) -> Text! {
+    var out = ""
+    var start = 0
+    var at = 0
+    while at < t.len {
+        if t.byte(at) == 37 {
+            let v = if at + 2 < t.len { hex_number(t.slice(at + 1, at + 3)) } else { -1 }
+            if v < 0 { fail "a `%` has to be followed by two digits" }
+            out += t.slice(start, at) + rt_bytes([v])
+            at += 3
+            start = at
+        } else { at += 1 }
+    }
+    return out + t.slice(start, t.len)
+}
+const HEX = "0123456789ABCDEF"
+
+// The path as people mean it. What could lead out of a folder is refused, however it is written.
+fn clean_path(raw: Text) -> Text! {
+    if not raw.starts_with("/") { fail "400 the path has to start with /" }
+    let small = lower(raw)
+    if raw.contains("\\") or small.contains("%2f") or small.contains("%5c") { fail "400 the path hides a slash" }
+    let path = decode(raw) catch why { fail "400 {why}" }
+    if not is_value(path) or path.contains("\t") { fail "400 the path holds something that can't be seen" }
+    for part in path.split("/") { if part == "." or part == ".." { fail "400 the path leads out of its folder" } }
+    return path
+}
+fn pick(query: Text, name: Text) -> Option[Text] {
+    for pair in query.split("&") {
+        let mark = pair.find("=")
+        let key = decode(plus(if mark < 0 { pair } else { pair.slice(0, mark) })) catch _ { continue }
+        if key == name { return Option.Some(decode(plus(if mark < 0 { "" } else { pair.slice(mark + 1, pair.len) })) catch _ { return Option.None }) }
+    }
+    return Option.None
+}
+fn plus(t: Text) -> Text = t.split("+").join(" ")
+
+fn lookup(headers: List[Header], name: Text) -> Option[Text] = all_of(headers, name).first()
+fn all_of(headers: List[Header], name: Text) -> List[Text] {
+    let small = lower(name)
+    var out: List[Text] = []
+    for h in headers { if h.name.len == small.len and lower(h.name) == small { out.push(h.value) } }
+    return out
+}
+// Whether a header that holds a list, such as "Connection: close, x", has a word in it.
+fn has_word(headers: List[Header], name: Text, word: Text) -> Bool {
+    for v in all_of(headers, name) { for w in v.split(",") { if lower(trimmed(w)) == word { return true } } }
+    return false
+}
+
+fn is_digit(b: Int) -> Bool = b >= 48 and b <= 57
+fn is_letter(b: Int) -> Bool = (b >= 97 and b <= 122) or (b >= 65 and b <= 90)
+fn every(t: Text, fits: fn(Int) -> Bool) -> Bool {
+    for at in 0..t.len { if not fits(t.byte(at)) { return false } }
+    return true
+}
+fn is_token(t: Text) -> Bool = t != "" and every(t, fn(b) = is_letter(b) or is_digit(b) or b == 33 or (b >= 35 and b <= 39) or b == 42 or b == 43 or b == 45 or b == 46 or (b >= 94 and b <= 96) or b == 124 or b == 126)
+fn is_visible(t: Text) -> Bool = t != "" and every(t, fn(b) = b > 32 and b < 127)
+fn is_value(t: Text) -> Bool = every(t, fn(b) = b == 9 or (b >= 32 and b != 127))
+fn is_number(t: Text) -> Bool = t != "" and t.len < 16 and every(t, is_digit)
+fn hex_number(t: Text) -> Int {
+    if t == "" or t.len > 15 { return -1 }
+    var n = 0
+    for at in 0..t.len {
+        let b = t.byte(at)
+        let v = if is_digit(b) { b - 48 } else { if b >= 97 and b <= 102 { b - 87 } else { if b >= 65 and b <= 70 { b - 55 } else { return -1 } } }
+        n = n * 16 + v
+    }
+    return n
+}
+// The name of a computer, with or without a port.
+fn is_host(t: Text) -> Bool {
+    let end = if t.starts_with("[") { t.find("]") + 1 } else { 0 }
+    if t.starts_with("[") and (end < 4 or not every(t.slice(1, end - 1), fn(b) = is_digit(b) or b == 58 or b == 46 or (b >= 97 and b <= 102) or (b >= 65 and b <= 70))) { return false }
+    let rest = t.slice(end, t.len).split(":")
+    if rest.len > 2 or (end > 0 and rest[0] != "") or (end == 0 and rest[0] == "") { return false }
+    return every(rest[0], fn(b) = is_letter(b) or is_digit(b) or b == 45 or b == 46 or b == 95) and (rest.len == 1 or (is_number(rest[1]) and rest[1].len < 6))
+}
+fn lower(t: Text) -> Text {
+    var out = ""
+    var start = 0
+    for at in 0..t.len {
+        let b = t.byte(at)
+        if b >= 65 and b <= 90 {
+            out += t.slice(start, at) + SMALL.slice(b - 65, b - 64)
+            start = at + 1
+        }
+    }
+    return if start == 0 { t } else { out + t.slice(start, t.len) }
+}
+const SMALL = "abcdefghijklmnopqrstuvwxyz"
+fn trimmed(t: Text) -> Text {
+    var from = 0
+    var to = t.len
+    while from < to and (t.byte(from) == 32 or t.byte(from) == 9) { from += 1 }
+    while to > from and (t.byte(to - 1) == 32 or t.byte(to - 1) == 9) { to -= 1 }
+    return t.slice(from, to)
+}
+
+// Seconds since 1970, from 0 on, the way headers write a time, such as "Sun, 06 Nov 1994 08:49:37 GMT".
+pub fn date(seconds: Int) -> Text {
+    let days = seconds / 86400
+    // Counted from March 1st, so that the day that is there only every fourth year comes last.
+    let z = days + 719468
+    let era = z / 146097
+    let doe = z % 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let day = doy - (153 * mp + 2) / 5 + 1
+    let month = if mp < 10 { mp + 3 } else { mp - 9 }
+    let year = yoe + era * 400 + if month <= 2 { 1 } else { 0 }
+    let w = (days + 4) % 7 * 3
+    return "{"SunMonTueWedThuFriSat".slice(w, w + 3)}, {two(day)} {"JanFebMarAprMayJunJulAugSepOctNovDec".slice(month * 3 - 3, month * 3)} {year} {two(seconds % 86400 / 3600)}:{two(seconds % 3600 / 60)}:{two(seconds % 60)} GMT"
+}
+fn two(n: Int) -> Text = if n < 10 { "0{n}" } else { "{n}" }
+fn reason(status: Int) -> Text = match status {
+    200 => "OK", 201 => "Created", 202 => "Accepted", 204 => "No Content", 206 => "Partial Content"
+    301 => "Moved Permanently", 302 => "Found", 303 => "See Other", 304 => "Not Modified", 307 => "Temporary Redirect", 308 => "Permanent Redirect"
+    400 => "Bad Request", 401 => "Unauthorized", 403 => "Forbidden", 404 => "Not Found", 405 => "Method Not Allowed", 409 => "Conflict", 410 => "Gone", 413 => "Content Too Large", 414 => "URI Too Long", 415 => "Unsupported Media Type"
+    417 => "Expectation Failed", 421 => "Misdirected Request", 422 => "Unprocessable Content", 429 => "Too Many Requests", 431 => "Request Header Fields Too Large"
+    500 => "Internal Server Error", 501 => "Not Implemented", 502 => "Bad Gateway", 503 => "Service Unavailable", 504 => "Gateway Timeout", 505 => "HTTP Version Not Supported"
+    _ => "Status"
+}

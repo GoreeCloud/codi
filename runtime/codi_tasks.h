@@ -7,7 +7,7 @@
 typedef struct ct_group { struct ct_group *up; int64_t place, n, next, least, until; } ct_group;
 enum { CT_SKIPPED, CT_DONE, CT_FAILED, CT_TRAPPED };
 typedef struct { int state, at; const char *what; } ct_end;
-typedef struct { ct_group g; int (*item)(void *all, int64_t i); void *all; ct_end *ends; } ct_work;
+typedef struct { ct_group g; int (*item)(void *all, int64_t i); void *all; ct_end *ends; struct ct_pool *pool; } ct_work;
 /* The group that this thread works in, and which of its tasks this is. */
 static CT_LOCAL ct_group *ct_in; static CT_LOCAL int64_t ct_at;
 #define CT_UNWANTED CT_T("stopped, because the result is no longer needed")
@@ -61,7 +61,7 @@ static void ct_do(ct_work *w) {
     w->ends[i].state = w->item(w->all, i) ? CT_FAILED : CT_DONE;
 #else
     /* A mistake such as an overflow is kept until it is known whether it is the first thing that went wrong. What the
-       task held at that moment is not given back. */
+       task held at that moment is given back only where the program goes on, by `rt_alone`. */
     ct_jump here, *around = ct_out; ct_wait *waiting = ct_waiting; int depth = ct_depth, opened = CT_OPENED();
     ct_out = &here;
     if (!_setjmp(here.back)) w->ends[i].state = w->item(w->all, i) ? CT_FAILED : CT_DONE;
@@ -73,7 +73,24 @@ static void ct_do(ct_work *w) {
   ct_in = in; ct_at = at;
 }
 #ifndef __wasm__
+#ifdef CT_POOLS
+static void ct_pool_start(ct_pool *p) { *p = (ct_pool){ ct_pool_now }; pthread_mutex_init(&p->lock, NULL); ct_pool_now = p; }
+/* Says for this piece of work, and all around it, that `n` more threads can give back what they hold. */
+static void ct_pool_share(int n) { for (ct_pool *p = ct_pool_now; p; p = p->up) __atomic_add_fetch(&p->shared, n, __ATOMIC_RELAXED); }
+/* Ends a piece of work. After a crash inside, all that is left is given back, unless `keeps` says that it belongs to a result. An
+   error is moved out before that. In all other cases what is left belongs to the work around it. */
+static ct_text *ct_pool_end(ct_pool *p, bool crashed, bool keeps, ct_text *e) {
+  bool lost = crashed || __atomic_load_n(&p->lost, __ATOMIC_RELAXED), drop = lost && (crashed || e || !keeps); ct_pool_now = p->up;
+  if (lost && p->up) __atomic_store_n(&p->up->lost, 1, __ATOMIC_RELAXED);
+  if (drop && e) e = ct_fail(ct_copy_text(e->p, e->len));
+  while (p->first) { ct_block *b = p->first; if (drop) ct_free((char *)(b + 1) + CT_HEAD); else { ct_unlink(b); ct_link(b, p->up); } }
+  pthread_mutex_destroy(&p->lock); return e;
+}
+static void *ct_thread(void *w) { ct_pool_now = ((ct_work *)w)->pool; ct_do(w); return NULL; }
+#else
+#define ct_pool_share(n) ((void)0)
 static void *ct_thread(void *w) { ct_do(w); return NULL; }
+#endif
 static int ct_threads;
 #define CT_MOST_THREADS 256
 #endif
@@ -88,7 +105,10 @@ static int64_t ct_run_tasks(int64_t n, int64_t most, int (*item)(void *, int64_t
   if (more > 0) {
     ct_key(); /* The key for hashing is made before others could try to. */
     if (!ct_many) { ct_many = 1; mine = true; }
-    pthread_attr_init(&a); pthread_attr_setstacksize(&a, 8 << 20);
+#ifdef CT_POOLS
+    w.pool = ct_pool_now;
+#endif
+    ct_pool_share(1); pthread_attr_init(&a); pthread_attr_setstacksize(&a, 8 << 20);
     while (made < more) {
       if (__atomic_add_fetch(&ct_threads, 1, __ATOMIC_RELAXED) >= CT_MOST_THREADS || pthread_create(&t[made], &a, ct_thread, &w)) { __atomic_sub_fetch(&ct_threads, 1, __ATOMIC_RELAXED); break; }
       made++;
@@ -97,6 +117,7 @@ static int64_t ct_run_tasks(int64_t n, int64_t most, int (*item)(void *, int64_t
   }
   ct_do(&w);
   for (int i = 0; i < made; i++) { pthread_join(t[i], NULL); __atomic_sub_fetch(&ct_threads, 1, __ATOMIC_RELAXED); }
+  if (more > 0) ct_pool_share(-1);
   if (mine) ct_many = 0;
 #endif
   return w.g.least;

@@ -1,0 +1,74 @@
+// A web server that says what it understood, for `tests/web.py`.
+// Arguments: port, the limit for each request, the idle time, the names that it answers to, and files with a certificate and its key.
+use std.http
+use std.json
+use std.net
+use std.tasks
+
+const HEX = "0123456789abcdef"
+fn hex(t: Text) -> Text {
+    var out: List[Text] = []
+    for at in 0..t.len {
+        let b = t.byte(at)
+        out.push(HEX.slice(b / 16, b / 16 + 1) + HEX.slice(b % 16, b % 16 + 1))
+    }
+    return out.join("")
+}
+
+fn answer(r: http.Request) -> http.Response! uses clock, io {
+    if r.path == "/plain" { return http.plain("hello") }
+    if r.path == "/crash" { return http.plain("{1 / r.body.len}") }
+    // Several tasks hold a lot, share it, and one of them makes a mistake while the others are at work.
+    if r.path == "/mess" {
+        let bad = try r.param("bad").otherwise("99").parse_int()
+        var known: Map[Text, List[Text]] = Map.new()
+        for i in 0..20 { known.set("key {i}", [r.body, "{r.path} {i}"]) }
+        let all = try tasks.map([0, 1, 2, 3, 4, 5], fn(n) -> List[Text]! {
+            var mine = known.get("key {n}").otherwise([])
+            for i in 0..50 { mine.push("{n} {i}") }
+            var more = known
+            more.set("mine", mine)
+            if n == bad { mine.push(mine[1000 / (n - bad)]) }
+            return more.get("mine").otherwise([])
+        })
+        var sum = 0
+        for l in all { sum += l.len }
+        return http.plain("{sum}")
+    }
+    if r.path == "/late" {
+        try tasks.sleep(300)
+        return http.plain("{1 / r.body.len}")
+    }
+    if r.path == "/fail" { fail "the reason is a secret" }
+    if r.path == "/slow" { try tasks.sleep(5000) }
+    if r.path == "/large" { return http.plain(many("0123456789", 500000)) }
+    if r.path == "/status" { return http.plain("").with_status(try r.param("n").otherwise("0").parse_int()) }
+    if r.path == "/header" { return http.plain("x").with_header(r.param("name").otherwise(""), r.param("value").otherwise("")) }
+    if r.path == "/form" { return http.plain("{r.form("a").otherwise("none")}|{r.form("b").otherwise("none")}") }
+    if r.path == "/param" { return http.plain("{r.param("a").otherwise("none")}|{r.param("b").otherwise("none")}") }
+    if r.path == "/json" { return http.json(json.Json.Object([json.field("from", json.Json.Text(r.from)), json.field("page", json.Json.Text(http.escape(r.query)))])) }
+    if r.path == "/go" { return http.redirect("/plain") }
+    if r.path == "/canary" { print("canary") }
+    var tests: List[Text] = []
+    for h in r.headers { if ["X-Test", "x-test", "X-TEST"].contains(h.name) { tests.push(h.value) } }
+    return http.plain("method {r.method}\npath {hex(r.path)}\nquery {hex(r.query)}\nhost {r.header("host").otherwise("")}\ntest {hex(tests.join("|"))}\nbody {hex(r.body)}\n")
+}
+fn many(t: Text, n: Int) -> Text {
+    var out = ""
+    for i in 0..n { out += t }
+    return out
+}
+
+fn main() -> ! uses io, net.listen, clock, env, fs.read {
+    let a = args()
+    var how = http.on(try a[0].parse_int())
+    how.place.limit = try a[1].parse_int()
+    how.idle = try a[2].parse_int()
+    if a[3] != "" { how.names = a[3].split(",") }
+    if a.len > 4 { how.place = how.place.with_certificate(try read_file(a[4]), secret(try read_file(a[5]))) }
+    try net.listen(how.place, fn(l) -> ! {
+        print("port {l.port}")
+        try http.serve_at(l, how, answer, fn(why) { print("trouble: {why}") })
+    })
+    print("ended")
+}

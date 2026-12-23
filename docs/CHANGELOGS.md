@@ -1,6 +1,16 @@
 # Changelogs
 
-## Unreleased: 0.0.16, 2026-12-23
+## Unreleased: 0.0.17, 2026-12-23
+
+- `std.http` answers browsers and other programs, and asks web servers. A request that could be read in two ways is refused, so that nobody can hide a second one inside.
+- A server that only this computer can reach answers only to names such as `localhost`, so that a web page from elsewhere can't have its own name lead there.
+- After a crash in one connection, a server gives back the memory that it held. Before, somebody who found a way to cause crashes could use it all up.
+- `Connection.read_strict_line` and `Listener.serve_long` are new in `std.net`.
+- Calling a server that does not encrypt with `net.to` now says so, instead of "wrong version number".
+- `docs/HTTP.md` explains web pages and services.
+- Libraries have run on a real phone for the first time, a OnePlus N200 with Android 17. The GoreeMark parser gives the same pages there as on Linux and the web, which ends phase 3.
+
+## 0.0.16, not released, 2026-12-23
 
 - Connections are encrypted with TLS 1.3 or 1.2, through the OpenSSL 3 of the system. The other side has to prove who it is.
 - Changed: `net.connect(host, port, work)` is now `net.connect(net.to(host, port), work)`, which encrypts, or `net.connect(net.plain(host, port), work)`, which does not. `net.listen` takes a `net.on(...)`, and `l.serve` no longer does.

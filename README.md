@@ -4,7 +4,7 @@
 
 Codi is GoreeCloud's planned default programming language: statically typed, compiled to native code and WebAssembly, with permissions and secrets checked by the compiler.
 
-> **Status: 0.0.16, stage-0 bootstrap compiler.** It runs real programs, but it is not ready for production. The language will change without notice.
+> **Status: 0.0.17, stage-0 bootstrap compiler.** It runs real programs, but it is not ready for production. The language will change without notice.
 
 ```codi
 fn load(path: Text) -> Text! uses fs.read = read_file(path)
@@ -36,6 +36,8 @@ Several tasks can run at once, as in `try tasks.map(files, count)`. The answer i
 
 Programs can call other computers and serve them, as in `try net.serve(net.on(7070), answer, trouble)`. Connections always close, every wait can have a limit, and calls to other computers are encrypted unless you ask for a plain one. See [Connections](docs/NETWORKING.md).
 
+They can answer a browser, as in `try http.serve(http.on(8080), page, trouble)`, and ask web servers, as in `try http.get("https://example.com/")`. A request that could be read in two ways is refused. See [Web pages and web services](docs/HTTP.md).
+
 Text can hold any bytes, and turns into numbers and back exactly. See [Text and numbers](docs/TEXT-AND-NUMBERS.md).
 
 Code can be shared as a [package](docs/PACKAGES.md): a folder that is pinned by hash, and gets only the permissions you agree to.
@@ -59,7 +61,7 @@ tests/run.sh
 
 ## Supported platforms
 
-Tested: Linux on x86-64 and 64-bit ARM, and WebAssembly under Node.js 22 and in Chrome. Libraries also run on Android, in emulators. Everything else is planned and untested. See [IMPLEMENTED FEATURES](docs/IMPLEMENTED%20FEATURES.md), [ROADMAP](docs/ROADMAP.md) and [PLANNED FEATURES](docs/PLANNED%20FEATURES.md).
+Tested: Linux on x86-64 and 64-bit ARM, and WebAssembly under Node.js 22 and in Chrome. Libraries also run on Android, in emulators and on a real phone. Everything else is planned and untested. See [IMPLEMENTED FEATURES](docs/IMPLEMENTED%20FEATURES.md), [ROADMAP](docs/ROADMAP.md) and [PLANNED FEATURES](docs/PLANNED%20FEATURES.md).
 
 ## Command-line tools
 

@@ -1,4 +1,5 @@
 // Both sides of a connection inside a library, for programs in C and on Android.
+use std.http
 use std.net
 use std.tasks
 
@@ -44,4 +45,22 @@ export fn wait(ms: Int) -> Int! uses net.listen, clock = tasks.within(ms, fn() =
 export fn safe(root: Text, chain: Text, key: Text) -> Text! uses net {
     let r = try net.listen(net.on(0).with_certificate(chain, secret(key)), fn(l) = tasks.both(fn() = l.accept(echo), fn() = net.connect(net.to(HOME, l.port).trusting(root), fn(c) = ask(c, 100))))
     return "{r.first} lines, {r.second} bytes"
+}
+// A web server and a program that asks it, both here. Every third question makes the server crash, which costs only that answer.
+export fn web(times: Int) -> Text! uses net, clock {
+    let how = http.on(0)
+    // The server comes second, because only tasks after one that fails are cancelled.
+    let r = net.listen(how.place, fn(l) = tasks.both(fn() -> Bool! {
+        for i in 0..times {
+            let bad = i % 3 == 2
+            let a = try http.ask("POST", "http://{HOME}:{l.port}/a%20b?n={i}").with_body("text/plain", if bad { "" } else { "grün {i}" }).send()
+            let want = if bad { "Something went wrong\n" } else { "/a b {i} grün {i} {10 / "grün {i}".len}" }
+            if a.status != (if bad { 500 } else { 200 }) or a.body != want { fail "question {i} got {a.status} {a.body}" }
+        }
+        fail "all answered"
+        }, fn() -> Bool! {
+            try http.serve_at(l, how, fn(q) = http.plain("{q.path} {q.param("n").otherwise("?")} {q.body} {10 / q.body.len}"), fn(why) {})
+            return true
+    })) catch why { return why }
+    return "it ended too early"
 }

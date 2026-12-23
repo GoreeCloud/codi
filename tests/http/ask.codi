@@ -1,0 +1,25 @@
+// Asks a web server, for `tests/web.py`. Arguments: method, address, a file with the body or "", and a file with certificates.
+// Or "help", texts, "--" and times, to try the small helpers.
+use std.http
+
+fn main() -> ! uses io, net.connect, clock, env, fs.read {
+    let a = args()
+    if a[0] == "help" {
+        var out = ""
+        var i = 1
+        while a[i] != "--" {
+            out += "{http.encode(a[i])}|{http.escape(a[i])}|{try http.decode(http.encode(a[i]))}\0"
+            i += 1
+        }
+        for k in i + 1..a.len { out += http.date(try a[k].parse_int()) + "\0" }
+        print(out)
+        return
+    }
+    var q = http.ask(a[0], a[1]).with_header("X-Test", "v")
+    q.limit = 1000
+    if a[2] != "" { q = q.with_body("application/octet-stream", try read_file(a[2])) }
+    if a.len > 3 { q = q.trusting(try read_file(a[3])) }
+    let r = q.send() catch why { print("error: {why}"); return }
+    print("{r.status}")
+    if r.body != "" { print(r.body) }
+}
