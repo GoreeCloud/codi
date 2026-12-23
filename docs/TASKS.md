@@ -45,7 +45,7 @@ A task shares the permissions of the function it is written in. `within` and `sl
 
 ## Cancelling
 
-Cancelling is a request, not a force. A task ends at its next `sleep`, `check`, or use of a file. A long calculation should look now and then:
+Cancelling is a request, not a force. A task ends at its next `sleep`, `check`, or use of a file or a [connection](NETWORKING.md). A long calculation should look now and then:
 
 ```codi
 for i in 0..rows.len {
@@ -64,4 +64,4 @@ for i in 0..rows.len {
 - In a [library](LIBRARIES.md), one call can use several cores. Different calls still take turns.
 - Programs that don't use `std.tasks` are exactly as fast as before. While tasks run, counting who uses a value costs a little more.
 - After a mistake such as an overflow in a task, the memory that task held is not released. In a program that makes no difference, because it stops. A library keeps a little memory for each such call.
-- Starting a program (`process`) and networking don't exist in Codi yet, so tasks can't do those either.
+- `within`, `each` and other calls take work that gives nothing back, as `fn() -> ! { ... }`. `map` and `both` need a result; `return true` will do.

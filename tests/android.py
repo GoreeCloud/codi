@@ -53,5 +53,9 @@ with tempfile.TemporaryDirectory() as t:
         for how in ('', ' together'):
             r = sh(f'cd {far} && chmod 755 plans && LD_LIBRARY_PATH={far} ./plans{how} < plans.txt 2> plans.err; echo "exit $?"; cat plans.err'); got, _, said = r.stdout.replace('\r', '').partition('\nexit 0\n'); got = got.splitlines(); said = [l for l in said.splitlines() if not re.fullmatch(r'WARNING: linker: \S*/plans: unsupported flags DT_FLAGS_1=0x8000001', l)]; wrong = [x for x in zip(plans, want, got) if tasks.short(x[2]) != x[1]]
             ok(not wrong and len(got) == len(plans) and not said, f"on Android: {len(plans)} random plans of tasks give what one after another gives{', from four threads' if how else ''}", '\n'.join([*map(str, wrong[:2]), *said]) + r.stdout[-1500:] + r.stderr)
+        # Connections, with both sides on the device itself.
+        r = run(CODI, 'build', 'tests/net/home.codi', '--library', '--target', 'android', '-o', t / 'n'); ok(r.returncode == 0, 'builds the library that uses connections', r)
+        r = run(llvm / 'clang', f'--target={cpu}-linux-android24', '-I', t / 'n', 'tests/net/use.c', '-L', t / 'n/jniLibs' / abi, '-lhome', '-Wl,-z,max-page-size=16384', '-o', t / 'home'); ok(r.returncode == 0, 'the C program that uses it links', r); [run(adb, 'push', p, far + '/') for p in (t / 'n/jniLibs' / abi / 'libhome.so', t / 'home')]
+        r = sh(f'cd {far} && chmod 755 home && LD_LIBRARY_PATH={far} ./home 2> home.err; echo "exit $?"'); ok(r.stdout.replace('\r', '') == 'all is well\nexit 0\n', 'on Android: connections work, end in time, and are all closed', r.stdout + sh(f'cat {far}/home.err').stdout)
     finally: sh(f'rm -rf {far}')
 print(f'{done} Android checks, {bad} failed'); sys.exit(bad > 0)

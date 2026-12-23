@@ -152,3 +152,22 @@ test "a short function fits where one that may fail is asked for" {
     let k = 3
     expect (try all([[1], [2, 3]], fn(l) = (try all(l, fn(x) = x * k + try "1".parse_int())).len)) == [1, 2]
 }
+fn twice_or_error[T](f: fn() -> T!) -> T! {
+    let first = f() catch why { fail "first: {why}" }
+    let second = try f()
+    return second
+}
+struct Counted { n: Int }
+test "a function that gives nothing back fits where any result will do" {
+    let c = Counted { n: 1 }
+    try twice_or_error(fn() -> ! { expect c.n == 1 })
+    try twice_or_error(fn() -> ! {})
+    var said = ""
+    twice_or_error(fn() -> ! { fail "no" }) catch why { said = why }
+    expect said == "first: no" and (try twice_or_error(fn() = c.n)) == 1
+    // One in another, with a value and without.
+    expect (try twice_or_error(fn() -> Int! {
+        try twice_or_error(fn() -> ! { if c.n > 1 { fail "large" } })
+        return 5
+    })) == 5
+}

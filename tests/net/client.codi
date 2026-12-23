@@ -1,0 +1,30 @@
+// Calls a server that `tests/net.py` runs. Arguments: host, port, what to do, and a limit on time.
+use std.net
+use std.tasks
+
+fn act(c: net.Connection, what: Text) -> Text! {
+    if what == "all" { return try c.read_all(100000000) }
+    if what == "lines" {
+        var out = ""
+        while true {
+            match try c.read_line(1000) {
+                Some(t) => out += "[{t}]"
+                None => return out
+            }
+        }
+    }
+    if what == "send" {
+        for i in 0..100000 { try c.send("0123456789012345678901234567890123456789\n") }
+        return "sent"
+    }
+    if what == "address" { return c.address() }
+    fail "what?"
+}
+
+fn main() -> ! uses io, net.connect, clock, env {
+    let a = args()
+    let port = try a[1].parse_int()
+    let limit = try a[3].parse_int()
+    let text = tasks.within(limit, fn() = net.connect(a[0], port, fn(c) = act(c, a[2]))) catch why { "error: {why}" }
+    print(text)
+}

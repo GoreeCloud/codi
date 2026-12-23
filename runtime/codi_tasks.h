@@ -29,11 +29,25 @@ static void ct_bell_make(void) {
   pthread_cond_init(&ct_bell, &a); pthread_condattr_destroy(&a);
 }
 #endif
+#if defined(CT_NET) && !defined(__wasm__)
+/* The same for tasks that wait for a connection. All of them listen to one pipe, because files are scarce. Once it has rung it
+   stays that way for those who hold it, new ones get another, and the last to leave it closes it. */
+typedef struct { int in, out, users; } ct_rope;
+static ct_rope *ct_rope_now;
+static void ct_ring(void) { if (ct_rope_now && ct_rope_now->users) { ssize_t n = write(ct_rope_now->out, "", 1); (void)n; ct_rope_now = NULL; } }
+static void ct_close_down_to(int mark); static CT_LOCAL int ct_opened;
+#define CT_OPENED() ct_opened
+#else
+#define ct_ring() ((void)0)
+#define CT_OPENED() 0
+#define ct_close_down_to(mark) ((void)(mark))
+#endif
 static void ct_end_from(ct_group *g, int64_t i) {
   int64_t now = __atomic_load_n(&g->least, __ATOMIC_RELAXED);
   while (i < now && !__atomic_compare_exchange_n(&g->least, &now, i, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) { }
 #ifndef __wasm__
-  pthread_once(&ct_bell_once, ct_bell_make); pthread_mutex_lock(&ct_bell_lock); pthread_cond_broadcast(&ct_bell); pthread_mutex_unlock(&ct_bell_lock);
+  if (i + 1 >= g->n) return; /* There is nobody after it to tell. */
+  pthread_once(&ct_bell_once, ct_bell_make); pthread_mutex_lock(&ct_bell_lock); pthread_cond_broadcast(&ct_bell); ct_ring(); pthread_mutex_unlock(&ct_bell_lock);
 #endif
 }
 /* Takes the next task until there are none, or none that is still wanted. */
@@ -48,10 +62,10 @@ static void ct_do(ct_work *w) {
 #else
     /* A mistake such as an overflow is kept until it is known whether it is the first thing that went wrong. What the
        task held at that moment is not given back. */
-    ct_jump here, *around = ct_out; ct_wait *waiting = ct_waiting; int depth = ct_depth;
+    ct_jump here, *around = ct_out; ct_wait *waiting = ct_waiting; int depth = ct_depth, opened = CT_OPENED();
     ct_out = &here;
     if (!_setjmp(here.back)) w->ends[i].state = w->item(w->all, i) ? CT_FAILED : CT_DONE;
-    else { w->ends[i] = (ct_end){ CT_TRAPPED, here.at, here.what }; ct_depth = depth; ct_waiting = waiting; }
+    else { w->ends[i] = (ct_end){ CT_TRAPPED, here.at, here.what }; ct_depth = depth; ct_waiting = waiting; ct_close_down_to(opened); }
     ct_out = around;
 #endif
     if (w->ends[i].state != CT_DONE) ct_end_from(&w->g, i);
@@ -103,3 +117,13 @@ static bool rt_unlimit(void) { ct_group *g = ct_in; bool late = ct_clock() >= g-
 #ifdef CT_USE_rt_wanted
 static bool rt_wanted(void) { return ct_wanted(); }
 #endif
+/* What a program that stops would have said, as an error. */
+static ct_text *ct_stop_text(ct_end e) {
+#ifdef __wasm__
+  (void)e; return ct_fail(CT_T("")); /* There the program just stops. */
+#else
+  char b[24]; const char *f = ct_files[e.at >> 20]; ct_text n = { b, ct_itoa(e.at & 0xfffff, b), 0 }, w = { e.what, (int64_t)strlen(e.what), 0 };
+  if (!e.at) return ct_fail(ct_copy_text(w.p, w.len));
+  ct_text p[6] = { CT_T("stopped at "), { f, (int64_t)strlen(f), 0 }, CT_T(", line "), n, CT_T(": "), w }; return ct_fail(ct_cat(6, p));
+#endif
+}
