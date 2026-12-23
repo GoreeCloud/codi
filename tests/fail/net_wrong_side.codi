@@ -1,3 +1,3 @@
 // expect: `std.net.listen` needs permission to let other computers call it, but `main` does not declare it
 use std.net
-fn main() -> ! uses net.connect { try net.listen("127.0.0.1", 0, fn(l) -> ! {}) }
+fn main() -> ! uses net.connect { try net.listen(net.on(0), fn(l) -> ! {}) }

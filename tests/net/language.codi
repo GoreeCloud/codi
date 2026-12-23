@@ -3,7 +3,7 @@ use std.tasks
 
 const HOME = "127.0.0.1"
 // Runs both sides at once: `server` gets the first call, and `client` makes it.
-fn talk[A, B](server: fn(net.Connection) -> A!, client: fn(net.Connection) -> B!) -> tasks.Both[A, B]! uses net = net.listen(HOME, 0, fn(l) = tasks.both(fn() = l.accept(server), fn() = net.connect(HOME, l.port, client)))
+fn talk[A, B](server: fn(net.Connection) -> A!, client: fn(net.Connection) -> B!) -> tasks.Both[A, B]! uses net = net.listen(net.on(0), fn(l) = tasks.both(fn() = l.accept(server), fn() = net.connect(net.plain(HOME, l.port), client)))
 fn many(piece: Text, times: Int) -> Text {
     var out = ""
     for i in 0..times { out += piece }
@@ -100,10 +100,10 @@ fn echo(big: Text) -> ! uses net {
             return true
             }, fn() = c.read_all(big.len)))
     expect r.first == big.len and r.second.second == big
-    let less = net.listen(HOME, 0, fn(l) = tasks.both(fn() = l.accept(fn(c) -> Bool! {
+    let less = net.listen(net.on(0), fn(l) = tasks.both(fn() = l.accept(fn(c) -> Bool! {
         c.send(big) catch _ {}
         return true
-        }), fn() = net.connect(HOME, l.port, fn(c) = c.read_all(1000)))) catch why { expect why == "more than 1000 bytes came in"; return }
+        }), fn() = net.connect(net.plain(HOME, l.port), fn(c) = c.read_all(1000)))) catch why { expect why == "more than 1000 bytes came in"; return }
     fail "too much got through"
 }
 test "a connection that is kept too long finds nothing" uses net {
@@ -122,7 +122,7 @@ test "a connection that is kept too long finds nothing" uses net {
         return old.read() catch why { why }
     })
     expect again.first == "new" and again.second == "this connection is closed"
-    let l = try net.listen(HOME, 0, fn(l) = l)
+    let l = try net.listen(net.on(0), fn(l) = l)
     var said = ""
     l.accept(fn(c) -> ! {}) catch why { said = why }
     expect said == "this program no longer listens there"
@@ -131,7 +131,7 @@ test "waits end when the result is no longer needed" uses net, clock {
     let start = clock_ms()
     // Waiting for a call, for data, and for room to send.
     var said: List[Text] = []
-    tasks.within(30, fn() = net.listen(HOME, 0, fn(l) = l.accept(fn(c) -> ! {}))) catch why { said.push(why) }
+    tasks.within(30, fn() = net.listen(net.on(0), fn(l) = l.accept(fn(c) -> ! {}))) catch why { said.push(why) }
     tasks.within(30, fn() -> ! {
         let r = try talk(fn(c) = c.read(), fn(c) = c.read())
     }) catch why { said.push(why) }
@@ -150,7 +150,7 @@ test "waits end when the result is no longer needed" uses net, clock {
     let r = tasks.both(fn() -> Int! {
         try tasks.sleep(30)
         fail "the first one"
-        }, fn() = net.listen(HOME, 0, fn(l) = l.accept(fn(c) = 1))) catch why { expect why == "the first one"; tasks.Both { first: 0, second: 0 } }
+        }, fn() = net.listen(net.on(0), fn(l) = l.accept(fn(c) = 1))) catch why { expect why == "the first one"; tasks.Both { first: 0, second: 0 } }
     expect clock_ms() - start < 5000
 }
 test "two tasks can't read from the same connection at once" uses net, clock {
@@ -165,16 +165,19 @@ test "two tasks can't read from the same connection at once" uses net, clock {
     expect v.first.first == "x" and v.first.second == "two tasks read from this connection at the same time"
 }
 test "what can't be reached" uses net {
-    let closed = try net.listen(HOME, 0, fn(l) = l.port)
+    let closed = try net.listen(net.on(0), fn(l) = l.port)
     var said: List[Text] = []
-    net.connect(HOME, closed, fn(c) -> ! {}) catch why { said.push(why) }
-    for port in [0, 65536, -1] { net.connect(HOME, port, fn(c) -> ! {}) catch why { said.push(why) } }
-    for host in ["", "a\0b", many("x", 256)] { net.connect(host, 1, fn(c) -> ! {}) catch why { said.push(why.slice(why.len - 34, why.len)) } }
+    net.connect(net.plain(HOME, closed), fn(c) -> ! {}) catch why { said.push(why) }
+    for port in [0, 65536, -1] { net.connect(net.plain(HOME, port), fn(c) -> ! {}) catch why { said.push(why) } }
+    for host in ["", "a\0b", many("x", 256)] { net.connect(net.plain(host, 1), fn(c) -> ! {}) catch why { said.push(why.slice(why.len - 34, why.len)) } }
     expect said[0] == "can't reach 127.0.0.1, port {closed}: Connection refused"
     for i in 0..3 { expect said[i + 1] == "can't reach 127.0.0.1, port {[0, 65536, -1][i]}: there is no such port" }
     for i in 4..7 { expect said[i] == "this is not the name of a computer" }
-    expect (net.listen("localhost", 0, fn(l) = "it does") catch why { why }) == "can't listen on localhost, port 0: this has to be an address, such as 127.0.0.1"
-    try net.listen(HOME, 0, fn(l) -> ! {
-        expect (net.listen(HOME, l.port, fn(m) = "twice") catch why { why }) == "can't listen on 127.0.0.1, port {l.port}: Address already in use"
+    var strange = net.on(0)
+    strange.address = "localhost"
+    strange.plain = true
+    expect (net.listen(strange, fn(l) = "it does") catch why { why }) == "can't listen on localhost, port 0: this has to be an address, such as 127.0.0.1"
+    try net.listen(net.on(0), fn(l) -> ! {
+        expect (net.listen(net.on(l.port), fn(m) = "twice") catch why { why }) == "can't listen on 127.0.0.1, port {l.port}: Address already in use"
     })
 }

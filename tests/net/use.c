@@ -23,6 +23,9 @@ int main(void) {
     check(home_wait(20, &r, &e) == CODI_ERROR && is(e, "this took longer than 20 ms"), "a wait that takes too long"); home_text_free(&e);
     check(home_cancel((codi_text){ "why", 3, 0 }, &r, &e) == CODI_ERROR && is(e, "why"), "a wait that is cancelled"); home_text_free(&e);
   }
+#ifdef __ANDROID__
+  { codi_text t = { 0 }, none = { "", 0, 0 }; check(home_safe(none, none, none, &t, &e) == CODI_ERROR && is(e, "this system has no OpenSSL 3, which encrypted connections need"), "Android has no OpenSSL for programs"); home_text_free(&e); }
+#endif
   talk(0); check(files() == before, "no file stays open");
   puts(broken ? "broken" : "all is well"); return broken != 0;
 }

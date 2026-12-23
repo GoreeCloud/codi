@@ -1,5 +1,5 @@
 // A small service for `tests/net.py`, which sends it orders and checks every answer.
-// Arguments: address, port, how many at once, and the limit for each connection.
+// Arguments: address, port, how many at once, the limit for each connection, and files with a certificate and its key.
 use std.net
 
 fn answer(c: net.Connection) -> ! uses net.connect {
@@ -25,7 +25,7 @@ fn answer(c: net.Connection) -> ! uses net.connect {
                 if what == "crash" { try c.send("{1 / (at.len - 1)}") }
                 // Calls somebody else, and makes a mistake while both connections are open.
                 if what == "call" {
-                    try net.connect("127.0.0.1", try at[1].parse_int(), fn(other) -> ! {
+                    try net.connect(net.plain("127.0.0.1", try at[1].parse_int()), fn(other) -> ! {
                         try other.send("hello")
                         let answer = try other.read()
                         try c.send("{1 / (answer.len - 2)}")
@@ -38,15 +38,17 @@ fn answer(c: net.Connection) -> ! uses net.connect {
     }
 }
 
-fn main() -> ! uses io, net, clock, env {
+fn main() -> ! uses io, net, clock, env, fs.read {
     let a = args()
     var how = net.on(try a[1].parse_int())
     how.address = a[0]
+    how.plain = true
     how.at_once = try a[2].parse_int()
     how.limit = try a[3].parse_int()
-    try net.listen(how.address, how.port, fn(l) -> ! {
+    if a.len > 4 { how = how.with_certificate(try read_file(a[4]), secret(try read_file(a[5]))) }
+    try net.listen(how, fn(l) -> ! {
         print("port {l.port}")
-        try l.serve(how, answer, fn(why) {
+        try l.serve(answer, fn(why) {
             print("trouble: {why}")
             // Telling can go wrong too.
             if why == "asked to fail" { print("{1 / (why.len - 13)}") }

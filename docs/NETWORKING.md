@@ -1,6 +1,6 @@
 # Connections
 
-`std.net` calls other computers, and lets them call you. It carries plain bytes and text over TCP. **Nothing is encrypted yet**, so use it on one computer or inside a private network that you trust.
+`std.net` calls other computers, and lets them call you. It carries bytes and text over TCP. Calls to other computers are encrypted with TLS, unless you ask for a plain one.
 
 ## Calling
 
@@ -9,15 +9,27 @@ use std.net
 use std.tasks
 
 fn main() -> ! uses io, net.connect, clock {
-    let answer = try tasks.within(2000, fn() = net.connect("127.0.0.1", 7070, fn(c) -> Text! {
-        try c.send("hello\n")
-        return (try c.read_line(100)).otherwise("nothing")
+    let answer = try tasks.within(5000, fn() = net.connect(net.to("example.com", 443), fn(c) -> Text! {
+        try c.send("HEAD / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n")
+        return (try c.read_line(1000)).otherwise("nothing")
     }))
     print(answer)
 }
 ```
 
 The connection exists while the function that got it runs. When that ends, the connection is closed, whether it went well, failed, was cancelled or crashed. A connection that is kept for later finds itself closed.
+
+`net.to(host, port)` is encrypted. The connection only comes about if the other side proves that it is `host`: its certificate has to be for that name or address, valid today, and signed by somebody that the system trusts.
+
+For a server of your own, with a certificate that no public authority signed, hand over what to trust instead. It can be your own authority or the certificate of the server itself:
+
+```
+net.connect(net.to("files.home", 8443).trusting(try read_file("home-authority.pem")), work)
+```
+
+`net.plain(host, port)` is **not encrypted**. Everybody on the way can read and change what is sent. Use it for programs on the same computer, or inside a network that you trust.
+
+There is no way to encrypt without checking the certificate, because that would only look safe.
 
 ## Serving
 
@@ -39,9 +51,25 @@ fn main() -> ! uses io, net.listen, clock {
 }
 ```
 
-- `net.on(7070)` lets in **only programs on the same computer**, 16 at once, for at most 30 seconds each. To change that, change its fields: `var how = net.on(7070)`, then `how.address = "0.0.0.0"` to let in everybody who can reach the computer. `at_once` can be up to 250, and `limit` is in thousandths of a second.
+- `net.on(7070)` lets in **only programs on the same computer**, 16 at once, for at most 30 seconds each. To change that, change its fields: `var how = net.on(7070)`, then `how.address = "0.0.0.0"` to let in everybody who can reach the computer. That needs a certificate. `at_once` can be up to 250, and `limit` is in thousandths of a second.
 - What goes wrong in one connection ends only that connection. That includes a mistake such as a division by zero. The third argument is told about it.
 - When the program is asked to stop, with Ctrl+C or by the system, it takes no new calls and finishes the ones it has. Then `serve` returns. Asked a second time, it stops at once.
+
+### With a certificate
+
+```codi
+use std.net
+
+fn main() -> ! uses io, net.listen, clock, fs.read {
+    var how = net.on(8443).with_certificate(try read_file("server.pem"), secret(try read_file("server.key")))
+    how.address = "0.0.0.0"
+    try net.serve(how, fn(c) = c.send("hello\n"), fn(why) { print("trouble: {why}") })
+}
+```
+
+The first file holds the certificate of the server, followed by those between it and the authority. The second one holds its key, without a password. Both are read when the server starts, so start it again after renewing them.
+
+Without a certificate, a server on any address but this computer's own refuses to start. If something else takes care of the encryption, or the network is safe, set `how.plain = true`.
 
 ## What a connection can do
 
@@ -55,9 +83,11 @@ fn main() -> ! uses io, net.listen, clock {
 | `c.finish()` | Says that nothing more will be sent. Reading goes on |
 | `c.address()` | The address of the other side |
 
+With encryption, the end of what the other side sends is part of what is protected. If the connection is cut before that, reading fails, instead of giving half of it as if it were all.
+
 Whatever comes from outside can be large, so every call that collects data asks for a limit.
 
-`net.listen(address, port, work)` is there for more control. It gives a listener with `accept(work)`, `serve(...)` and `port`. With port 0 the system picks a free one.
+`net.listen(how, work)` is there for more control. It gives a listener with `accept(work)`, `serve(answer, trouble)` and `port`. With port 0 the system picks a free one.
 
 ## Permissions
 
@@ -68,9 +98,21 @@ Whatever comes from outside can be large, so every call that collects data asks 
 
 Waits end when a task is cancelled, or when a limit from `tasks.within` has passed. See [Several tasks at once](TASKS.md). Without a limit, a call to a computer that is switched off can take minutes.
 
+## What the encryption is
+
+Codi doesn't write its own cryptography. It uses the OpenSSL 3 that the system has, and opens it when the first encrypted connection is made. So a security update of the system reaches every Codi program, without building it again.
+
+- TLS 1.3 and 1.2, and nothing older. Only ciphers that keep old conversations closed if a key gets lost later (AES-GCM and ChaCha20 with ECDHE).
+- Nothing is kept from one connection for the next, so visits can't be linked that way.
+- It is tested against Go's implementation, which shares no code with OpenSSL.
+
 ## Limits
 
-- No encryption, no UDP, and no HTTP yet.
+- No encryption on Android yet, because apps can't reach an OpenSSL there. Such a call fails with a message; `net.plain` works.
+- It is not checked whether an authority has withdrawn a certificate. Most programs outside browsers don't do that either.
+- A server can't ask callers for a certificate, and a caller can't show one.
+- On a system without OpenSSL 3, encrypted connections fail with a message.
+- No UDP and no HTTP yet.
 - Looking up a name, such as `example.com`, can't be cut short. The system gives up by itself after a while. Written addresses don't have this problem.
 - `net.connect` allows calling any computer. It can't be limited to one yet.
 - One task at a time can read from a connection, and one can send. They can do that at the same time as each other.

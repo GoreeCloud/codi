@@ -1,4 +1,5 @@
 // Calls a server that `tests/net.py` runs. Arguments: host, port, what to do, and a limit on time.
+// With "safe" the connection is encrypted, and one more argument is a file with certificates to trust.
 use std.net
 use std.tasks
 
@@ -20,14 +21,21 @@ fn act(c: net.Connection, what: Text) -> Text! {
         for i in 0..2000 { try c.send(piece) }
         return "sent"
     }
+    if what == "hello" {
+        try c.send("hi\n")
+        return try c.read_all(1000)
+    }
     if what == "address" { return c.address() }
     fail "what?"
 }
 
-fn main() -> ! uses io, net.connect, clock, env {
+fn main() -> ! uses io, net.connect, clock, env, fs.read {
     let a = args()
     let port = try a[1].parse_int()
     let limit = try a[3].parse_int()
-    let text = tasks.within(limit, fn() = net.connect(a[0], port, fn(c) = act(c, a[2]))) catch why { "error: {why}" }
+    var target = net.plain(a[0], port)
+    if a.len > 4 { target = net.to(a[0], port) }
+    if a.len > 5 { target = target.trusting(try read_file(a[5])) }
+    let text = tasks.within(limit, fn() = net.connect(target, fn(c) = act(c, a[2]))) catch why { "error: {why}" }
     print(text)
 }

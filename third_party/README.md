@@ -8,3 +8,11 @@
 - **License:** MIT, or Apache-2.0 and MIT, as stated at the top of each file.
 - **Changes:** none to the HACL* files. `python_hacl_namespaces.h` was written for Codi and is empty; CPython's version only renames functions.
 - **Updating:** copy the same files from a newer revision, record it here, and run `tests/run.sh`.
+
+## OpenSSL 3 - used from the system, not copied
+
+- **What:** TLS for `std.net`. Programs open `libssl.so.3` and `libcrypto.so.3` when they first need them. Nothing of OpenSSL is in this repository or in the programs that Codi builds.
+- **Why this one:** it is already on GoreeCloud's servers and gets its repairs through their normal updates, which then reach every Codi program at once. Version 3.5 is supported until April 2030.
+- **Looked at, not taken:** Mbed TLS, which could have been built in and would also cover Android. Every repair would have meant building every program again. In October 2026 its maintainers announced that they stop work on its TLS part in April 2027, and Linaro, NXP and Espressif are taking over. It stays an option for Android once that has settled.
+- **License:** Apache-2.0.
+- **How it is used:** `runtime/codi_net.h` names the functions and numbers that it needs. `tests/net/openssl.c` compares the numbers with OpenSSL's header files.
