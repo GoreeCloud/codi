@@ -135,6 +135,8 @@ if __name__ == '__main__':
         # Several programs with several tasks each.
         f = t / 'many.db'; ps = [subprocess.Popen([bank, f, str(1000 * i + 1), str(AMOUNT), '6'], stderr=subprocess.PIPE) for i in range(4)]; outs = [p.communicate(timeout=300)[1] for p in ps]; done = sum(len(re.findall(rb'done \d+', o)) for o in outs)
         ok(all(p.returncode == 0 for p in ps) and healthy(f) and look(f) == [(1000,)] and look(f, 'select count(*) from moves') == [(done,)] and done > AMOUNT * 3, 'four programs at once', [o[-200:] for o in outs])
+        # One that wants a single turn gets it, while three others change the file without a pause.
+        turns = build('turns'); f = t / 'turns.db'; run(turns, f, 'one'); hogs = [subprocess.Popen([turns, f, 'many']) for _ in range(3)]; time.sleep(.5); waits = [int(run(turns, f, 'one').stdout or 99999) for _ in range(12)]; [p.kill() for p in hogs]; [p.wait() for p in hogs]; ok(max(waits) < 2500, 'everybody gets a turn', waits)
         # Somebody else holds the file: it waits, and says so when that takes too long.
         c = sqlite3.connect(a, isolation_level=None, check_same_thread=False); c.execute('begin exclusive'); start = time.monotonic(); r = run(table, a, input=b'set a int 1\n'); took = time.monotonic() - start; ok(b'the database is busy: something else has used it for too long' in r.stdout + r.stderr and 4.5 < took < 12, 'waits five seconds and gives up', f'{took} {r.stdout} {r.stderr}')
         threading.Timer(1, lambda: c.execute('rollback')).start(); start = time.monotonic(); r = run(table, a, input=b'set a int 1\n'); took = time.monotonic() - start; ok(r.stdout == b'1\n' and .8 < took < 4, 'and goes on when it is free', f'{took} {r.stdout} {r.stderr}'); c.close()

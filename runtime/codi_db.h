@@ -104,7 +104,7 @@ enum { CT_SQL_PRAGMA = 19, CT_SQL_TRANSACTION = 22, CT_SQL_ATTACH = 24, CT_SQL_D
 
 /* `depth`: how often its owner has it. `change`: the number of the change that is being made, or 0. */
 #define CT_DBS 256
-typedef struct { void *h; int64_t id, change, wait, since; pthread_mutex_t lock; pthread_cond_t free; pthread_t owner; int depth; } ct_db;
+typedef struct { void *h; int64_t id, change, wait, since; pthread_mutex_t lock; pthread_cond_t free; pthread_t owner; int depth, wrote; int64_t came, left, took; } ct_db;
 static ct_db ct_dbs[CT_DBS]; static pthread_mutex_t ct_db_lock = PTHREAD_MUTEX_INITIALIZER; static int64_t ct_db_count, ct_db_changes;
 /* What this thread has in hand, the latest first: databases, changes and questions. A task that crashes puts all of it back. */
 typedef struct ct_hold { struct ct_hold *below; void (*back)(struct ct_hold *); ct_db *db; void *s; int64_t before; } ct_hold;
@@ -163,7 +163,19 @@ static void ct_db_bell(pthread_cond_t *c) { pthread_cond_init(c, NULL); }
 static void ct_db_bell(pthread_cond_t *c) { pthread_condattr_t a; pthread_condattr_init(&a); pthread_condattr_setclock(&a, CLOCK_MONOTONIC); pthread_cond_init(c, &a); pthread_condattr_destroy(&a); }
 #endif
 static ct_db *ct_db_of(int64_t id) { ct_db *db = &ct_dbs[(uint64_t)id % CT_DBS]; return id > 0 && __atomic_load_n(&db->id, __ATOMIC_ACQUIRE) == id ? db : NULL; }
-static void ct_db_leave(ct_db *db) { pthread_mutex_lock(&db->lock); if (!--db->depth) pthread_cond_signal(&db->free); pthread_mutex_unlock(&db->lock); }
+static int64_t ct_now_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * INT64_C(1000000000) + t.tv_nsec; }
+static void ct_db_leave(ct_db *db) {
+  pthread_mutex_lock(&db->lock);
+  if (!--db->depth) { db->left = ct_now_ns(); db->took = ct_sql.total_changes(db->h) == db->wrote ? 0 : db->left - db->came; pthread_cond_signal(&db->free); }
+  pthread_mutex_unlock(&db->lock);
+}
+/* SQLite does not keep other programs in line: one that changes the file without a pause would shut them out. So before the next
+   turn there is a gap of a tenth of what the last change took, in which they can come first. */
+static void ct_db_courtesy(ct_db *db) {
+  int64_t gap = db->took / 10; if (gap > 5000000) gap = 5000000; gap -= ct_now_ns() - db->left;
+  if (db->took && gap > 0) { struct timespec t = { 0, (long)gap }; nanosleep(&t, NULL); }
+  db->came = ct_now_ns(); db->wrote = ct_sql.total_changes(db->h);
+}
 /* Waits for its turn. Inside a change, every task that got the change may use it, because all of them end before it does. */
 static ct_db *ct_db_enter(int64_t id, int64_t change, int64_t wait, bool *took, ct_text **e) {
   ct_db *db = ct_db_of(id); *took = false; if (!db) { *e = ct_fail(CT_T("this database is closed")); return NULL; }
@@ -174,7 +186,7 @@ static ct_db *ct_db_enter(int64_t id, int64_t change, int64_t wait, bool *took, 
       struct timespec t; clock_gettime(CT_DB_CLOCK, &t); t.tv_nsec += 10000000; if (t.tv_nsec >= 1000000000) { t.tv_nsec -= 1000000000; t.tv_sec++; }
       pthread_cond_timedwait(&db->free, &db->lock, &t);
     }
-    db->owner = pthread_self(); db->depth++; *took = true; pthread_mutex_unlock(&db->lock);
+    db->owner = pthread_self(); bool first = !db->depth++; *took = true; pthread_mutex_unlock(&db->lock); if (first) ct_db_courtesy(db);
   } else if (__atomic_load_n(&db->change, __ATOMIC_ACQUIRE) != change) { *e = ct_fail(CT_T("this change is over")); return NULL; }
   __atomic_store_n(&db->wait, wait, __ATOMIC_RELAXED);
   if (__atomic_load_n(&db->change, __ATOMIC_RELAXED) && ct_sql.get_autocommit(db->h)) { if (*took) ct_db_leave(db); *took = false; *e = ct_fail(CT_T("this change was given up after an earlier error")); return NULL; }
@@ -191,7 +203,7 @@ static ct_db *ct_db_room(void) {
   ct_db *db = NULL; pthread_mutex_lock(&ct_db_lock);
   for (int i = 0; i < CT_DBS && !db; i++) if (!ct_dbs[i].h) {
     db = &ct_dbs[i]; if (!db->since) { pthread_mutex_init(&db->lock, NULL); ct_db_bell(&db->free); }
-    db->h = (void *)1; db->since = 1; db->depth = 0; db->change = 0; db->wait = 5000;
+    db->h = (void *)1; db->since = 1; db->depth = 0; db->change = 0; db->wait = 5000; db->took = 0;
   }
   pthread_mutex_unlock(&ct_db_lock); return db;
 }
