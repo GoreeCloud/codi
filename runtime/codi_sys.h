@@ -154,12 +154,3 @@ static int64_t rt_char(ct_text t, int64_t i) {
   return (int64_t)(0xDC00 + c) * 8 + 1;
 }
 #endif
-#ifdef CT_USE_rt_number
-static double rt_number(ct_text t) {
-#ifdef __wasm__
-  return ct_host_number(t.p, (int)t.len);
-#else
-  char *n = ct_cpath(t); double v = strtod(n, NULL); ct_free(n); return v;
-#endif
-}
-#endif

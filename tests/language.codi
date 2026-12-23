@@ -100,6 +100,20 @@ test "errors" {
     expect ("9223372036854775808".parse_int() catch 5) == 5
     expect ("-9223372036854775808".parse_int() catch 5) == -9223372036854775807 - 1
 }
+test "numbers and bytes from text" {
+    expect ("-2.5e3".parse_float() catch 0.0) == -2500.0 and (".5".parse_float() catch 0.0) == 0.5 and ("+5.".parse_float() catch 0.0) == 5.0
+    for t in ["", "-", ".", "e5", "1e", "NaN", "inf", "0x10", "1,5", " 1"] {
+        expect "{t.parse_float() catch why { expect why == "'{t}' is not a number"; -1.0 }}" == "-1.0"
+    }
+    expect "{"1e400".parse_float() catch why { expect why == "number is too large for Float"; 7.0 }}" == "7.0"
+    expect "{1.0 / 10000000.0} {0.000001} {5.0} {100000000000000000000.0} {1000000000000000000000.0} {-0.0}" == "1e-7 0.000001 5.0 100000000000000000000.0 1e+21 -0.0"
+    var all: List[Int] = []
+    for i in 0..256 { all.push(i) }
+    let t = Text.from_bytes(all) catch "none"
+    expect t.len == 256 and t.byte(0) == 0 and t.byte(255) == 255
+    expect (Text.from_bytes([71, 114, 195, 188, 195, 159, 101]) catch "none") == "Grüße" and (Text.from_bytes([]) catch "none") == ""
+    for wrong in [-1, 256, 9223372036854775807] { expect (Text.from_bytes([65, wrong]) catch why { why }) == "{wrong} at position 1 is not a byte, which is 0 to 255" }
+}
 test "choices" {
     expect grade(95) == "A" and grade(60) == "B" and grade(1) == "C"
     let n = match "two" { "one" => 1, "two" => 2, _ => 0 }

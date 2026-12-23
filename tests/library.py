@@ -23,6 +23,20 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t:
         r = run(use, '-Wall', '-Wextra', '-Werror', *flags.split(), '-I', d, '-x', lang, 'tests/library/use.c', '-x', 'none', d / 'libnotes.a', '-lm', '-pthread', '-o', d / 'use'); ok(r.returncode == 0, f'{name}: compiles without warnings', r.stderr)
         r = run(d / 'use'); ok(r.returncode == 0 and r.stdout == want and not r.stderr, f'{name}: runs', r.stdout + r.stderr)
 
+    # A program that has chosen a language, where C itself writes 1,5 for 1.5.
+    if shutil.which('localedef') and run('localedef', '-i', 'de_DE', '-f', 'UTF-8', t / 'de_DE.UTF-8').returncode == 0:
+        (t / 'num.codi').write_text('use std.json\nexport fn show(x: Float) -> Text = "{x} {x / 3.0} {x * 0.00001}"\nexport fn read(t: Text) -> Text! = json.write(try json.parse(t), 0)\nexport fn parse(t: Text) -> Float! = t.parse_float()\n'); build(t / 'num', t / 'num.codi')
+        (t / 'num.c').write_text('''#include "num.h"
+#include <locale.h>
+#include <stdio.h>
+int main(void) {
+  codi_text r, e, in = { "[2.75, 0.001]", 13, 0 }, half = { "0.5", 3, 0 }; double d; if (!setlocale(LC_ALL, "de_DE.UTF-8")) return 1;
+  num_show(1.5, &r, 0); printf("%.1f %.*s ", 1.5, (int)r.len, r.data); num_text_free(&r); if (num_read(in, &r, &e)) r = e; printf("%.*s ", (int)r.len, r.data); num_text_free(&r);
+  printf("%d ", num_parse(half, &d, 0)); printf("%.1f", d); return 0;
+}
+'''); r = run('gcc', '-I', t / 'num', t / 'num.c', t / 'num/libnum.a', '-lm', '-pthread', '-o', t / 'num.out'); ok(r.returncode == 0, 'the German program links', r); r = run(t / 'num.out', LOCPATH=str(t)); ok(r.stdout == '1,5 1.5 0.5 0.000015000000000000002 [2.75, 0.001] 0 0,5', 'numbers stay the same in a German program, and it keeps its own', r)
+    else: print('skip  a German program: no locale data here')
+
     # Python, through the shared library, counting every block.
     d = t / 'py'; build(d, SRC, '--check-memory'); L = c.CDLL(str(d / 'libnotes.so')); L.notes_blocks.restype = c.c_int64
     class Text(c.Structure): _fields_ = [('data', c.c_void_p), ('len', c.c_int64), ('owner', c.c_void_p)]

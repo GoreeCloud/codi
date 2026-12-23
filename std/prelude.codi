@@ -219,6 +219,11 @@ pub fn read_input() -> Text! uses io = rt_read_input()
 pub fn Text.starts_with(t: Text, start: Text) -> Bool = t.len >= start.len and t.slice(0, start.len) == start
 pub fn Text.ends_with(t: Text, end: Text) -> Bool = t.len >= end.len and t.slice(t.len - end.len, t.len) == end
 pub fn Text.contains(t: Text, part: Text) -> Bool = t.find(part) >= 0
+// Text made of these bytes, such as `[72, 105]` for "Hi". It can hold any data, also what is not readable text.
+pub fn Text.from_bytes(bytes: List[Int]) -> Text! {
+    for i in 0..bytes.len { if bytes[i] < 0 or bytes[i] > 255 { fail "{bytes[i]} at position {i} is not a byte, which is 0 to 255" } }
+    return rt_bytes(bytes)
+}
 // Splits text into characters. A byte that is not valid UTF-8 counts as one.
 pub fn Text.chars(t: Text) -> List[Text] {
     var out: List[Text] = []

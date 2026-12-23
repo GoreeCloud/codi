@@ -1,6 +1,16 @@
 # Changelogs
 
-## Unreleased: 0.0.11, 2026-12-22
+## Unreleased: 0.0.12, 2026-12-22
+
+- `"2.5".parse_float()` turns text into a `Float`, with the same answer natively and on the web.
+- `Text.from_bytes([72, 105])` makes text from any bytes, for example to write a binary file.
+- Fixed: a native library used wrong numbers inside a program set to a language that writes 1,5 for 1.5. `std.json` read `2.75` as `2.0` without any message, and text such as `1,5.0` came out. 0.0.9 to 0.0.11 had this. Libraries have to be built again. Codi's own programs and the web were not affected.
+- Fixed: native programs printed some numbers differently from web ones, such as `1e-07` instead of `1e-7`. Both now print the shortest digits that give back the same number.
+- Changed: `std.json` refuses a number such as `1e400`, which it read as infinity before. It writes `null` for a `Float` that is infinite or not a number, because JSON has no word for it.
+- Turning a `Float` into text takes about a third of the time.
+- `docs/TEXT-AND-NUMBERS.md` explains text and numbers.
+
+## 0.0.11, not released, 2026-12-22
 
 - Kotlin: `codi build <file> --library --kotlin com.example.greet` also writes a Kotlin file with ordinary classes and functions.
 - Android: `--target android` builds the library for ARM and Intel processors, for Android 7.0 and later.
