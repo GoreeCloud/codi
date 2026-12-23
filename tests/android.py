@@ -39,6 +39,6 @@ with tempfile.TemporaryDirectory() as t:
         r = sh(f'cd {far} && CLASSPATH={far}/dex.jar LD_LIBRARY_PATH={far} app_process -Xcheck:jni -Djava.library.path={far} {far} UseKt {far} </dev/null 2>&1; echo "exit $?"')
         line = next((l for l in r.stdout.split('\n') if 'checks in' in l), 'no answer'); ok(re.search(r'^\d+ checks in Kotlin, 0 failed\r?$', r.stdout, re.M) and 'exit 0' in r.stdout, f'on Android: {line}', r.stdout + r.stderr + run(adb, 'logcat', '-d', '-t', '150').stdout[-6000:])
         log = run(adb, 'logcat', '-d', '-v', 'raw', '-t', mark, 'notes:I', '*:S').stdout.split('\n'); log = [l for l in log if l and not l.startswith('---------')]
-        ok(log[0] == 'one' and ''.join(log[1:-1]) == 'two ' + 'grün🙂' * 600 and log[-1] == 'problem' and len(log) > 4, 'what it prints is in the log, and a long line is cut between characters', [l[:80] for l in log])
+        ok(log[0] == 'one' and ''.join(log[1:-1]) == 'two ' + 'grün🙂' * 600 and log[-1] == 'problem' and len(log) == 4, 'what it prints is in the log, and a long line is cut between characters', [l[:80] for l in log])
     finally: sh(f'rm -rf {far}')
 print(f'{done} Android checks, {bad} failed'); sys.exit(bad > 0)
