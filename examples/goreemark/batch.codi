@@ -1,0 +1,23 @@
+// Reads many documents and writes what each becomes. The tests compare this with the Rust version of GoreeMark.
+use document
+use scan
+
+fn main() -> ! uses io {
+    let all = try read_input()
+    var at = 0
+    var out = ""
+    while at < all.len {
+        let line = scan.find(all, at, "\n")
+        let size = try all.slice(at, line).parse_int()
+        let html = answer(all.slice(line + 1, line + 1 + size))
+        out += "{html.len}\n{html}\n"
+        at = line + 2 + size
+    }
+    print(out)
+}
+fn answer(src: Text) -> Text {
+    let d = document.read(src) catch why { return "error: {why}" }
+    var parts = ""
+    for c in d.components { parts += "{c.name} {c.from}..{c.to}\n" }
+    return (document.page(d) catch why { "error: {why}" }) + parts
+}

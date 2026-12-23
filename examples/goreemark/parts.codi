@@ -1,0 +1,429 @@
+// GoreeMark's own components: tables, charts, progress, quizzes, pictures, layouts and forms, each in a fenced block.
+use calc
+use html
+use meta
+use scan
+
+const MOST_BYTES = 8192
+const MOST_FIELD = 256
+const MOST_NUMBER = 1000000000
+
+pub struct Bar { pub name: Text, pub value: Int }
+pub struct Panel { pub title: Text, pub texts: List[Text] }
+pub enum InputKind {
+    Integer(Int, Int)
+    // From, to and step.
+    Slider(Int, Int, Int)
+    Checkbox
+    // The most bytes it may have.
+    Words(Int)
+    Choice(List[Text])
+}
+pub struct Input { pub name: Text, pub label: Text, pub kind: InputKind, pub start: calc.Value }
+pub struct Form { pub title: Text, pub inputs: List[Input], pub program: Text, pub results: List[calc.Value] }
+pub enum Part {
+    // The name in bold, and the text.
+    Note(Text, Text)
+    Details(Text)
+    Calculation(List[calc.Value])
+    Table(Text, List[Text], List[List[Text]])
+    Chart(Text, List[Bar])
+    Progress(Text, Int, Int)
+    // The file, what it shows, and an optional line under it.
+    Picture(Text, Text, Text?)
+    // The question, the choices, the right one from 0, and why.
+    Quiz(Text, List[Text], Int, Text?)
+    // What it looks like, the title, how many columns, and the panels.
+    Layout(Text, Text, Int, List[Panel])
+    Form(Form)
+}
+pub struct Counts { pub calculations: Int, pub visuals: Int, pub forms: Int, pub images: Int }
+
+// The name of a component by its opening line, or an empty text.
+pub fn name(info: Text) -> Text = match info {
+    "gmd:callout note" => "Note"
+    "gmd:callout tip" => "Tip"
+    "gmd:callout warning" => "Warning"
+    "gmd:details" => "Details"
+    "gmd:calc" => "Calculation"
+    "gmd:table" => "DataTable"
+    "gmd:chart bar" => "BarChart"
+    "gmd:progress" => "Progress"
+    "gmd:quiz" => "Quiz"
+    "gmd:image" => "Image"
+    "gmd:columns" => "Columns"
+    "gmd:grid" => "Grid"
+    "gmd:card" => "Card"
+    "gmd:section" => "Section"
+    "gmd:form" => "Form"
+    _ => ""
+}
+pub fn is_layout(p: Part) -> Bool = match p { Layout(a, b, c, d) => true, _ => false }
+
+// Reads one component. An error has `@` where its line number belongs.
+pub fn read(info: Text, t: Text, var counts: Counts) -> Part! {
+    let kind = name(info)
+    if kind == "Note" or kind == "Tip" or kind == "Warning" { return Part.Note(kind, t) }
+    if kind == "Details" { return Part.Details(t) }
+    if kind == "Calculation" {
+        if t.len > MOST_BYTES or counts.calculations == 32 { fail "calculation at line @: {calc.LIMIT}" }
+        counts.calculations += 1
+        return Part.Calculation(calc.run(t, []) catch why { fail "calculation at line @: {why}" })
+    }
+    if t.len > MOST_BYTES or counts.visuals == 32 { fail "visual component at line @: {LIMIT}" }
+    let part = visual(kind, t) catch why { fail "visual component at line @: {why}" }
+    if kind == "Form" {
+        counts.forms += 1
+        if counts.forms > 8 { fail "visual component at line @: form limit exceeded" }
+    }
+    if kind == "Image" {
+        counts.images += 1
+        if counts.images > 8 { fail "image: image resource limit exceeded" }
+    }
+    counts.visuals += 1
+    return part
+}
+
+const SYNTAX = "invalid visual component syntax"
+const LIMIT = "visual component resource limit exceeded"
+const RANGE = "visual component value out of range"
+const TWICE = "duplicate visual component label"
+
+fn field(t: Text) -> Text! {
+    if t.len > MOST_FIELD { fail LIMIT }
+    if t == "" or not meta.clean(t) { fail SYNTAX }
+    return t
+}
+fn after(l: List[Text], i: Int, start: Text) -> Text! {
+    if i >= l.len or not l[i].starts_with(start) { fail SYNTAX }
+    return field(l[i].slice(start.len, l[i].len))
+}
+fn number(t: Text) -> Int! {
+    if t == "" { fail SYNTAX }
+    for i in 0..t.len { if not scan.digit(t.byte(i)) { fail SYNTAX } }
+    let n = t.parse_int() catch why { fail RANGE }
+    if n > MOST_NUMBER { fail RANGE }
+    return n
+}
+fn cells(t: Text) -> List[Text]! {
+    let parts = t.split(" | ")
+    if parts.len > 12 { fail LIMIT }
+    for p in parts {
+        if p.contains("|") { fail SYNTAX }
+        let good = try field(p)
+    }
+    return parts
+}
+fn all_different(l: List[Text]) -> ! { if Set.of(l).len != l.len { fail TWICE } }
+
+fn visual(kind: Text, t: Text) -> Part! {
+    let l = calc.lines(t)
+    match kind {
+        "Form" => return Part.Form(try form(l))
+        "DataTable" => {
+            let title = try after(l, 0, "title: ")
+            if l.len < 2 { fail SYNTAX }
+            let names = try cells(l[1])
+            try all_different(names)
+            var rows: List[List[Text]] = []
+            for i in 2..l.len {
+                if rows.len == 64 { fail LIMIT }
+                let row = try cells(l[i])
+                if row.len != names.len { fail SYNTAX }
+                rows.push(row)
+            }
+            if rows.len == 0 { fail SYNTAX }
+            return Part.Table(title, names, rows)
+        }
+        "BarChart" => {
+            let title = try after(l, 0, "title: ")
+            var bars: List[Bar] = []
+            for i in 1..l.len {
+                if bars.len == 32 { fail LIMIT }
+                let k = l[i].find(" | ")
+                if k < 0 or l[i].slice(0, k).contains("|") { fail SYNTAX }
+                bars.push(Bar { name: try field(l[i].slice(0, k)), value: try number(l[i].slice(k + 3, l[i].len)) })
+            }
+            if bars.len == 0 { fail SYNTAX }
+            try all_different(bars.map(fn(b) = b.name))
+            return Part.Chart(title, bars)
+        }
+        "Progress" => {
+            let label = try after(l, 0, "label: ")
+            let value = try number(try after(l, 1, "value: "))
+            let most = try number(try after(l, 2, "max: "))
+            if l.len > 3 { fail SYNTAX }
+            if most == 0 or value > most { fail RANGE }
+            return Part.Progress(label, value, most)
+        }
+        "Image" => {
+            let file = try after(l, 0, "resource: ")
+            if not is_file(file) or not file.ends_with(".png") { fail SYNTAX }
+            let shows = try after(l, 1, "alt: ")
+            let under = if l.len > 2 { Option.Some(try after(l, 2, "caption: ")) } else { Option.None }
+            if l.len > 3 { fail SYNTAX }
+            return Part.Picture(file, shows, under)
+        }
+        "Quiz" => return quiz(l)
+        _ => return layout(kind, l)
+    }
+}
+fn quiz(l: List[Text]) -> Part! {
+    let question = try after(l, 0, "question: ")
+    var choices: List[Text] = []
+    var answer = -1
+    var why: Text? = Option.None
+    for i in 1..l.len {
+        if answer < 0 {
+            if l[i].starts_with("choice: ") {
+                if choices.len == 8 { fail LIMIT }
+                choices.push(try after(l, i, "choice: "))
+            } else if l[i].starts_with("answer: ") { answer = try number(l[i].slice(8, l[i].len)) } else { fail SYNTAX }
+        } else if not why.is_some() { why = Option.Some(try after(l, i, "explanation: ")) } else { fail SYNTAX }
+    }
+    if choices.len < 2 { fail SYNTAX }
+    try all_different(choices)
+    if answer < 0 { fail SYNTAX }
+    if answer == 0 or answer > choices.len { fail RANGE }
+    return Part.Quiz(question, choices, answer - 1, why)
+}
+// A plain file name in small letters that works on every system.
+fn is_file(t: Text) -> Bool {
+    if t == "" or t.len > 64 or not scan.word(t.byte(0)) or t.ends_with(".") or t.contains("..") { return false }
+    for i in 0..t.len {
+        let c = t.byte(i)
+        if not (c >= 97 and c <= 122 or scan.digit(c) or c == 45 or c == 95 or c == 46) { return false }
+    }
+    return not RESERVED.contains(" {t.split(".")[0]} ")
+}
+// Names that Windows keeps for devices.
+const RESERVED = " con prn aux nul com1 com2 com3 com4 com5 com6 com7 com8 com9 lpt1 lpt2 lpt3 lpt4 lpt5 lpt6 lpt7 lpt8 lpt9 "
+
+fn layout(kind: Text, l: List[Text]) -> Part! {
+    let title = try after(l, 0, "title: ")
+    if kind == "Card" or kind == "Section" {
+        var texts: List[Text] = []
+        for i in 1..l.len {
+            if not l[i].starts_with("text: ") { fail SYNTAX }
+            if texts.len == 8 { fail LIMIT }
+            texts.push(try after(l, i, "text: "))
+        }
+        if texts.len == 0 { fail SYNTAX }
+        return Part.Layout(kind, title, 0, [Panel { title: title, texts: texts }])
+    }
+    let wide = match try after(l, 1, "columns: ") { "2" => 2, "3" => 3, "4" => 4, _ => fail RANGE }
+    var panels: List[Panel] = []
+    for i in 2..l.len {
+        if l[i].starts_with("panel: ") {
+            if panels.len > 0 and panels[panels.len - 1].texts.len == 0 { fail SYNTAX }
+            if panels.len == 12 { fail LIMIT }
+            panels.push(Panel { title: try after(l, i, "panel: "), texts: [] })
+        } else {
+            if not l[i].starts_with("text: ") or panels.len == 0 { fail SYNTAX }
+            if panels[panels.len - 1].texts.len == 8 { fail LIMIT }
+            panels[panels.len - 1].texts.push(try after(l, i, "text: "))
+        }
+    }
+    if panels.len == 0 or panels[panels.len - 1].texts.len == 0 { fail SYNTAX }
+    if panels.len < 2 or kind == "Columns" and panels.len != wide { fail RANGE }
+    return Part.Layout(kind, title, wide, panels)
+}
+
+const FORM_SYNTAX = "invalid form syntax"
+const FORM_LIMIT = "form limit exceeded"
+const FORM_RANGE = "form value out of range"
+const FORM_TYPE = "form input type mismatch"
+
+fn form_field(t: Text) -> Text! {
+    if t.len > MOST_FIELD { fail FORM_LIMIT }
+    if t == "" or t.contains("|") or not meta.clean(t) { fail FORM_SYNTAX }
+    return t
+}
+fn whole(t: Text) -> Int! {
+    let digits = if t.starts_with("-") { t.slice(1, t.len) } else { t }
+    if digits == "" { fail FORM_SYNTAX }
+    for i in 0..digits.len { if not scan.digit(digits.byte(i)) { fail FORM_SYNTAX } }
+    let n = t.parse_int() catch why { fail FORM_RANGE }
+    if n > MOST_NUMBER or n < -MOST_NUMBER { fail FORM_RANGE }
+    return n
+}
+// Turns what someone typed into a value that fits the input.
+pub fn accept(kind: InputKind, t: Text) -> calc.Value! {
+    if t.len > MOST_FIELD { fail FORM_LIMIT }
+    match kind {
+        Integer(low, high) => {
+            let n = try whole(t)
+            if n < low or n > high { fail FORM_RANGE }
+            return calc.Value.Number(n)
+        }
+        Slider(low, high, by) => {
+            let n = try whole(t)
+            if n < low or n > high or (n - low) % by != 0 { fail FORM_RANGE }
+            return calc.Value.Number(n)
+        }
+        Checkbox => {
+            if t != "true" and t != "false" { fail FORM_TYPE }
+            return calc.Value.Flag(t == "true")
+        }
+        Words(most) => {
+            if t.len > most or meta.has_control(t) { fail FORM_RANGE }
+            return calc.Value.Words(t)
+        }
+        Choice(options) => {
+            if not options.contains(t) { fail FORM_RANGE }
+            return calc.Value.Words(t)
+        }
+    }
+}
+fn input(t: Text) -> Input! {
+    let p = t.split(" | ")
+    let k = p[0].find(" ")
+    if k < 0 { fail FORM_SYNTAX }
+    let kind = p[0].slice(0, k)
+    let name = p[0].slice(k + 1, p[0].len)
+    if not calc.is_name(name) or p.len < 2 { fail FORM_SYNTAX }
+    let label = try form_field(p[1])
+    var made = InputKind.Checkbox
+    var start = ""
+    if kind == "integer" and p.len == 5 {
+        let low = try whole(p[2])
+        let high = try whole(p[3])
+        if low > high { fail FORM_RANGE }
+        made = InputKind.Integer(low, high)
+        start = p[4]
+    } else if kind == "slider" and p.len == 6 {
+        let low = try whole(p[2])
+        let high = try whole(p[3])
+        let by = try whole(p[4])
+        if low >= high or by <= 0 or (high - low) % by != 0 { fail FORM_RANGE }
+        made = InputKind.Slider(low, high, by)
+        start = p[5]
+    } else if kind == "checkbox" and p.len == 3 { start = p[2] } else if kind == "text" and p.len == 4 {
+        let most = try whole(p[2])
+        if most < 1 or most > MOST_FIELD { fail FORM_RANGE }
+        made = InputKind.Words(most)
+        start = p[3]
+    } else if kind == "choice" and p.len > 2 {
+        if p.len < 5 or p.len > 11 { fail FORM_RANGE }
+        var options: List[Text] = []
+        for i in 3..p.len { options.push(try form_field(p[i])) }
+        if Set.of(options).len != options.len { fail "duplicate form input" }
+        made = InputKind.Choice(options)
+        start = p[2]
+    } else { fail FORM_SYNTAX }
+    return Input { name: name, label: label, kind: made, start: try accept(made, start) }
+}
+fn form(l: List[Text]) -> Form! {
+    if l.len == 0 or not l[0].starts_with("title: ") { fail FORM_SYNTAX }
+    let title = try form_field(l[0].slice(7, l[0].len))
+    var inputs: List[Input] = []
+    var program = ""
+    for i in 1..l.len {
+        if l[i].starts_with("input ") {
+            if program != "" { fail FORM_SYNTAX }
+            if inputs.len == 16 { fail FORM_LIMIT }
+            let made = try input(l[i].slice(6, l[i].len))
+            if inputs.any(fn(o) = o.name == made.name) { fail "duplicate form input" }
+            inputs.push(made)
+        } else if l[i].starts_with("let ") or l[i].starts_with("show ") { program += l[i] + "\n" } else { fail FORM_SYNTAX }
+    }
+    if inputs.len == 0 { fail FORM_SYNTAX }
+    let results = try answers(inputs, program, inputs.map(fn(o) = o.start))
+    return Form { title: title, inputs: inputs, program: program, results: results }
+}
+// What a form shows when its inputs have these values.
+pub fn answers(inputs: List[Input], program: Text, values: List[calc.Value]) -> List[calc.Value]! {
+    var known: List[calc.Variable] = []
+    for i in 0..inputs.len { known.push(calc.Variable { name: inputs[i].name, value: values[i] }) }
+    return calc.run(program, known) catch why { fail "form calculation: {why}" }
+}
+
+pub fn write(var w: html.Writer, p: Part) {
+    match p {
+        Note(name, t) => {
+            html.put(var w, "<aside><p><strong>{name}</strong></p><pre>")
+            html.words(var w, t)
+            html.put(var w, "</pre></aside>")
+        }
+        Details(t) => {
+            html.put(var w, "<details><summary>Details</summary><pre>")
+            html.words(var w, t)
+            html.put(var w, "</pre></details>")
+        }
+        Calculation(values) => {
+            html.put(var w, "<section><p><strong>Calculation</strong></p><pre>")
+            html.words(var w, values.map(fn(v) = calc.shown(v)).join("\n"))
+            html.put(var w, "</pre></section>")
+        }
+        Table(title, names, rows) => {
+            wrapped(var w, "<table><caption>", title, "</caption><thead><tr>")
+            for n in names { wrapped(var w, "<th scope=\"col\">", n, "</th>") }
+            html.put(var w, "</tr></thead><tbody>")
+            for row in rows {
+                html.put(var w, "<tr>")
+                for c in row { wrapped(var w, "<td>", c, "</td>") }
+                html.put(var w, "</tr>")
+            }
+            html.put(var w, "</tbody></table>\n")
+        }
+        Chart(title, bars) => {
+            var most = 1
+            for b in bars { if b.value > most { most = b.value } }
+            wrapped(var w, "<table><caption>", title, "</caption><thead><tr><th scope=\"col\">Category</th><th scope=\"col\">Value</th><th scope=\"col\">Relative bar</th></tr></thead><tbody>")
+            for b in bars {
+                wrapped(var w, "<tr><th scope=\"row\">", b.name, "</th><td>{b.value}</td><td>")
+                html.put(var w, "<meter min=\"0\" max=\"{most}\" value=\"{b.value}\" aria-hidden=\"true\"></meter></td></tr>")
+            }
+            html.put(var w, "</tbody></table>\n")
+        }
+        Progress(label, value, most) => {
+            wrapped(var w, "<p><label>", label, " <progress value=\"{value}\" max=\"{most}\"></progress></label> ")
+            html.put(var w, "{value} / {most}</p>\n")
+        }
+        Picture(file, shows, under) => {
+            wrapped(var w, "<figure><p>[Image: ", shows, "]</p>")
+            match under { Some(t) => wrapped(var w, "<figcaption>", t, "</figcaption>"), None => {} }
+            html.put(var w, "</figure>\n")
+        }
+        Quiz(question, choices, answer, why) => {
+            wrapped(var w, "<section><p><strong>", question, "</strong></p><ol>")
+            for c in choices { wrapped(var w, "<li>", c, "</li>") }
+            wrapped(var w, "</ol><details><summary>Reveal answer</summary><p>", "{answer + 1}: {choices[answer]}", "</p>")
+            match why { Some(t) => wrapped(var w, "<p>", t, "</p>"), None => {} }
+            html.put(var w, "</details></section>\n")
+        }
+        Layout(kind, title, wide, panels) => {
+            let class = match kind { "Card" => "gmd-card", "Section" => "gmd-section", _ => "gmd-layout" }
+            wrapped(var w, "<section class=\"{class}\"><h2>", title, "</h2>")
+            if wide > 0 {
+                let size = match wide { 2 => "two", 3 => "three", _ => "four" }
+                html.put(var w, "<div class=\"gmd-{if kind == "Grid" { "grid" } else { "columns" }} gmd-{size}\">")
+            }
+            for p in panels {
+                if wide > 0 { wrapped(var w, "<section class=\"gmd-panel\"><h3>", p.title, "</h3>") }
+                for t in p.texts { wrapped(var w, "<p>", t, "</p>") }
+                if wide > 0 { html.put(var w, "</section>") }
+            }
+            html.put(var w, if wide > 0 { "</div></section>\n" } else { "</section>\n" })
+        }
+        Form(f) => {
+            wrapped(var w, "<section><h2>", f.title, "</h2><p>Static form preview (default values)</p><dl>")
+            for i in f.inputs {
+                wrapped(var w, "<dt>", i.label, "</dt>")
+                wrapped(var w, "<dd>", calc.shown(i.start), "</dd>")
+            }
+            html.put(var w, "</dl><p><strong>Results</strong></p><ol>")
+            for v in f.results { wrapped(var w, "<li>", calc.shown(v), "</li>") }
+            html.put(var w, "</ol></section>\n")
+        }
+    }
+}
+fn wrapped(var w: html.Writer, before: Text, t: Text, after: Text) {
+    html.put(var w, before)
+    html.words(var w, t)
+    html.put(var w, after)
+}
+
+// The one stylesheet that a page may have, and its SHA-256, which the page names so that no other is accepted.
+pub const STYLE_HASH = "Vv15GToDBE1UeHaFFzarajqdD09NaGJ9voJj7NRetHM="
+pub const STYLE = "/* GoreeMark document layout; subset of GC UI 1.0.0 foundation spacing and type. */\n.gmd-layout,.gmd-card,.gmd-section\{box-sizing:border-box;margin:24px 0;max-inline-size:100%;overflow-wrap:anywhere;font-family:system-ui,-apple-system,BlinkMacSystemFont,\"Segoe UI\",sans-serif;line-height:1.55\}\n.gmd-layout h2,.gmd-card h2,.gmd-section h2\{font-size:1.5rem;line-height:1.25;margin:0 0 16px\}\n.gmd-panel h3\{font-size:1.125rem;line-height:1.35;margin:0 0 8px\}\n.gmd-layout p,.gmd-card p,.gmd-section p\{margin:0 0 12px\}\n.gmd-layout p:last-child,.gmd-card p:last-child,.gmd-section p:last-child\{margin-bottom:0\}\n.gmd-columns,.gmd-grid\{display:grid;gap:16px;align-items:start\}\n.gmd-two\{grid-template-columns:repeat(2,minmax(0,1fr))\}\n.gmd-three\{grid-template-columns:repeat(3,minmax(0,1fr))\}\n.gmd-four\{grid-template-columns:repeat(4,minmax(0,1fr))\}\n.gmd-panel\{min-inline-size:0;max-inline-size:100%\}\n.gmd-grid>.gmd-panel,.gmd-card\{box-sizing:border-box;border:1px solid currentColor;border-radius:12px;padding:16px\}\n.gmd-section\{border-block-start:1px solid currentColor;padding-block-start:16px\}\n@media(max-width:900px)\{.gmd-three,.gmd-four\{grid-template-columns:repeat(2,minmax(0,1fr))\}\}\n@media(max-width:600px)\{.gmd-columns,.gmd-grid\{grid-template-columns:minmax(0,1fr)\}\}\n@media print\{.gmd-columns,.gmd-grid\{display:block\}.gmd-panel,.gmd-card\{break-inside:avoid;page-break-inside:avoid;margin-block-end:12px\}.gmd-layout h2,.gmd-card h2,.gmd-section h2,.gmd-panel h3\{break-after:avoid;page-break-after:avoid\}.gmd-grid>.gmd-panel,.gmd-card\{border-radius:0\}\}\n"

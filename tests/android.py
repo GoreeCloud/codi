@@ -5,7 +5,7 @@ Needs the Android SDK and NDK, a Kotlin compiler, and exactly one device (or AND
 files go to a folder of their own in /data/local/tmp, which is removed afterwards."""
 import os, re, shutil, struct, subprocess, sys, tempfile
 from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parent)); from kotlin_here import kotlin_compiler, runtime
+sys.path.insert(0, str(Path(__file__).resolve().parent)); from kotlin_here import kotlin_compiler, runtime; from goreemark import cases, write
 ROOT = Path(__file__).resolve().parent.parent; CODI = ROOT / 'target/release/codi'; done = bad = 0
 def ok(good, what, more=''):
     global done, bad
@@ -40,5 +40,11 @@ with tempfile.TemporaryDirectory() as t:
         line = next((l for l in r.stdout.split('\n') if 'checks in' in l), 'no answer'); ok(re.search(r'^\d+ checks in Kotlin, 0 failed\r?$', r.stdout, re.M) and 'exit 0' in r.stdout, f'on Android: {line}', r.stdout + r.stderr + run(adb, 'logcat', '-d', '-t', '150').stdout[-6000:])
         log = run(adb, 'logcat', '-d', '-v', 'raw', '-t', mark, 'notes:I', '*:S').stdout.split('\n'); log = [l for l in log if l and not l.startswith('---------')]
         ok(log[0] == 'one' and ''.join(log[1:-1]) == 'two ' + 'grün🙂' * 600 and log[-1] == 'problem' and len(log) == 4, 'what it prints is in the log, and a long line is cut between characters', [l[:80] for l in log])
+        # The GoreeMark parser, from the same source as on the web and on Linux.
+        r = run(CODI, 'build', 'examples/goreemark/goreemark.codi', '--library', '--target', 'android', '--kotlin', 'com.example.gmd', '-o', t / 'g'); ok(r.returncode == 0, 'builds the GoreeMark parser', r); text = [(d.decode(), w) for d, w, is_text in cases() if is_text]; write(t / 'files', text)
+        r = run(*kotlinc, '-include-runtime' if len(kotlinc) == 1 else '-no-reflect', '-jvm-target', '1.8', '-d', t / 'g.jar', t / 'g/Goreemark.kt', 'tests/goreemark/Render.kt'); ok(r.returncode == 0, 'its Kotlin program compiles', r)
+        r = run(tools / 'd8', '--release', '--min-api', '24', '--output', t / 'gdex.jar', t / 'g.jar', *runtime(kotlinc)); ok(r.returncode == 0, 'and becomes Android code', r); [run(adb, 'push', p, far + '/') for p in (t / 'g/jniLibs' / abi / 'libgoreemark.so', t / 'gdex.jar', t / 'files')]
+        r = sh(f'cd {far} && CLASSPATH={far}/gdex.jar LD_LIBRARY_PATH={far} app_process -Xcheck:jni -Djava.library.path={far} {far} RenderKt {far}/files </dev/null 2>&1; echo "exit $?"')
+        ok(f'{len(text)} documents in Kotlin, 0 different, and 0 from four threads' in r.stdout and 'exit 0' in r.stdout, f'on Android: {len(text)} GoreeMark documents become the same pages as on the web and Linux', r.stdout[-4000:] + r.stderr)
     finally: sh(f'rm -rf {far}')
 print(f'{done} Android checks, {bad} failed'); sys.exit(bad > 0)

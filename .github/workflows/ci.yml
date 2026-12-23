@@ -4,12 +4,12 @@ permissions: { contents: read }
 jobs:
   # `main` asks for this one check, so it stands for all the others.
   test:
-    needs: [suite, android]
+    needs: [suite, android, goreemark]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - run: '[ "${{ needs.suite.result }} ${{ needs.android.result }}" = "success success" ]'
+      - run: '[ "${{ needs.suite.result }} ${{ needs.android.result }} ${{ needs.goreemark.result }}" = "success success success" ]'
   suite:
     # Phones have ARM processors, so everything is also tested on one.
     strategy: { fail-fast: false, matrix: { os: [ubuntu-24.04, ubuntu-24.04-arm] } }
@@ -24,6 +24,22 @@ jobs:
         with: { repository: GoreeCloud/UCLI-tools, ref: 1e3b4ee4805576f28a364af7d6ba63c772a29e9b, path: UCLI-tools }
       - run: tests/run.sh
         env: { UCLI_TOOLS: UCLI-tools }
+  # The parser written in Codi next to GoreeMark's own Rust program and the examples of the CommonMark specification, both at
+  # fixed revisions.
+  goreemark:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo build --release --locked
+      - uses: actions/checkout@v4
+        with: { repository: GoreeCloud/goreemark, ref: 072c53a4be9002701b0258a204bbee64fc3a11f8, path: goreemark }
+      - uses: actions/checkout@v4
+        with: { repository: commonmark/commonmark-spec, ref: 9103e341a973013013bb1a80e13567007c5cef6f, path: commonmark }
+      - run: rustup toolchain install 1.99.1 --profile minimal && cargo +1.99.1 build --release --locked
+        working-directory: goreemark
+      - run: python3 tests/goreemark.py
+        env: { GOREEMARK: goreemark/target/release/goreemark, COMMONMARK: commonmark/spec.txt, GOREEMARK_COUNT: 3000 }
   # The Kotlin library test on the oldest Android that is supported, and on a new one with memory pages of 16 KB.
   android:
     strategy: { fail-fast: false, matrix: { image: ["android-24;default", "android-36;google_apis_ps16k"] } }

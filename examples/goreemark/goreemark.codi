@@ -1,0 +1,28 @@
+// GoreeMark for other languages: one source for Android, web pages and Linux.
+use document
+
+struct Document { d: document.Document }
+
+// Reads GoreeMark or Markdown. A mistake in a component is an error that names its line.
+export fn Document.read(text: Text) -> Document! = Document { d: try document.read(text) }
+// A whole HTML page that loads nothing and runs nothing.
+export fn Document.page(doc: Document) -> Text! = document.page(doc.d)
+// Only the inside, for a page that brings its own style.
+export fn Document.body(doc: Document) -> Text = document.body(doc.d)
+export fn Document.is_goreemark(doc: Document) -> Bool = doc.d.extended
+// A detail from the top, such as `title`, or an empty text.
+export fn Document.detail(doc: Document, key: Text) -> Text {
+    for x in doc.d.details { if x.key == key { return x.value } }
+    return ""
+}
+// How many components there are. The next three describe one of them, counted from 0.
+export fn Document.parts(doc: Document) -> Int = doc.d.components.len
+export fn Document.part_name(doc: Document, at: Int) -> Text! = (try part(doc, at)).name
+export fn Document.part_from(doc: Document, at: Int) -> Int! = (try part(doc, at)).from
+export fn Document.part_to(doc: Document, at: Int) -> Int! = (try part(doc, at)).to
+fn part(doc: Document, at: Int) -> document.Component! {
+    if at < 0 or at >= doc.d.components.len { fail "there is no component {at}" }
+    return doc.d.components[at]
+}
+// From text to page in one step.
+export fn render(text: Text) -> Text! = document.page(try document.read(text))

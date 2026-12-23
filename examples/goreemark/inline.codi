@@ -1,0 +1,346 @@
+// The second half of the parser: finds emphasis, links, code and the like in the text of one block.
+use scan
+use unicode
+
+pub enum Mark { Emphasis, Strong, Strike }
+pub enum Token {
+    Text(Text)
+    Code(Text)
+    Html(Text)
+    Soft
+    Hard
+    Open(Mark)
+    Close(Mark)
+    Link
+    LinkEnd
+    Image
+    ImageEnd
+    // A row of `*`, `_` or `~` whose meaning is not settled yet, by its number.
+    Run(Int)
+}
+// `ends` are the marks that it closes, and `begins` those that it opens, innermost first. What is `left` stays as text.
+struct Run { sign: Int, size: Int, left: Int, opens: Bool, closes: Bool, ends: List[Mark], begins: List[Mark] }
+// `live` is how many rows of signs were open before it.
+struct Bracket { token: Int, image: Bool, active: Bool, after: Int, live: Int }
+struct Reader {
+    t: Text
+    extended: Bool
+    labels: Set[Text]
+    out: List[Token]
+    runs: List[Run]
+    // Numbers of the rows that may still join with others.
+    live: List[Int]
+    brackets: List[Bracket]
+    // Below this height no bracket can start a link any more, only an image.
+    used_up: Int
+    // Where text began that is not in `out` yet.
+    plain: Int
+    // For each length of a row of backquotes, where the last one is. Empty until the first is met.
+    ticks: Map[Int, Int]
+    // From here on there is no end to such things, so that nothing is searched for twice.
+    no_comment: Int
+    no_question: Int
+    no_data: Int
+    no_order: Int
+}
+
+fn flush(var r: Reader, to: Int) {
+    if to > r.plain { r.out.push(Token.Text(r.t.slice(r.plain, to))) }
+}
+// Puts something in place of the source from `from` to `to`.
+fn put(var r: Reader, from: Int, to: Int, token: Token) {
+    flush(var r, from)
+    r.out.push(token)
+    r.plain = to
+}
+
+pub fn parse(text: Text, labels: Set[Text], extended: Bool) -> List[Token] {
+    let t = scan.trim_end(text)
+    let never = t.len + 1
+    var r = Reader { t: t, extended: extended, labels: labels, out: [], runs: [], live: [], brackets: [], used_up: 0, plain: 0, ticks: Map.new(), no_comment: never, no_question: never, no_data: never, no_order: never }
+    var i = 0
+    while i < t.len {
+        let c = t.byte(i)
+        i = if c == 92 { backslash(var r, i) } else if c == 96 { code(var r, i) } else if c == 10 { line_end(var r, i) } else if c == 42 or c == 95 or c == 126 and extended { run(var r, i) } else if c == 60 { angle(var r, i) } else if c == 38 { reference(var r, i) } else if c == 91 { bracket(var r, i, false) } else if c == 33 and scan.at(t, i + 1) == 91 { bracket(var r, i, true) } else if c == 93 { bracket_end(var r, i) } else { i + 1 }
+    }
+    flush(var r, t.len)
+    settle(var r, 0)
+    return finish(r)
+}
+// Replaces the rows of signs by what they turned out to mean.
+fn finish(r: Reader) -> List[Token] {
+    if r.runs.len == 0 { return r.out }
+    var out: List[Token] = []
+    for token in r.out {
+        match token {
+            Run(n) => {
+                for m in r.runs[n].ends { out.push(Token.Close(m)) }
+                if r.runs[n].left > 0 {
+                    var signs = ""
+                    let sign = if r.runs[n].sign == 42 { "*" } else if r.runs[n].sign == 95 { "_" } else { "~" }
+                    for i in 0..r.runs[n].left { signs += sign }
+                    out.push(Token.Text(signs))
+                }
+                var k = r.runs[n].begins.len
+                while k > 0 { k -= 1; out.push(Token.Open(r.runs[n].begins[k])) }
+            }
+            _ => out.push(token)
+        }
+    }
+    return out
+}
+
+fn backslash(var r: Reader, i: Int) -> Int {
+    let next = scan.at(r.t, i + 1)
+    if next == 10 {
+        put(var r, i, i + 2, Token.Hard)
+        return leading(var r, i + 2)
+    }
+    if not scan.sign(next) { return i + 1 }
+    flush(var r, i)
+    r.plain = i + 1
+    return i + 2
+}
+// Space at the start of a line means nothing.
+fn leading(var r: Reader, i: Int) -> Int {
+    var k = i
+    while scan.blank(scan.at(r.t, k)) { k += 1 }
+    r.plain = k
+    return k
+}
+fn line_end(var r: Reader, i: Int) -> Int {
+    var from = i
+    while from > r.plain and scan.blank(r.t.byte(from - 1)) { from -= 1 }
+    let hard = i - from >= 2 and r.t.byte(i - 1) == 32 and r.t.byte(i - 2) == 32
+    put(var r, from, i + 1, if hard { Token.Hard } else { Token.Soft })
+    return leading(var r, i + 1)
+}
+fn code(var r: Reader, i: Int) -> Int {
+    let size = scan.run(r.t, i)
+    if r.ticks.len == 0 {
+        var k = i
+        while k < r.t.len {
+            if r.t.byte(k) != 96 { k += 1; continue }
+            let n = scan.run(r.t, k)
+            r.ticks.set(n, k)
+            k += n
+        }
+    }
+    if r.ticks.get(size).otherwise(0) <= i { return i + size }
+    var k = i + size
+    while true {
+        while r.t.byte(k) != 96 { k += 1 }
+        let n = scan.run(r.t, k)
+        if n == size { break }
+        k += n
+    }
+    var inside = r.t.slice(i + size, k)
+    if inside.contains("\n") {
+        var parts = inside.split("\n")
+        for j in 1..parts.len { while parts[j].len > 0 and scan.blank(parts[j].byte(0)) { parts[j] = parts[j].slice(1, parts[j].len) } }
+        inside = parts.join(" ")
+    }
+    if inside.len > 1 and inside.byte(0) == 32 and inside.byte(inside.len - 1) == 32 {
+        var all = true
+        for j in 0..inside.len { if inside.byte(j) != 32 { all = false; break } }
+        if not all { inside = inside.slice(1, inside.len - 1) }
+    }
+    put(var r, i, k + size, Token.Code(inside))
+    return k + size
+}
+fn reference(var r: Reader, i: Int) -> Int {
+    let e = scan.entity(r.t, i)
+    if e.len == 0 { return i + 1 }
+    put(var r, i, i + e.len, Token.Text(e.text))
+    return i + e.len
+}
+
+fn run(var r: Reader, i: Int) -> Int {
+    let sign = r.t.byte(i)
+    let size = scan.run(r.t, i)
+    let end = i + size
+    let before = if i == 0 { 32 } else { unicode.code_before(r.t, i) }
+    let after = if end == r.t.len { 32 } else { unicode.code_at(r.t, end) }
+    let white_before = unicode.is_white(before)
+    let white_after = unicode.is_white(after)
+    let sign_before = unicode.is_punctuation(before)
+    let sign_after = unicode.is_punctuation(after)
+    let left = not white_after and (not sign_after or white_before or sign_before)
+    let right = not white_before and (not sign_before or white_after or sign_after)
+    var opens = left
+    var closes = right
+    if sign == 126 { opens = not white_after }
+    if sign == 95 or sign == 126 and size == 1 {
+        opens = left and (not right or sign_before)
+        closes = right and (not left or sign_after)
+    }
+    if sign == 126 and size > 2 or not opens and not closes { return end }
+    flush(var r, i)
+    r.plain = end
+    r.out.push(Token.Run(r.runs.len))
+    r.live.push(r.runs.len)
+    r.runs.push(Run { sign: sign, size: size, left: size, opens: opens, closes: closes, ends: [], begins: [] })
+    return end
+}
+// Joins the live rows of signs, from place `first` on, into emphasis. After that they can't join with any others.
+fn settle(var r: Reader, first: Int) {
+    var stack: List[Int] = []
+    // For each kind of closing row: below this height of the stack there is nothing for it.
+    var floors: List[Int] = []
+    for k in 0..18 { floors.push(0) }
+    for place in first..r.live.len {
+        let n = r.live[place]
+        let sign = r.runs[n].sign
+        let size = r.runs[n].size
+        let both = r.runs[n].opens and r.runs[n].closes
+        let kind = (if sign == 42 { 0 } else if sign == 95 { 6 } else { 12 }) + (if both { 3 } else { 0 }) + size % 3
+        while r.runs[n].closes and r.runs[n].left > 0 {
+            var k = stack.len - 1
+            while k >= floors[kind] {
+                let o = r.runs[stack[k]]
+                if o.sign == sign {
+                    if sign == 126 { if o.size == size { break } } else if not (both or o.closes) or (o.size + size) % 3 != 0 or size % 3 == 0 { break }
+                }
+                k -= 1
+            }
+            if k < floors[kind] { floors[kind] = stack.len; break }
+            let o = stack[k]
+            while stack.len > k + 1 { let gone = stack.pop() }
+            for f in 0..18 { if floors[f] > k { floors[f] = k } }
+            let two = sign == 126 or r.runs[n].left > 1 and r.runs[o].left > 1
+            let used = if sign == 126 { size } else if two { 2 } else { 1 }
+            let mark = if sign == 126 { Mark.Strike } else if two { Mark.Strong } else { Mark.Emphasis }
+            r.runs[n].left -= used
+            r.runs[o].left -= used
+            r.runs[n].ends.push(mark)
+            r.runs[o].begins.push(mark)
+            if r.runs[o].left == 0 { let gone = stack.pop() }
+        }
+        if r.runs[n].opens and r.runs[n].left > 0 { stack.push(n) }
+    }
+    while r.live.len > first { let gone = r.live.pop() }
+}
+
+fn bracket(var r: Reader, i: Int, image: Bool) -> Int {
+    let end = i + if image { 2 } else { 1 }
+    flush(var r, i)
+    r.plain = end
+    r.brackets.push(Bracket { token: r.out.len, image: image, active: true, after: end, live: r.live.len })
+    r.out.push(Token.Text(if image { "![" } else { "[" }))
+    return end
+}
+fn bracket_end(var r: Reader, i: Int) -> Int {
+    if r.brackets.len == 0 { return i + 1 }
+    let b = r.brackets.pop()
+    if r.used_up > r.brackets.len { r.used_up = r.brackets.len }
+    if not b.active { return i + 1 }
+    var end = link_end(r.t, i + 1)
+    if end < 0 {
+        // `[text][name]`, `[name][]` or `[name]`.
+        let second = if scan.at(r.t, i + 1) == 91 { scan.label_end(r.t, i + 1) } else { -1 }
+        if second > 0 { if r.labels.has(scan.label(r.t.slice(i + 2, second - 1))) { end = second } } else {
+            let own = scan.label_end(r.t, b.after - 1)
+            if own == i + 1 and r.labels.has(scan.label(r.t.slice(b.after, i))) { end = if scan.starts(r.t, i + 1, "[]") { i + 3 } else { i + 1 } }
+        }
+    }
+    if end < 0 { return i + 1 }
+    put(var r, i, end, if b.image { Token.ImageEnd } else { Token.LinkEnd })
+    r.out[b.token] = if b.image { Token.Image } else { Token.Link }
+    settle(var r, b.live)
+    // A link can't hold another link.
+    if not b.image {
+        for k in r.used_up..r.brackets.len { if not r.brackets[k].image { r.brackets[k].active = false } }
+        r.used_up = r.brackets.len
+    }
+    return end
+}
+// The end of `(address "title")`, or -1.
+fn link_end(t: Text, i: Int) -> Int {
+    if scan.at(t, i) != 40 { return -1 }
+    var k = i + 1
+    while scan.space(scan.at(t, k)) { k += 1 }
+    let address = scan.address_end(t, k)
+    if address < 0 { return -1 }
+    k = address
+    while scan.space(scan.at(t, k)) { k += 1 }
+    if k > address {
+        let title = scan.title_end(t, k)
+        if title > 0 {
+            k = title
+            while scan.space(scan.at(t, k)) { k += 1 }
+        }
+    }
+    return if scan.at(t, k) == 41 { k + 1 } else { -1 }
+}
+
+// An address in angle brackets, or HTML.
+fn angle(var r: Reader, i: Int) -> Int {
+    let t = r.t
+    let web = address(t, i)
+    if web > 0 {
+        flush(var r, i)
+        r.out.push(Token.Link)
+        r.out.push(Token.Text(t.slice(i + 1, web - 1)))
+        r.out.push(Token.LinkEnd)
+        r.plain = web
+        return web
+    }
+    let end = html_end(var r, i)
+    if end < 0 { return i + 1 }
+    put(var r, i, end, Token.Html(t.slice(i, end)))
+    return end
+}
+fn address(t: Text, i: Int) -> Int {
+    var k = i + 1
+    if not scan.word(scan.at(t, k)) and not mail_sign(scan.at(t, k)) { return -1 }
+    while scan.word(scan.at(t, k)) or scan.at(t, k) == 43 or scan.at(t, k) == 45 or scan.at(t, k) == 46 { k += 1 }
+    let size = k - i - 1
+    if scan.at(t, k) == 58 and scan.letter(t.byte(i + 1)) and size >= 2 and size <= 32 {
+        while k < t.len and t.byte(k) > 32 and t.byte(k) != 60 and t.byte(k) != 62 { k += 1 }
+        return if scan.at(t, k) == 62 { k + 1 } else { -1 }
+    }
+    k = i + 1
+    while scan.word(scan.at(t, k)) or mail_sign(scan.at(t, k)) { k += 1 }
+    if scan.at(t, k) != 64 or k == i + 1 { return -1 }
+    // Names between dots, up to 63 long, that don't start or end with a hyphen.
+    while true {
+        k += 1
+        let from = k
+        while scan.word(scan.at(t, k)) or scan.at(t, k) == 45 { k += 1 }
+        if k == from or k - from > 63 or t.byte(from) == 45 or t.byte(k - 1) == 45 { return -1 }
+        if scan.at(t, k) == 62 { return k + 1 }
+        if scan.at(t, k) != 46 { return -1 }
+    }
+}
+fn mail_sign(c: Int) -> Bool = c == 33 or c >= 35 and c <= 39 or c == 42 or c == 43 or c >= 45 and c <= 47 or c == 61 or c == 63 or c >= 94 and c <= 96 or c >= 123 and c <= 126
+fn html_end(var r: Reader, i: Int) -> Int {
+    let t = r.t
+    let next = scan.at(t, i + 1)
+    if next == 33 {
+        if scan.starts(t, i, "<!-->") { return i + 5 }
+        if scan.starts(t, i, "<!--->") { return i + 6 }
+        if scan.starts(t, i, "<!--") {
+            if i >= r.no_comment { return -1 }
+            let k = scan.find(t, i + 4, "-->")
+            if k < 0 { r.no_comment = i; return -1 }
+            return k + 3
+        }
+        if scan.starts(t, i, "<![CDATA[") {
+            if i >= r.no_data { return -1 }
+            let k = scan.find(t, i + 9, "]]>")
+            if k < 0 { r.no_data = i; return -1 }
+            return k + 3
+        }
+        if not scan.letter(scan.at(t, i + 2)) or i >= r.no_order { return -1 }
+        let k = scan.find(t, i + 2, ">")
+        if k < 0 { r.no_order = i; return -1 }
+        return k + 1
+    }
+    if next == 63 {
+        if i >= r.no_question { return -1 }
+        let k = scan.find(t, i + 2, "?>")
+        if k < 0 { r.no_question = i; return -1 }
+        return k + 2
+    }
+    return scan.tag_end(t, i)
+}

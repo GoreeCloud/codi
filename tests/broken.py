@@ -82,8 +82,8 @@ with tempfile.TemporaryDirectory() as d:
         s = (nudge(r, base) if r.random() < .7 else damage(r, base, other)).encode()
         if r.random() < .02: n = r.randrange(len(s) + 1); s = s[:n] + bytes([r.randrange(128, 256)]) + s[n:]
         f.write_bytes(s)
-        # A part of a bigger program is checked through its main file.
-        top = next((m for m in (f.parent / 'main.codi', f.parent.parent / 'main.codi') if m.exists()), f)
+        # A part of a bigger program is checked through its main file, unless it can be built by itself.
+        top = f if re.search(rb'^(fn main\(|export fn )', whole, re.M) else next((m for m in (f.parent / 'main.codi', f.parent.parent / 'main.codi') if m.exists()), f)
         why, valid = trouble(top, f, gcc)
         if why:
             bad += 1; keep = Path(tempfile.gettempdir()) / f'codi-broken-{seed}.codi'; keep.write_bytes(s); print(f'FAIL case {seed} ({f.relative_to(d)}), saved as {keep}\n  {why}')
