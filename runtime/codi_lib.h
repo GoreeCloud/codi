@@ -13,7 +13,7 @@ static int ct_failed(ct_text *e, codi_text *error) { ct_text t = ct_take_error(e
 static void ct_start_over(void) {
   ct_depth = 0;
 #ifdef CT_TASKS
-  ct_in = NULL; ct_at = 0; ct_close_down_to(0);
+  ct_in = NULL; ct_at = 0; ct_put_all(NULL); ct_close_down_to(0);
 #endif
 }
 /* Runs after a stop, so it must not stop again: without memory for the reason, the reason is that there is no memory. */

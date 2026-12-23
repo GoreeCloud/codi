@@ -1,0 +1,6 @@
+// expect: a question to a database is written out here, in quotes, with values as `{value}`
+use std.sqlite
+fn main() -> ! {
+    let question = "select * from people where name = '" + "Ada" + "'"
+    let r = try sqlite.in_memory(fn(db) = db.rows(question))
+}

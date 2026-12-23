@@ -29,6 +29,11 @@ fn system(n: &str) -> Option<(&'static str, Vec<Type>, Type, &'static str)> {
         "rt_watch" => ("rt_watch", vec![Bool], Bool, "net.listen"), "rt_port" => ("rt_port", vec![Int], Int, ""), "rt_address" => ("rt_address", vec![Int], Text, ""), "rt_close" => ("rt_close", vec![Int, Bool], Bool, ""),
         "rt_read" => ("rt_read", vec![Int, Int], f(Text), ""), "rt_line" => ("rt_line", vec![Int, Int, Bool], f(l(Text)), ""), "rt_send" => ("rt_send", vec![Int, Text], f(Nothing), ""), "rt_finish" => ("rt_finish", vec![Int], f(Nothing), ""),
         "rt_protect" => ("rt_protect", vec![Int, Text, Int, l(Text)], f(Nothing), "net.connect"), "rt_certify" => ("rt_certify", vec![Int, Text, Type::Secret(Box::new(Text))], f(Nothing), "net.listen"), "rt_greet" => ("rt_greet", vec![Int, Int], f(Nothing), "net.listen"),
+        "rt_db_open" => ("rt_db_open", vec![Text], f(Int), "fs"), "rt_db_read" => ("rt_db_read", vec![Text], f(Int), "fs.read"), "rt_db_memory" => ("rt_db_memory", vec![], f(Int), ""), "rt_db_close" => ("rt_db_close", vec![Int], Bool, ""), "rt_db_copy" => ("rt_db_copy", vec![Int, Int, Int, Text], f(Nothing), "fs.write"),
+        "rt_db_start" => ("rt_db_start", vec![Int, Int, Int, Text, Int], f(Int), ""), "rt_db_give" => ("rt_db_give", vec![Int, Int, Int, Int, Float, Text], f(Nothing), ""), "rt_db_step" => ("rt_db_step", vec![Int], f(Bool), ""),
+        "rt_db_names" => ("rt_db_names", vec![Int], l(Text), ""), "rt_db_kind" => ("rt_db_kind", vec![Int, Int], Int, ""), "rt_db_int" => ("rt_db_int", vec![Int, Int], Int, ""), "rt_db_float" => ("rt_db_float", vec![Int, Int], Float, ""), "rt_db_text" => ("rt_db_text", vec![Int, Int], Text, ""),
+        "rt_db_done" => ("rt_db_done", vec![Int, Bool], Int, ""), "rt_db_end" => ("rt_db_end", vec![Int], Bool, ""), "rt_db_script" => ("rt_db_script", vec![Int, Int, Int, Text], f(Nothing), ""),
+        "rt_db_begin" => ("rt_db_begin", vec![Int, Int, Int], f(Int), ""), "rt_db_commit" => ("rt_db_commit", vec![Int, Int], f(Nothing), ""), "rt_db_undo" => ("rt_db_undo", vec![Int, Int], Bool, ""),
         _ => return None,
     })
 }
@@ -43,6 +48,23 @@ const GROUPS: &[(&str, &str)] = &[("fs", "read and write files"), ("net", "use t
 /// The single permissions behind a name: `fs` gives `fs.read` and `fs.write`. Empty if there is no such name.
 pub fn parts(u: &str) -> Vec<&'static str> { EFFECTS.iter().map(|e| e.0).filter(|e| *e == u || e.strip_prefix(u).map_or(false, |r| r.starts_with('.'))).collect() }
 
+/// A question to a database. Where one is expected, text in quotes becomes one, and the values in it stay apart from it.
+const QUERY: &str = "std.sql.Query";
+/// The parts of text that is written out in one place, also when it is put together with `+`.
+fn written(e: &Expr) -> Option<Vec<&Part>> {
+    match &e.kind { Kind::Text(p) => Some(p.iter().collect()), Kind::Binary("+", a, b) => { let mut x = written(a)?; x.extend(written(b)?); Some(x) } _ => None }
+}
+/// What a place in a question to a database is inside of: `'`, `"`, a comment, or nothing.
+fn inside(sql: &str, mut now: char) -> char {
+    let c: Vec<char> = sql.chars().collect(); let mut i = 0;
+    while i < c.len() {
+        let (x, two) = (c[i], c.get(i + 1).copied().unwrap_or(' '));
+        now = match now { ' ' => match (x, two) { ('-', '-') => { i += 1; '-' } ('/', '*') => { i += 1; '*' } ('\'' | '"' | '`', _) => x, ('[', _) => ']', _ => ' ' }, '-' => if x == '\n' { ' ' } else { '-' }, '*' => if (x, two) == ('*', '/') { i += 1; ' ' } else { '*' }, q => if x == q { ' ' } else { q } };
+        i += 1;
+    }
+    now
+}
+
 /// `level`: how many functions without a name surround its declaration.
 pub struct Var { pub c: String, pub ty: Type, pub mutable: bool, pub owned: bool, pub level: usize }
 /// A generated value. `place`: borrowed from existing storage (Some(true) = a local this function owns). None: owned.
@@ -56,6 +78,8 @@ pub fn vfx(code: impl Into<String>, ty: Type) -> V { V { code: code.into(), ty, 
 
 #[derive(Default)]
 pub struct Gen {
+    /// Values that are made already and wait for their place in the code.
+    pub ready: Vec<Option<V>>,
     // Names: the current module, what each module may call others, and what is not shared.
     pub cur: String, pub aliases: HashMap<String, HashMap<String, String>>, pub private: BTreeSet<String>, pub hidden: BTreeSet<(String, String)>,
     // Types: definitions as written, then every struct and enum with its type arguments filled in.
@@ -136,11 +160,11 @@ pub fn compile(mods: &[Module], tests: bool, library: Option<&crate::library::Li
         format!("static int ct_run(void) {{\n  int64_t code = 0;\n{run}  ct_memory_report(); return (int)(code & 255);\n}}\n#ifdef __wasm__\n__attribute__((export_name(\"codi_main\"))) int ct_entry(void) {{ return ct_run(); }}\n#else\nint main(int argc, char **argv) {{ ct_argc = argc; ct_argv = argv; ct_host_exit(ct_run()); }}\n#endif\n")
     };
     g.types.insert(Type::Fallible(Box::new(Type::Nothing)));
-    let net = g.sys.iter().any(|s| NET.contains(s)); let tasks = net || g.sys.iter().any(|s| ["rt_tasks", "rt_limit", "rt_sleep", "rt_wanted"].contains(s));
-    let sys = if g.sys.is_empty() { String::new() } else { g.sys.iter().filter(|s| !["rt_limit", "rt_unlimit", "rt_wanted"].contains(s)).map(|s| format!("#define CT_USE_{s}\n")).collect::<String>() + include_str!("../runtime/codi_sys.h") + if net { include_str!("../runtime/codi_net.h") } else { "" } };
+    let net = g.sys.iter().any(|s| NET.contains(s)); let db = g.sys.iter().any(|s| s.starts_with("rt_db_")); let tasks = net || db || g.sys.iter().any(|s| ["rt_tasks", "rt_limit", "rt_sleep", "rt_wanted"].contains(s));
+    let sys = if g.sys.is_empty() { String::new() } else { g.sys.iter().filter(|s| !["rt_limit", "rt_unlimit", "rt_wanted"].contains(s)).map(|s| format!("#define CT_USE_{s}\n")).collect::<String>() + include_str!("../runtime/codi_sys.h") + if net { include_str!("../runtime/codi_net.h") } else { "" } + if db { include_str!("../runtime/codi_db.h") } else { "" } };
     let types = match g.emit_types() { Ok(t) => t, Err(e) => return Err(vec![e]) };
     let files: Vec<String> = mods.iter().map(|m| cstr(&m.file)).collect();
-    Ok(Output { faces, c: format!("{}{}#define CT_FILES {}\n{}\n{}{types}\n{sys}\n{protos}\n{bodies}\n{entry}", library.map_or(String::new(), |l| format!("#define CT_LIBRARY \"{}\"\n", l.name)), if tasks { format!("#define CT_TASKS\n{}{}{}", if net { "#define CT_NET\n" } else { "" }, if g.sys.contains("rt_alone") { "#ifndef __wasm__\n#define CT_POOLS\n#endif\n" } else { "" }, ["rt_limit", "rt_unlimit", "rt_wanted"].iter().filter(|s| g.sys.contains(**s)).map(|s| format!("#define CT_USE_{s}\n")).collect::<String>()) } else { String::new() }, files.join(", "), include_str!("../runtime/codi_rt.h"), if tasks { include_str!("../runtime/codi_tasks.h") } else { "" }), tasks, sha: g.sys.contains("rt_sha256"), gen: g, tests: ntests })
+    Ok(Output { faces, c: format!("{}{}#define CT_FILES {}\n{}\n{}{types}\n{sys}\n{protos}\n{bodies}\n{entry}", library.map_or(String::new(), |l| format!("#define CT_LIBRARY \"{}\"\n", l.name)), if tasks { format!("#define CT_TASKS\n{}{}{}{}", if net { "#define CT_NET\n" } else { "" }, if db { "#define CT_DB\n" } else { "" }, if g.sys.contains("rt_alone") { "#ifndef __wasm__\n#define CT_POOLS\n#endif\n" } else { "" }, ["rt_limit", "rt_unlimit", "rt_wanted"].iter().filter(|s| g.sys.contains(**s)).map(|s| format!("#define CT_USE_{s}\n")).collect::<String>()) } else { String::new() }, files.join(", "), include_str!("../runtime/codi_rt.h"), if tasks { include_str!("../runtime/codi_tasks.h") } else { "" }), tasks, sha: g.sys.contains("rt_sha256"), gen: g, tests: ntests })
 }
 
 pub const BUILTINS: &[&str] = &["print", "print_error", "clock_ms", "read_file", "write_file", "sqrt", "to_float", "to_int", "text", "secret", "expose", "wrap_add", "wrap_mul"];
@@ -376,7 +400,7 @@ impl Gen {
         if t == w { return Ok(()); }
         let m = format!("expected {w}, found {t}");
         match (t, w) { (Type::Int, Type::Float) => hint(pos, m, "use to_float(...), or write the number with a decimal point"), (Type::Float, Type::Int) => hint(pos, m, "use to_int(...) to drop the fraction"),
-            (Type::Secret(_), _) => hint(pos, m, "a Secret stays closed until `expose`, which needs `uses secrets`"), (_, Type::Text) => hint(pos, m, "use text(...) or \"{value}\""), _ => err(pos, m) }
+            (Type::Secret(_), _) => hint(pos, m, "a Secret stays closed until `expose`, which needs `uses secrets`"), (_, Type::Text) => hint(pos, m, "use text(...) or \"{value}\""), (Type::Text, Type::User(q)) if q == QUERY => hint(pos, "a question to a database is written out here, in quotes, with values as `{value}`", "that way nobody can slip in a command. For text that your program made itself, there is `sql.raw(text)`"), _ => err(pos, m) }
     }
     fn stmt(&mut self, s: &Stmt, o: &mut String) -> Res<Type> {
         let line = s.pos.line;
@@ -606,12 +630,39 @@ impl Gen {
             t => return err(pos, format!("{t} can't be turned into text yet")) };
         Ok(V { code: format!("ct_{f}_text({})", x.code), ty: Type::Text, place: None, fx: x.fx })
     }
+    /// Text that is written where a question to a database is expected. Every value in it goes its own way.
+    fn query(&mut self, ps: Vec<&Part>, pos: Pos) -> Res<V> {
+        let at = |kind| Expr { pos, kind }; let (mut pieces, mut values, mut now) = (vec![String::new()], vec![], ' ');
+        for p in ps { match p {
+            Part::Lit(s) => { now = inside(s, now); pieces.last_mut().unwrap().push_str(s); }
+            Part::Expr(e) => {
+                if now != ' ' { return hint(e.pos, if "-*".contains(now) { "this value stands in a comment" } else { "this value stands inside quotes" }, if "-*".contains(now) { "take it out of there" } else { "leave out the quotes around it: a value in `{ }` is handed over on its own, whatever is in it" }); }
+                let x = self.value(e, None)?; let x = self.as_value(x, e)?; self.ready.push(Some(x)); values.push(at(Kind::Ready(self.ready.len() - 1))); pieces.push(String::new());
+            }
+        } }
+        let args = [at(Kind::List(pieces.into_iter().map(|s| at(Kind::Text(vec![Part::Lit(s)]))).collect())), at(Kind::List(values))];
+        self.call_fn("std.sql.written", None, &args, None, pos)
+    }
+    fn as_value(&mut self, x: V, e: &Expr) -> Res<V> {
+        let value = Type::User("std.sql.Value".into()); if x.ty == value { return Ok(x); } let mark = self.changed.len();
+        let plain = |t: &Type| Some(match t { Type::Int => "int", Type::Float => "float", Type::Bool => "bool", Type::Text => "text", t if *t == value => "value", _ => return None });
+        let f = match &x.ty {
+            t if plain(t).is_some() => format!("std.sql.of_{}", plain(t).unwrap()),
+            Type::User(n) if self.insts[n].0 == "std.prelude.Option" && plain(&self.insts[n].1[0]).is_some() => format!("std.sql.of_maybe_{}", plain(&self.insts[n].1[0]).unwrap()),
+            Type::User(_) => match self.find_method(&x.ty, "to_sql", e.pos)? { Some(f) if self.funcs[&f].params.len() == 1 && self.funcs[&f].ret == value => f, _ => return hint(e.pos, format!("a database can't hold a value of type {}", x.ty), format!("take out what it needs, or write `fn {}.to_sql(...) -> sql.Value`", x.ty)) },
+            Type::Secret(_) => return hint(e.pos, "a Secret can't go into a database as it is", "a stored password should be hashed; for anything else, `expose` opens it, which needs `uses secrets`"),
+            t => return hint(e.pos, format!("a database can't hold a value of type {t}"), "whole numbers, fractions, text, true and false fit, and an Option of these"),
+        };
+        self.call_fn(&f, Some((x, e, mark)), &[], None, e.pos)
+    }
     fn expr(&mut self, e: &Expr, want: Option<&Type>) -> Res<V> {
         let (pos, line) = (e.pos, e.pos.code());
         Ok(match &e.kind {
             Kind::Int(i) => v(int_lit(*i), Type::Int),
             Kind::Float(f) => v(format!("({f:?})"), Type::Float),
             Kind::Bool(b) => v(b.to_string(), Type::Bool),
+            Kind::Text(_) | Kind::Binary("+", ..) if want.map_or(false, |w| *w == Type::User(QUERY.into())) && written(e).is_some() => return self.query(written(e).unwrap(), pos),
+            Kind::Ready(i) => return Ok(self.ready[*i].take().unwrap()),
             Kind::Text(ps) => {
                 if let [Part::Lit(s)] = &ps[..] { return Ok(lit(format!("CT_T({})", cstr(s)), Type::Text)); }
                 let mut vs = vec![];
@@ -903,7 +954,7 @@ static int one_{id}(void *all, int64_t i) {{ struct all_{id} *x = all; {cr} r = 
         if n == "rt_alone" && self.cur.starts_with("std.") { return self.alone(args, pos); }
         if let (Some((c, ps, ret, eff)), true) = (system(n), self.cur.starts_with("std.")) {
             if args.len() != ps.len() { return err(pos, format!("`{n}` takes {} value(s)", ps.len())); }
-            if !eff.is_empty() { self.need(eff, n, pos)?; self.reach.entry(me).or_default().push((eff.into(), n.into(), line)); }
+            if !eff.is_empty() { self.need(eff, n, pos)?; for one in parts(eff) { self.reach.entry(me.clone()).or_default().push((one.into(), n.into(), line)); } }
             let mut a = vec![]; for (x, t) in args.iter().zip(&ps) { let y = self.value(x, Some(t))?; a.push(self.look(&y)); }
             self.know(&ret); for p in &ps { self.know(p); } self.sys.insert(c);
             let (code, fx) = self.seq(&a, |x| format!("{c}({})", x.join(", "))); return Ok(V { code, ty: ret, place: None, fx: fx || !eff.is_empty() });

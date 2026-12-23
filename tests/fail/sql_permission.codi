@@ -1,0 +1,3 @@
+// expect: `std.sqlite.open` needs permission to read files, but `main` does not declare it
+use std.sqlite
+fn main() -> ! uses io { try sqlite.open("notes.db", fn(db) -> ! { print("{(try db.run("vacuum")).changed}") }) }

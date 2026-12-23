@@ -1,10 +1,12 @@
+<img src="docs/icon.svg" width="96" height="96" alt="Codi's icon: a curly brace, then a play triangle">
+
 # Codi
 
 **One language. Every GoreeCloud surface. Nothing hidden.**
 
 Codi is GoreeCloud's planned default programming language: statically typed, compiled to native code and WebAssembly, with permissions and secrets checked by the compiler.
 
-> **Status: 0.0.17, stage-0 bootstrap compiler.** It runs real programs, but it is not ready for production. The language will change without notice.
+> **Status: 0.0.18, stage-0 bootstrap compiler.** It runs real programs, but it is not ready for production. The language will change without notice.
 
 ```codi
 fn load(path: Text) -> Text! uses fs.read = read_file(path)
@@ -37,6 +39,8 @@ Several tasks can run at once, as in `try tasks.map(files, count)`. The answer i
 Programs can call other computers and serve them, as in `try net.serve(net.on(7070), answer, trouble)`. Connections always close, every wait can have a limit, and calls to other computers are encrypted unless you ask for a plain one. See [Connections](docs/NETWORKING.md).
 
 They can answer a browser, as in `try http.serve(http.on(8080), page, trouble)`, and ask web servers, as in `try http.get("https://example.com/")`. A request that could be read in two ways is refused. See [Web pages and web services](docs/HTTP.md).
+
+They can keep data in a database, as in `try db.run("insert into notes (text) values ({text})")`. What looks like the classic mistake is safe here: the value goes to the database on its own, and text from elsewhere can't become a command. See [Databases in a file](docs/SQLITE.md).
 
 Text can hold any bytes, and turns into numbers and back exactly. See [Text and numbers](docs/TEXT-AND-NUMBERS.md).
 
@@ -84,4 +88,4 @@ Reading and writing files are separate permissions: `fs.read` and `fs.write`. `f
 
 ## License
 
-[Apache-2.0 WITH LLVM-exception](LICENSE). The exception means programs you compile with Codi carry no attribution duty for the embedded runtime. Codi itself is original code with no package dependencies. The compiler, and programs that hash files, also include SHA-256 from [HACL*](third_party/README.md), under the MIT license, whose notice has to be kept.
+[Apache-2.0 WITH LLVM-exception](LICENSE). The exception means programs you compile with Codi carry no attribution duty for the embedded runtime. Codi itself is original code with no package dependencies. The compiler, and programs that hash files, also include SHA-256 from [HACL*](third_party/README.md), under the MIT license, whose notice has to be kept. Codi's icon belongs to GoreeCloud and is not covered by these licenses.

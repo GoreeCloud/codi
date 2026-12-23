@@ -1,0 +1,15 @@
+// Changes a file without a pause, or wants one turn and says how long that took. For `tests/database.py`.
+use std.sqlite
+
+fn main() -> ! uses io, fs, env, clock {
+    let a = args()
+    try sqlite.open(a[0], fn(db) -> ! {
+        let start = clock_ms()
+        if a[1] == "one" {
+            let new = try db.waiting(60000).upgrade(["create table t (x integer) strict; insert into t values (0)"])
+            print("{clock_ms() - start}")
+            return
+        }
+        while clock_ms() - start < 60000 { let r = try db.waiting(60000).run("update t set x = x + 1") }
+    })
+}

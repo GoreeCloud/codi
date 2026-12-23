@@ -1,0 +1,189 @@
+// Databases as the language sees them. `tests/database.py` compares them with other programs and lets them fail.
+use std.sql
+use std.sqlite
+use std.tasks
+
+fn notes[T](work: fn(sqlite.Database) -> T!) -> T! = sqlite.in_memory(fn(db) -> T! {
+    let made = try db.run("create table notes (id integer primary key, text text not null unique, stars real, done integer) strict")
+    return work(db)
+})
+fn why_not[T](work: fn() -> T!) -> Text {
+    let r = work() catch why { return why }
+    return "it worked"
+}
+fn count(db: sqlite.Database) -> Int! = (try (try db.first("select count(*) as n from notes")).or_fail("no row")).int("n")
+
+test "values stay apart from the question" {
+    try notes(fn(db) -> ! {
+        let nasty = "'); drop table notes; -- \" ` ? :a \n ☃"
+        let stars: Option[Float] = Option.None
+        let d = try db.run("insert into notes (text, stars, done) values ({nasty}, {stars}, {1 < 2})")
+        expect d.changed == 1 and d.last_id == 1
+        let r = try (try db.first("select * from notes where text = {nasty} and done = {true}")).or_fail("not found")
+        expect r.columns() == ["id", "text", "stars", "done"] and (try r.text("text")) == nasty and (try r.bool("done"))
+        expect (try r.maybe_float("stars")) == Option.None and why_not(fn() = r.float("stars")) == "`stars` is empty"
+    })
+}
+test "every kind of value comes back as it was" {
+    try sqlite.in_memory(fn(db) -> ! {
+        for n in [0, 1, -1, 9223372036854775807, -9223372036854775807 - 1] { expect (try (try db.rows("select {n} as v"))[0].int("v")) == n }
+        for x in [0.1, -0.0, 1.0e300, 5.0e-324, 2.0] { expect (try (try db.rows("select {x} as v"))[0].float("v")) == x }
+        for t in ["", " ", "grün 🙂", "it's \"so\""] { expect (try (try db.rows("select {t} as v"))[0].text("v")) == t }
+        let raw = try Text.from_bytes([0, 255, 39, 0])
+        expect (try (try db.rows("select {sql.bytes(raw)} as v"))[0].bytes("v")) == raw and (try (try db.rows("select {sql.bytes("")} as v"))[0].bytes("v")) == ""
+        let some: Option[Int] = Option.Some(3)
+        expect (try db.rows("select {some} as v"))[0].values() == [sql.Value.Int(3)] and (try db.rows("select {sql.Value.Null} as v"))[0].values() == [sql.Value.Null]
+        expect why_not(fn() = db.rows("select {raw} as v")) == "this text is not UTF-8, or has a zero byte in it; hand it over with `sql.bytes`"
+        for bad in [[97, 0], [237, 160, 128], [192, 128], [193, 191], [224, 159, 191], [240, 143, 191, 191], [244, 144, 128, 128], [245, 128, 128, 128], [226, 130], [128], [195, 40]] {
+            let t = try Text.from_bytes(bad)
+            expect why_not(fn() = db.rows("select {t} as v")).starts_with("this text is not UTF-8")
+        }
+        for good in [[194, 128], [224, 160, 128], [237, 159, 191], [238, 128, 128], [239, 191, 191], [240, 144, 128, 128], [244, 143, 191, 191], [127]] {
+            let t = try Text.from_bytes(good)
+            expect (try (try db.rows("select {t} as v"))[0].text("v")) == t
+        }
+        expect why_not(fn() = db.rows("select {0.0 / 0.0} as v")) == "a database can't hold NaN"
+    })
+}
+struct Day { year: Int, day: Int }
+fn Day.to_sql(d: Day) -> sql.Value = sql.Value.Int(d.year * 1000 + d.day)
+test "a type of your own" {
+    let d = Day { year: 2026, day: 357 }
+    expect (try sqlite.in_memory(fn(db) = (try db.rows("select {d} + 1 as v"))[0].int("v"))) == 2026358
+}
+test "fields are not converted on the quiet" {
+    let r = sql.row(["i", "f", "t", "b", "x", "x"], [sql.Value.Int(2), sql.Value.Float(2.5), sql.Value.Text("2"), sql.bytes("2"), sql.Value.Null, sql.Value.Null])
+    expect (try r.int("i")) == 2 and (try r.float("i")) == 2.0 and (try r.float("f")) == 2.5 and (try r.text("t")) == "2" and (try r.bytes("b")) == "2"
+    expect why_not(fn() = r.int("t")) == "`t` is not a whole number" and why_not(fn() = r.int("f")) == "`f` is not a whole number" and why_not(fn() = r.text("i")) == "`i` is not text"
+    expect why_not(fn() = r.text("b")) == "`b` is not text" and why_not(fn() = r.bytes("t")) == "`t` does not hold bytes" and why_not(fn() = r.float("t")) == "`t` is not a number"
+    expect why_not(fn() = r.bool("i")) == "`i` is 2, which is neither false (0) nor true (1)" and why_not(fn() = r.int("I")) == "there is no column `I`, only i, f, t, b, x, x"
+    expect why_not(fn() = r.value("x")) == "two columns are named `x`; give one of them another name with `as`"
+    expect why_not(fn() = sql.row(["i"], [sql.Value.Int(9007199254740993)]).float("i")) == "`i` is a whole number that is too large for a Float"
+}
+test "questions put together" {
+    try notes(fn(db) -> ! {
+        for i in 1..6 { let d = try db.run("insert into notes (text, done) values ({"n{i}"}, {i % 2 == 0})") }
+        var q = sql.query("select text from notes where id > {1}")
+        for word in ["n2", "n3"] { q = q.add(" and text != {word}") }
+        let rows = try db.rows(q.add(" order by id desc" + " limit {5}"))
+        expect rows.len == 2 and (try rows[0].text("text")) == "n5" and q.text() == "select text from notes where id > ? and text != ? and text != ?"
+        let table = "notes"
+        expect (try db.rows(sql.raw("select * from {table}"))).len == 5 and q.given().len == 3
+        expect (try db.rows("select '?' as a, \"text\", 'it''s' as c -- why?\n from notes /* \{ */ where id = {3}")).len == 1
+    })
+}
+test "all or nothing" {
+    try notes(fn(db) -> ! {
+        let n = try db.change(fn(t) -> Int! {
+            let a = try t.run("insert into notes (text) values ('a'), ('b')")
+            return a.changed
+        })
+        expect n == 2 and (try count(db)) == 2
+        expect why_not(fn() = db.change(fn(t) -> Int! {
+            let a = try t.run("delete from notes")
+            expect (try count(t)) == 0 and (try count(db)) == 0
+            fail "no, wait"
+        })) == "no, wait"
+        expect (try count(db)) == 2
+        // An error that the work deals with does not undo the rest.
+        try db.change(fn(t) -> ! {
+            let a = try t.run("insert into notes (text) values ('c')")
+            expect why_not(fn() = t.run("insert into notes (text) values ('a')")) == "UNIQUE constraint failed: notes.text"
+        })
+        expect (try count(db)) == 3
+        expect why_not(fn() = db.change(fn(t) = t.change(fn(u) = count(u)))) == "a change can't hold another one" and why_not(fn() = db.change(fn(t) = db.change(fn(u) = count(u)))) == "a change can't hold another one"
+        let kept = try db.change(fn(t) = t)
+        expect why_not(fn() = count(kept)) == "this change is over" and (try count(db)) == 3
+    })
+}
+test "a limit on time ends long work, and undoes it" uses clock {
+    try notes(fn(db) -> ! {
+        let start = clock_ms()
+        let why = why_not(fn() = tasks.within(50, fn() = db.change(fn(t) -> Int! {
+            let a = try t.run("insert into notes (text) values ('a')")
+            return (try t.rows("with recursive c(x) as (select 1 union all select x + 1 from c) select count(*) from c")).len
+        })))
+        expect why == "this took longer than 50 ms" and clock_ms() - start < 2000 and (try count(db)) == 0
+    })
+}
+test "a change that comes too late, or that was given up" uses clock {
+    try notes(fn(db) -> ! {
+        let why = why_not(fn() = tasks.within(30, fn() = db.change(fn(t) -> ! {
+            let a = try t.run("insert into notes (text) values ('a')")
+            let start = clock_ms()
+            while clock_ms() - start < 60 {}
+        })))
+        expect why == "this took longer than 30 ms" and (try count(db)) == 0
+        let given_up = why_not(fn() = db.change(fn(t) -> ! {
+            let a = try t.run("insert into notes (text) values ('a')")
+            expect why_not(fn() = t.run("insert or rollback into notes (text) values ('a')")) == "UNIQUE constraint failed: notes.text"
+            expect why_not(fn() = t.run("insert into notes (text) values ('b')")) == "this change was given up after an earlier error"
+        }))
+        expect given_up == "this change was given up after an earlier error" and (try count(db)) == 0
+        let made = try db.run("create table parts (note integer references notes (id) deferrable initially deferred) strict")
+        expect why_not(fn() = db.run("insert into parts values (5)")) == "FOREIGN KEY constraint failed" and why_not(fn() = db.change(fn(t) = t.run("insert into parts values (5)"))) == "FOREIGN KEY constraint failed"
+        expect (try db.rows("select * from parts")).len == 0
+    })
+}
+test "several tasks take turns" uses clock {
+    try notes(fn(db) -> ! {
+        let all = try tasks.map([1, 2, 3, 4, 5, 6, 7, 8], fn(i) = db.change(fn(t) -> Int! {
+            let before = try count(t)
+            let a = try t.run("insert into notes (text) values ({"{i} a"})")
+            try tasks.sleep(3)
+            let both = try tasks.both(fn() = t.run("insert into notes (text) values ({"{i} b"})"), fn() = t.run("insert into notes (text) values ({"{i} c"})"))
+            return (try count(t)) - before
+        }))
+        expect all == [3, 3, 3, 3, 3, 3, 3, 3] and (try count(db)) == 24
+        // A task inside a change that asks the database from outside of it would wait for ever, so it gives up.
+        let why = why_not(fn() = db.change(fn(t) = tasks.map([1, 2], fn(i) -> Int! {
+            try tasks.sleep(5)
+            return try count(db.waiting(40))
+        })))
+        expect why == "the database is busy: another task has used it for too long" and (try count(db)) == 24
+    })
+}
+test "tables brought up to date" {
+    try sqlite.in_memory(fn(db) -> ! {
+        let one = sql.query("create table a (x integer) strict; insert into a values (1);")
+        expect (try db.upgrade([one])) == 1 and (try db.upgrade([one])) == 0 and (try db.upgrade([one, "alter table a add column y text"])) == 1
+        expect why_not(fn() = db.upgrade([one, one, "create table b (x integer) strict", "create table a (x integer)"])) == "step 4: table a already exists, in `create table a (x integer)`"
+        expect (try db.rows("select name from sqlite_master")).len == 1 and (try (try db.rows("pragma user_version"))[0].int("user_version")) == 2
+        expect why_not(fn() = db.upgrade([one])) == "this database has had 2 steps, but this program only knows 1; a newer version has used it"
+        expect why_not(fn() = db.upgrade([one, one, "insert into a values ({1})"])) == "step 3 can't use values"
+    })
+}
+test "one row after another" {
+    try notes(fn(db) -> ! {
+        try db.each("with recursive c(x) as (select 1 union all select x + 1 from c where x < 5) select x from c", fn(r) -> ! {
+            let x = try r.int("x")
+            let d = try db.run("insert into notes (text) values ({"{x}"})")
+        })
+        expect (try count(db)) == 5
+        expect why_not(fn() = db.each("select id from notes order by id", fn(r) -> ! { if (try r.int("id")) == 3 { fail "enough" } })) == "enough"
+        expect (try db.first("select id from notes where id = {99}")) == Option.None and (try db.rows("select id from notes where id = {99}")) == []
+        expect (try db.run("update notes set done = {true} where id > {2}")).changed == 3 and (try db.run("create index i on notes (done)")).changed == 0
+        expect (try db.run("delete from notes where id = {99}")).changed == 0
+    })
+}
+test "what a program may not say" {
+    try notes(fn(db) -> ! {
+        let begin = "a change is made with `db.change`, not with BEGIN, COMMIT or SAVEPOINT"
+        for q in [sql.query("begin"), "commit", "rollback", "savepoint a"] { expect why_not(fn() = db.run(q)).starts_with(begin) }
+        for q in [sql.query("attach 'x.db' as x"), "attach {"x.db"} as x", "vacuum into 'x.db'", "vacuum into {"x.db"}"] { expect why_not(fn() = db.run(q)).starts_with("a program can't reach other files") }
+        for q in [sql.query("pragma journal_mode = wal"), "pragma synchronous = off", "pragma FOREIGN_KEYS = off", "pragma writable_schema = 1", "pragma trusted_schema(1)", "pragma temp_store_directory = '/tmp'", "pragma mmap_size = 1000"] { expect why_not(fn() = db.run(q)).starts_with("`std.sqlite` sets this PRAGMA itself") }
+        expect (try (try db.rows("pragma foreign_keys"))[0].int("foreign_keys")) == 1 and (try db.rows("pragma integrity_check")).len == 1
+        expect why_not(fn() = db.run("select load_extension('x')")).starts_with("no such function: load_extension") or why_not(fn() = db.run("select load_extension('x')")) == "not authorized"
+        expect why_not(fn() = db.run("select 1; select 2")) == "only one statement at a time; put several that belong together into `db.change`"
+        expect (try db.rows("select 1; -- one\n /* two */ ; ")).len == 1 and why_not(fn() = db.run(" -- nothing")) == "there is nothing to do in this question to the database"
+        expect why_not(fn() = db.run("select ?")) == "write values as `\{value}`, without quotes around them, and not as `?` or `:name`"
+        expect why_not(fn() = db.run("selct 1")) == "near \"selct\": syntax error, in `selct 1`" and why_not(fn() = db.run("select \"nothing\"")).starts_with("no such column: ")
+        let vacuum = try db.run("vacuum")
+    })
+}
+test "a database that is closed" {
+    let kept = try notes(fn(db) = db)
+    expect why_not(fn() = count(kept)) == "this database is closed"
+    let old = try notes(fn(db) -> List[sqlite.Database]! = [kept, db])
+    expect why_not(fn() = count(old[1])) == "this database is closed"
+}

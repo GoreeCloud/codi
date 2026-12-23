@@ -1,0 +1,108 @@
+// Questions to a database, and what comes back. `std.sqlite` uses them.
+
+// What one field can hold. `Bytes` is for anything that is not UTF-8 text.
+pub enum Value { Null, Int(Int), Float(Float), Text(Text), Bytes(Text) }
+pub fn bytes(data: Text) -> Value = Value.Bytes(data)
+
+// Where one is expected, write text in quotes, as in `db.run("delete from notes where id = {id}")`. The database gets `{id}`
+// on its own and never reads it as part of the command, so it can hold anything.
+pub struct Query { pieces: List[Text], values: List[Value] }
+// Keeps a question in a variable: `let q = sql.query("select * from notes where id = {id}")`.
+pub fn query(q: Query) -> Query = q
+// A question from text that your program made itself, such as the name of a table. Never use it with text from somebody else.
+pub fn raw(text: Text) -> Query = Query { pieces: [text], values: [] }
+// One question after another, as one: `q.add(" order by {column}")`.
+pub fn Query.add(q: Query, more: Query) -> Query {
+    var pieces = q.pieces
+    pieces[pieces.len - 1] += more.pieces[0]
+    for i in 1..more.pieces.len { pieces.push(more.pieces[i]) }
+    var values = q.values
+    for v in more.values { values.push(v) }
+    return Query { pieces: pieces, values: values }
+}
+// What the database reads, with `?` for every value.
+pub fn Query.text(q: Query) -> Text = q.pieces.join("?")
+pub fn Query.given(q: Query) -> List[Value] = q.values
+
+// The compiler calls these for text in quotes.
+pub fn written(pieces: List[Text], values: List[Value]) -> Query = Query { pieces: pieces, values: values }
+pub fn of_int(x: Int) -> Value = Value.Int(x)
+pub fn of_float(x: Float) -> Value = Value.Float(x)
+pub fn of_bool(x: Bool) -> Value = Value.Int(if x { 1 } else { 0 })
+pub fn of_text(x: Text) -> Value = Value.Text(x)
+pub fn of_value(x: Value) -> Value = x
+pub fn of_maybe_int(x: Option[Int]) -> Value = match x { Some(v) => of_int(v), None => Value.Null }
+pub fn of_maybe_float(x: Option[Float]) -> Value = match x { Some(v) => of_float(v), None => Value.Null }
+pub fn of_maybe_bool(x: Option[Bool]) -> Value = match x { Some(v) => of_bool(v), None => Value.Null }
+pub fn of_maybe_text(x: Option[Text]) -> Value = match x { Some(v) => of_text(v), None => Value.Null }
+pub fn of_maybe_value(x: Option[Value]) -> Value = x.otherwise(Value.Null)
+
+// One row of an answer. Each value is found by the name of its column.
+pub struct Row { names: List[Text], values: List[Value] }
+pub fn row(names: List[Text], values: List[Value]) -> Row = Row { names: names, values: values }
+pub fn Row.columns(r: Row) -> List[Text] = r.names
+pub fn Row.values(r: Row) -> List[Value] = r.values
+pub fn Row.value(r: Row, name: Text) -> Value! {
+    var found = -1
+    for i in 0..r.names.len {
+        if r.names[i] == name {
+            if found >= 0 { fail "two columns are named `{name}`; give one of them another name with `as`" }
+            found = i
+        }
+    }
+    if found < 0 { fail "there is no column `{name}`, only {r.names.join(", ")}" }
+    return r.values[found]
+}
+// These fail if the field is empty or holds something else. Nothing is converted on the quiet.
+pub fn Row.int(r: Row, name: Text) -> Int! = (try r.maybe_int(name)).or_fail("`{name}` is empty")
+pub fn Row.float(r: Row, name: Text) -> Float! = (try r.maybe_float(name)).or_fail("`{name}` is empty")
+pub fn Row.bool(r: Row, name: Text) -> Bool! = (try r.maybe_bool(name)).or_fail("`{name}` is empty")
+pub fn Row.text(r: Row, name: Text) -> Text! = (try r.maybe_text(name)).or_fail("`{name}` is empty")
+pub fn Row.bytes(r: Row, name: Text) -> Text! = (try r.maybe_bytes(name)).or_fail("`{name}` is empty")
+// The same for fields that may be empty.
+pub fn Row.maybe_int(r: Row, name: Text) -> Option[Int]! {
+    match try r.value(name) {
+        Null => return Option.None
+        Int(v) => return Option.Some(v)
+        _ => fail "`{name}` is not a whole number"
+    }
+}
+// Whole numbers fit too, because a database keeps 2.0 as 2 where that saves space.
+pub fn Row.maybe_float(r: Row, name: Text) -> Option[Float]! {
+    match try r.value(name) {
+        Null => return Option.None
+        Float(v) => return Option.Some(v)
+        Int(v) => {
+            if v > EXACT or v < 0 - EXACT { fail "`{name}` is a whole number that is too large for a Float" }
+            return Option.Some(to_float(v))
+        }
+        _ => fail "`{name}` is not a number"
+    }
+}
+const EXACT = 9007199254740992
+pub fn Row.maybe_bool(r: Row, name: Text) -> Option[Bool]! {
+    match try r.maybe_int(name) {
+        None => return Option.None
+        Some(v) => {
+            if v != 0 and v != 1 { fail "`{name}` is {v}, which is neither false (0) nor true (1)" }
+            return Option.Some(v == 1)
+        }
+    }
+}
+pub fn Row.maybe_text(r: Row, name: Text) -> Option[Text]! {
+    match try r.value(name) {
+        Null => return Option.None
+        Text(v) => return Option.Some(v)
+        _ => fail "`{name}` is not text"
+    }
+}
+pub fn Row.maybe_bytes(r: Row, name: Text) -> Option[Text]! {
+    match try r.value(name) {
+        Null => return Option.None
+        Bytes(v) => return Option.Some(v)
+        _ => fail "`{name}` does not hold bytes"
+    }
+}
+
+// What a command did: how many rows it changed, and the number of the row that was added last.
+pub struct Done { pub changed: Int, pub last_id: Int }

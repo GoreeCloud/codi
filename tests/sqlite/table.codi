@@ -1,0 +1,64 @@
+// Does what `tests/database.py` says, line by line, and prints what comes back. Numbers are written in full.
+// Argument: the file. Input lines: `set KEY KIND VALUE`, `get KEY`, `drop KEY`, `all`, `copy PATH`, `fail KEY`. Texts are encoded.
+use std.http
+use std.sql
+use std.sqlite
+
+fn shown(v: sql.Value) -> Text = match v {
+    Null => "null"
+    Int(i) => "int {i}"
+    Float(f) => "float {f}"
+    Text(t) => "text {http.encode(t)}"
+    Bytes(b) => "bytes {http.encode(b)}"
+}
+fn read_value(kind: Text, t: Text) -> sql.Value! {
+    if kind == "int" { return sql.Value.Int(try t.parse_int()) }
+    if kind == "float" { return sql.Value.Float(try t.parse_float()) }
+    if kind == "text" { return sql.Value.Text(try http.decode(t)) }
+    if kind == "bytes" { return sql.bytes(try http.decode(t)) }
+    return sql.Value.Null
+}
+fn step(db: sqlite.Database, line: Text) -> Text! uses fs.write {
+    let p = line.split(" ")
+    if p[0] == "set" {
+        let v = try read_value(p[2], p[3])
+        let d = try db.run("insert into t (k, v) values ({p[1]}, {v}) on conflict (k) do update set v = excluded.v")
+        return "{d.changed}"
+    }
+    if p[0] == "get" {
+        return match try db.first("select v, typeof(v) as kind, case when typeof(v) in ('text', 'blob') then length(v) end as n from t where k = {p[1]}") {
+            Some(r) => "{shown(try r.value("v"))} {try r.text("kind")} {shown(try r.value("n"))}"
+            None => "none"
+        }
+    }
+    if p[0] == "drop" { return "{(try db.run("delete from t where k = {p[1]}")).changed}" }
+    if p[0] == "all" {
+        var out: List[Text] = []
+        try db.each("select k, v from t order by k", fn(r) -> ! {})
+        for r in try db.rows("select k, v from t order by typeof(v), v, k") { out.push("{try r.text("k")}={shown(try r.value("v"))}") }
+        return out.join(";")
+    }
+    if p[0] == "copy" {
+        try db.copy_to(p[1])
+        return "copied"
+    }
+    if p[0] == "fail" {
+        try db.change(fn(t) -> ! {
+            let a = try t.run("delete from t")
+            let b = try t.run("insert into t values ({p[1]}, {1})")
+            fail "undone"
+        })
+    }
+    return "?"
+}
+fn main() -> ! uses io, fs, env {
+    try sqlite.open(args()[0], fn(db) -> ! {
+        let new = try db.upgrade(["create table t (k text primary key, v)"])
+        while true {
+            match read_line() {
+                Some(line) => print(step(db, line) catch why { "error: {why}" })
+                None => return
+            }
+        }
+    })
+}

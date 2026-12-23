@@ -58,6 +58,8 @@ pub enum Kind {
     Var(Box<Expr>),
     /// Calls the function that an expression gives, as in `make(5)(1)` or `steps[0](x)`.
     Apply(Box<Expr>, Vec<Expr>),
+    /// Only the checker makes this: a value that it has already looked at, by number.
+    Ready(usize),
     /// A function without a name. `short`: the body is one expression, whose value is the result.
     Lambda { params: Vec<LambdaParam>, ret: Option<Type>, body: Vec<Stmt>, short: bool },
 }

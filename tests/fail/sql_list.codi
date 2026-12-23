@@ -1,0 +1,5 @@
+// expect: a database can't hold a value of type List[Int]
+use std.sqlite
+fn main() -> ! {
+    let r = try sqlite.in_memory(fn(db) = db.run("insert into numbers values ({[1, 2]})"))
+}
