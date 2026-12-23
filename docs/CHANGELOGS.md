@@ -1,6 +1,14 @@
 # Changelogs
 
-## Unreleased: 0.0.10, 2026-12-22
+## Unreleased: 0.0.11, 2026-12-22
+
+- Kotlin: `codi build <file> --library --kotlin com.example.greet` also writes a Kotlin file with ordinary classes and functions.
+- Android: `--target android` builds the library for ARM and Intel processors, for Android 7.0 and later.
+- On Android, what a library prints goes to the system log.
+- Codi itself now builds and runs on 64-bit ARM Linux. Before, it failed while linking.
+- Fixed: two parameters such as `a_b` and `aB` got the same name in TypeScript.
+
+## 0.0.10, not released, 2026-12-22
 
 - Web libraries: `codi build <file> --library --target web` makes a `.wasm` file, a `.mjs` file and types for TypeScript. They work in browsers and in Node.
 - `read_line()` and `read_input()` work in web builds. `runCodi` has an `input` option, and `node app.mjs` reads what is typed or piped in.

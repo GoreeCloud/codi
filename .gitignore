@@ -3,3 +3,4 @@ target/
 *.mjs
 !runtime/*.mjs
 !tests/library/*.mjs
+__pycache__/

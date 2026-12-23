@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Builds Codi libraries and calls them from C, C++, Python, JavaScript, TypeScript and a web page. Usage: tests/library.py"""
+"""Builds Codi libraries and calls them from C, C++, Python, JavaScript, TypeScript, Kotlin and a web page. Usage: tests/library.py"""
 import ctypes as c, hashlib, http.server, json, os, re, shutil, subprocess, sys, tempfile, threading
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent)); from kotlin_here import kotlin_compiler, runtime
 ROOT = Path(__file__).resolve().parent.parent; CODI = ROOT / 'target/release/codi'; SRC = 'tests/library/notes.codi'
 done = bad = 0
 def ok(good, what, more=''):
@@ -9,7 +10,7 @@ def ok(good, what, more=''):
     done += 1
     if not good: bad += 1; print(f'FAIL  {what}\n{str(more)[:1500]}')
 def run(*a, **env):
-    try: return subprocess.run([str(x) for x in a], cwd=ROOT, capture_output=True, text=True, timeout=120, env={**os.environ, **env})
+    try: return subprocess.run([str(x) for x in a], cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120, env={**os.environ, **env})
     except subprocess.TimeoutExpired: return subprocess.CompletedProcess(a, 99, '', 'no answer after 120 seconds')
 def build(to, src=SRC, *more, **env): r = run(CODI, 'build', src, '--library', '-o', to, *more, **env); ok(r.returncode == 0, f'builds {src}', r); return r
 
@@ -82,6 +83,49 @@ console.log(JSON.stringify({ ...r, live, size, forgotten, left: Number(x.notes_b
     x, y = t / 'wx', t / 'wy'; build(x, SRC, '--target', 'web'); build(y, SRC, '--target', 'web'); ok(all((x / n).read_bytes() == (y / n).read_bytes() for n in ('notes.wasm', 'notes.mjs', 'notes.d.mts')), 'building twice gives the same web files')
     for n, s, w_ in (('a.codi', 'struct D { n: Int }\nexport fn D.constructor(d: D) -> Int = d.n\n', 'which every object already has'), ('b.codi', 'export fn a_b() {}\nexport fn aB() {}\n', 'would both be `a_b` in C'), ('c.codi', 'export fn _a1() {}\nexport fn b__c() {}\nexport fn b_c() {}\n', 'would both be `bC` in JavaScript')):
         (t / n).write_text(s); r = run(CODI, 'build', t / n, '--library', '--target', 'web', '-o', t / 'no'); ok(r.returncode == 1 and w_ in r.stderr and 'help:' in r.stderr, f'refused: {w_}', r)
+
+    # Kotlin on a Java machine. tests/android.py runs the same program on Android.
+    jenv = {'JAVA_TOOL_OPTIONS': '', '_JAVA_OPTIONS': ''}; kotlinc = kotlin_compiler()
+    if kotlinc and shutil.which('java'):
+        def kotlin(jar, *a): return run(*kotlinc, '-include-runtime' if len(kotlinc) == 1 else '-no-reflect', '-d', jar, *a, **jenv)
+        def java(d, jar, *a): return run('java', '-Xcheck:jni', f'-XX:ErrorFile={t}/crash.log', f'-Djava.library.path={d}', '-cp', os.pathsep.join([str(jar), *runtime(kotlinc)]), *a, **jenv)
+        k = t / 'kt'; build(k, SRC, '--kotlin', 'com.example.my_notes', '--check-memory'); r = kotlin(t / 'strict.jar', '-Werror', '-Xexplicit-api=strict', k / 'Notes.kt'); ok(r.returncode == 0, 'Kotlin: compiles without warnings in strict mode', r)
+        r = kotlin(t / 'use.jar', k / 'Notes.kt', 'tests/library/Use.kt'); ok(r.returncode == 0, 'Kotlin: the test program compiles', r); r = run('gcc', '-shared', '-fPIC', 'tests/library/probe.c', '-L', k, '-lnotes', '-Wl,-rpath,$ORIGIN', '-o', k / 'libprobe.so'); ok(r.returncode == 0, 'Kotlin: the probe links', r)
+        r = java(k, t / 'use.jar', 'UseKt', t); ok(re.search(r'^(\d+) checks in Kotlin, 0 failed$', r.stdout, re.M) and 'WARNING' not in r.stdout + r.stderr and 'one\ntwo grün🙂\n' in r.stdout, 'Kotlin: ' + next((l for l in r.stdout.split('\n') if 'checks in' in l), 'no answer'), r)
+        if '-v' in sys.argv: print(r.stdout)
+        # What must not compile, one at a time.
+        for what, code, why in (('text for a number', 'Notes.add("1", 2)', 'type mismatch'), ('a mood for a book', 'Book.new("a").joined(Book.new("b").mood())', 'type mismatch'), ('a function that is not there', 'Notes.missing()', 'unresolved reference'), ('a method without its value', 'Book.size()', 'unresolved reference'), ('the way in', 'NotesNative.c_nothing(arrayOfNulls(1))', 'private in file')):
+            (t / 'Wrong.kt').write_text(f'import com.example.my_notes.*\nfun wrong() {{ {code} }}\n'); r = kotlin(t / 'wrong.jar', k / 'Notes.kt', t / 'Wrong.kt'); ok(r.returncode and why in r.stderr, f'Kotlin refuses {what}', r)
+        # Names that Kotlin or Java keep for themselves, and types that are called like Kotlin's own.
+        (t / 'odd.codi').write_text('''struct String { n: Int }
+struct Long { t: Text }
+struct Any { x: Float, on: Bool }
+struct Odd { s: String }
+export fn String.new(n: Int) -> String = String { n: n }
+export fn String.to_string(s: String) -> Text = "<{s.n}>"
+export fn String.equals(s: String, other: String) -> Bool = s.n == other.n
+export fn Long.new(text: Text) -> Long = Long { t: text }
+export fn Long.show(l: Long, string: String, any: Any) -> Text = "{l.t} {string.n} {any.x} {any.on}"
+export fn Any.new(x: Float, on: Bool) -> Any = Any { x: x, on: on }
+export fn Odd.new(s: String) -> Odd = Odd { s: s }
+export fn Odd.held(o: Odd) -> String = o.s
+export fn when(object: Int, kotlin: Int, why: Int, a_b: Int, aB: Int) -> Int = object * 10000 + kotlin * 1000 + why * 100 + a_b * 10 + aB
+export fn bytes(text: Text, native: Text) -> Text = text + native
+export fn to_string() -> Text = "all of it"
+'''); o = t / 'odd'; build(o, t / 'odd.codi', '--kotlin', 'odd')
+        (t / 'OddUse.kt').write_text('''import odd.OddLibrary
+fun main() { val s = odd.String.new(7); println("$s ${s.equals(odd.String.new(7))} ${odd.Long.new("t").show(s, odd.Any.new(1.5, true))} ${odd.Odd.new(s).held()} ${OddLibrary.`when`(`object` = 1, kotlin_ = 2, 3, 4, 5)} ${OddLibrary.bytes("a", "b")} $OddLibrary") }
+'''); r = kotlin(t / 'odd.jar', '-Werror', o / 'OddLibrary.kt', t / 'OddUse.kt'); ok(r.returncode == 0, 'Kotlin: unusual names compile', r); r = java(o, t / 'odd.jar', 'OddUseKt'); ok(r.stdout == '<7> true t 7 1.5 true <7> 12345 ab all of it\n', 'Kotlin: unusual names work', r)
+        # A Kotlin file next to a library that was built from other code.
+        (t / 'odd.codi').write_text((t / 'odd.codi').read_text().replace('x: Float, on: Bool) ->', 'x: Float, on: Int) ->').replace('on: on', 'on: on == 1')); build(t / 'odd2', t / 'odd.codi', '--kotlin', 'odd'); r = java(t / 'odd2', t / 'odd.jar', 'OddUseKt'); ok(r.returncode and 'OddLibrary.kt and libodd.so come from different builds' in r.stderr, 'Kotlin: files from different builds are noticed', r)
+        x, y = t / 'kx', t / 'ky'; build(x, SRC, '--kotlin', 'a.b'); build(y, SRC, '--kotlin', 'a.b'); ok(all((x / n).read_bytes() == (y / n).read_bytes() for n in ('libnotes.so', 'Notes.kt')), 'building twice gives the same Kotlin files')
+    else: print('skip  Kotlin: no compiler or no Java here')
+    for n, s, more, w_ in (('k.codi', 'struct D { n: Int }\nexport fn D.close(d: D) -> Int = d.n\n', ['--kotlin', 'a.b'], 'would be `close` in Kotlin'), ('k.codi', 'export fn to_string() -> Int = 1\n', ['--kotlin', 'a.b'], 'would be `toString` in Kotlin'), ('k.codi', 'struct CodiException { n: Int }\nexport fn f(e: CodiException) {}\n', ['--kotlin', 'a.b'], 'a name that the Kotlin file needs'), ('k.codi', 'export fn f() {}\n', ['--kotlin', 'com.new.x'], "`com.new.x` can't be the name of a Kotlin package"), ('k.codi', 'export fn f() {}\n', ['--kotlin', 'a..b'], "can't be the name of a Kotlin package")):
+        (t / n).write_text(s); r = run(CODI, 'build', t / n, '--library', *more, '-o', t / 'no'); ok(r.returncode == 1 and w_ in r.stderr and 'help:' in r.stderr, f'refused: {w_}', r)
+    (t / 'k.codi').write_text('export fn f() {}\nfn main() {}\n')
+    for more, w_ in ((['--library', '--target', 'web', '--kotlin', 'a.b'], '`--kotlin` goes with `--library`, for native or android'), (['--library', '--kotlin'], '`--kotlin` needs the name of a package'), (['--target', 'android'], '`--target android` goes with `--library`')):
+        r = run(CODI, 'build', t / 'k.codi', *more, *([] if more[-1] == '--kotlin' else ['-o', t / 'no'])); ok(r.returncode == 2 and w_ in r.stderr, f'refused: {w_}', r)
+    r = run(CODI, 'build', t / 'k.codi', '--library', '--target', 'android', '-o', t / 'no', ANDROID_NDK_HOME='', ANDROID_NDK_ROOT='', ANDROID_NDK='', ANDROID_HOME='', ANDROID_SDK_ROOT='', HOME=str(t)); ok(r.returncode == 2 and "can't find the Android NDK" in r.stderr and 'help:' in r.stderr, 'says how to get the NDK', r)
 
     # A function that needs much stack for each call must hit the edge of memory, not the program's own data.
     f = [f'n{i}' for i in range(80)]; p = t / 'wide.codi'

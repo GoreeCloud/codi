@@ -1,6 +1,6 @@
 # Implemented features
 
-Evidence: `tests/run.sh`, run on Linux x86-64 on 2026-12-22.
+Evidence: `tests/run.sh`, run on Linux x86-64 and 64-bit ARM on 2026-12-22. `tests/android.py` runs on Android in hosted tests.
 
 | Area | What works | Evidence |
 | --- | --- | --- |
@@ -14,7 +14,7 @@ Evidence: `tests/run.sh`, run on Linux x86-64 on 2026-12-22.
 | Modules | Several files, private by default, loops between modules reported | `tests/modules/`, `tests/fail/module_*.codi` |
 | Generics | Checked where they are written; each use becomes its own fast code | `tests/generics.codi`, `tests/fail/generic_*.codi` |
 | Collections | Option, Map and Set, plus sorting by any rule, searching and changing lists | `std/prelude.codi`, `tests/generics.codi` |
-| Libraries | C, C++, Python, JavaScript and TypeScript can call `export fn`; mistakes come back as errors; safe from any thread | `tests/library.py`, `tests/fail/export_*.codi` |
+| Libraries | C, C++, Python, JavaScript, TypeScript and Kotlin can call `export fn`; mistakes come back as errors; safe from any thread | `tests/library.py`, `tests/android.py`, `tests/fail/export_*.codi` |
 | Packages | Folders pinned by hash, with permissions that need agreement; repeatable builds; no network | `tests/packages.py` |
 | Interfaces | Promised by a type, checked there, and asked for by generic code; permissions included | `tests/interfaces/`, `tests/fail/if_*.codi`, `tests/fuzz.py` |
 | Functions as values | Written in place or named; they copy what they use, and can't hide a permission | `tests/closures.codi`, `tests/fail/fn_*.codi`, `tests/fuzz.py` |
@@ -31,7 +31,7 @@ Evidence: `tests/run.sh`, run on Linux x86-64 on 2026-12-22.
 - A program that stops on an error, such as overflow, exits without releasing memory first. The system reclaims it.
 - Packages are folders on this computer. Nothing is downloaded, and there is no choosing between versions.
 - No concurrency or networking. Other languages can call Codi, but Codi can't call them.
-- Libraries are tested on Linux x86-64, Node 22 and Chrome only. Very deep recursion in a native one ends the whole program.
+- Libraries are tested on Linux, Node 22, Chrome, desktop Java and Android in an emulator only. No real phone has run one yet. Very deep recursion in a native one ends the whole program.
 - File permissions cover all files. They can't be limited to one folder.
 - `std.files` does not work on the web target, and has only been tested on Linux.
 - `codi test` runs the tests in the file it is given, not in the modules that file uses.

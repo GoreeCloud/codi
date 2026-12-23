@@ -1,6 +1,6 @@
 # Calling Codi from other languages
 
-Codi code can be built as a library, for C and every language that can call C, or for web pages and Node.
+Codi code can be built as a library, for C and every language that can call C, for web pages and Node, or for Android apps and other Kotlin programs.
 
 `greet.codi`:
 
@@ -81,6 +81,40 @@ This prints `Hello Ada, visit 1` and `a guest needs a name`.
 - `load` finds the `.wasm` file beside the `.mjs` file. You can also pass an address, bytes or a `Response`, and then options: `print` receives what Codi prints, and `input` is what it reads as typed input.
 - A page with a content security policy needs `'wasm-unsafe-eval'` in `script-src`.
 
+## From Kotlin and Android
+
+```sh
+codi build greet.codi --library --target android --kotlin com.example.greet -o out
+```
+
+This makes `Greet.kt`, `greet.h`, and `libgreet.so` for ARM phones and Intel emulators. It needs Google's NDK, which Android Studio's SDK Manager installs. Copy `Greet.kt` into your Kotlin sources and the folder `jniLibs` into `src/main`.
+
+```kotlin
+import com.example.greet.CodiException
+import com.example.greet.Guest
+
+fun main() {
+    Guest.new("Ada").use { println(it.welcome()) }
+    try {
+        Guest.new(" ")
+    } catch (e: CodiException) {
+        println(e.message)
+    }
+}
+```
+
+This prints `Hello Ada, visit 1` and `a guest needs a name`.
+
+- `Int`, `Float`, `Bool` and `Text` become `Long`, `Double`, `Boolean` and `String`. Your own types become classes.
+- A function whose first parameter is its own type becomes a method. `Guest.new` belongs to the class. Other functions belong to an object named after the file, such as `Greet.hello()`.
+- A failure is thrown as a `CodiException`. Its `stopped` is true if the code ran into a mistake.
+- `close` gives the memory back at once, and `use` calls it for you. If you forget, it is given back some time later, when another object is made. Using an object after `close` is an `IllegalStateException`.
+- Objects can be shared between threads. All calls into one library take turns, so keep long ones away from the thread that draws the screen.
+- On Android, what Codi prints goes to the system log, with the library's name as its tag.
+- `Greet.kt` and `libgreet.so` have to come from the same build. If they don't, the first call says so.
+- Give each library a package of its own.
+- Leave out `--target android` to make a library for Java on this computer. Java finds it with `-Djava.library.path=out`.
+
 ## What can be exported
 
 - `export fn` lets other languages call a function in the main file. Everything else stays out of sight.
@@ -111,9 +145,10 @@ In C, every function returns one of three codes. `error` says why, unless you pa
 
 ## Limits
 
-- Tested on Linux x86-64 with C, C++ and Python, and on the web with Node 22 and Chrome. Firefox, Safari and Android are untested.
+- Tested on Linux with C, C++, Python and Kotlin, on the web with Node 22 and Chrome, and on Android 7 and 16 in an emulator. No real phone, Firefox or Safari has been tested yet.
+- Android libraries are made for 64-bit processors only, and need Android 7.0 or later.
 - Web libraries can't use files.
-- Very deep recursion ends the whole program, because the system stops it. On the web it comes back as an error.
+- Very deep recursion ends the whole program, because the system stops it. Threads on Android have less room than the main one. On the web it comes back as an error.
 - In C, using a pointer after releasing it, or releasing it twice, is a mistake that Codi can't catch.
 - What a library looks like from outside may still change until Codi 1.0. Always use files from the same build together.
 - Codi can't call C code yet.

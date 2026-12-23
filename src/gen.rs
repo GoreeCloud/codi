@@ -85,7 +85,7 @@ pub fn ctype(t: &Type) -> String {
 }
 pub fn int_lit(i: i64) -> String { if i == i64::MIN { "INT64_MIN".into() } else { format!("INT64_C({i})").replace("INT64_C(-", "(-INT64_C(") + if i < 0 { ")" } else { "" } } }
 
-pub fn compile(mods: &[Module], tests: bool, library: Option<&str>) -> Result<Output, Vec<Error>> {
+pub fn compile(mods: &[Module], tests: bool, library: Option<&crate::library::Lib>) -> Result<Output, Vec<Error>> {
     let mut g = Gen::default();
     let mut errs = vec![];
     if let Err(e) = g.declare(mods) { return Err(vec![e]); }
@@ -131,7 +131,7 @@ pub fn compile(mods: &[Module], tests: bool, library: Option<&str>) -> Result<Ou
     let sys = if g.sys.is_empty() { String::new() } else { g.sys.iter().map(|s| format!("#define CT_USE_{s}\n")).collect::<String>() + include_str!("../runtime/codi_sys.h") };
     let types = match g.emit_types() { Ok(t) => t, Err(e) => return Err(vec![e]) };
     let files: Vec<String> = mods.iter().map(|m| cstr(&m.file)).collect();
-    Ok(Output { faces, c: format!("{}#define CT_FILES {}\n{}\n{types}\n{sys}\n{protos}\n{bodies}\n{entry}", if library.is_some() { "#define CT_LIBRARY\n" } else { "" }, files.join(", "), include_str!("../runtime/codi_rt.h")), sha: g.sys.contains("rt_sha256"), gen: g, tests: ntests })
+    Ok(Output { faces, c: format!("{}#define CT_FILES {}\n{}\n{types}\n{sys}\n{protos}\n{bodies}\n{entry}", library.map_or(String::new(), |l| format!("#define CT_LIBRARY \"{}\"\n", l.name)), files.join(", "), include_str!("../runtime/codi_rt.h")), sha: g.sys.contains("rt_sha256"), gen: g, tests: ntests })
 }
 
 pub const BUILTINS: &[&str] = &["print", "print_error", "clock_ms", "read_file", "write_file", "sqrt", "to_float", "to_int", "text", "secret", "expose", "wrap_add", "wrap_mul"];
