@@ -74,7 +74,7 @@ impl<'a> Parser<'a> {
                 let uses = self.uses()?;
                 g.funcs.push(Func { name, pos, generics: vec![], params: vec![], ret: Type::Fallible(Box::new(Type::Nothing)), uses, body: self.block()?, is_test: true, public: false });
             } else if self.eat("struct") {
-                let name = self.type_name()?; let generics = self.generics()?;
+                let name = self.type_name()?; let generics = self.generics()?; let promises = self.promises()?;
                 self.want("{", "to open the struct")?;
                 let mut f = vec![];
                 loop {
@@ -84,9 +84,9 @@ impl<'a> Parser<'a> {
                     f.push(Field { name: n, ty: self.ty()?, public });
                     self.eat(",");
                 }
-                g.types.push(TypeDef { name, pos, generics, shape: Shape::Struct(f), public });
+                g.types.push(TypeDef { name, pos, generics, promises, shape: Shape::Struct(f), public });
             } else if self.eat("enum") {
-                let name = self.type_name()?; let generics = self.generics()?;
+                let name = self.type_name()?; let generics = self.generics()?; let promises = self.promises()?;
                 self.want("{", "to open the enum")?;
                 let mut v = vec![];
                 loop {
@@ -98,15 +98,47 @@ impl<'a> Parser<'a> {
                     self.eat(",");
                 }
                 if v.is_empty() { return err(pos, format!("enum `{name}` has no variants")); }
-                g.types.push(TypeDef { name, pos, generics, shape: Shape::Enum(v), public });
+                g.types.push(TypeDef { name, pos, generics, promises, shape: Shape::Enum(v), public });
+            } else if matches!((self.peek(), self.t.get(self.i + 1)), (Tok::Id(s), Some((Tok::Id(_), _))) if s == "interface") {
+                self.next(); let name = self.type_name()?; if self.is("[") { return hint(self.pos(), "an interface can't have type parameters yet", "write the real types in its functions"); }
+                self.want("{", "to open the interface")?; let mut funcs = vec![];
+                loop { self.nl(); if self.eat("}") { break; } funcs.push(self.asked(&name)?); }
+                if funcs.is_empty() { return hint(pos, format!("the interface `{name}` asks for nothing"), "list what a type has to be able to do, as in `fn area(self) -> Float`"); }
+                g.interfaces.push(Interface { name, pos, funcs, public });
             } else if self.eat("const") {
                 let n = self.ident("a constant name")?; self.want("=", "and a value")?;
                 g.consts.push((n, self.expr()?, pos, public));
             } else {
-                return hint(pos, format!("expected a declaration, found {}", self.show()), "top-level code starts with use, pub, fn, struct, enum, const or test");
+                return hint(pos, format!("expected a declaration, found {}", self.show()), "top-level code starts with use, pub, fn, struct, enum, interface, const or test");
             }
             self.end_line()?;
         }
+    }
+    /// `: Shape + Show` after the name of a type.
+    fn promises(&mut self) -> Res<Vec<(String, Pos)>> { let mut v = vec![]; if self.eat(":") { loop { let p = self.pos(); v.push((self.interface_name()?, p)); if !self.eat("+") { break; } } } Ok(v) }
+    /// The name of an interface, with its module where needed.
+    fn interface_name(&mut self) -> Res<String> {
+        if let (Tok::Id(m), Some((Tok::Sym("."), _))) = (self.peek().clone(), self.t.get(self.i + 1)) { if !upper(&m) { let m = self.ident("a module name")?; self.next(); return Ok(format!("{m}.{}", self.type_name()?)); } }
+        self.type_name()
+    }
+    /// One line of an interface: `fn area(self) -> Float`.
+    fn asked(&mut self, of: &str) -> Res<Func> {
+        let pos = self.pos(); self.want("fn", "to say what a type has to be able to do")?;
+        let name = self.lower_ident("a function name")?;
+        if self.is("[") { return hint(self.pos(), "a function in an interface can't have type parameters", "write the real types"); }
+        self.want("(", "after the function name")?;
+        let var = self.eat("var"); let p = self.pos();
+        if !matches!(self.peek(), Tok::Id(s) if s == "self") { return hint(p, format!("the first parameter of `{name}` has to be `self`"), format!("write `fn {name}(self)`; `self` is the value itself")); }
+        self.next(); let me = || Type::User("Self".into()); let mut params = vec![Param { name: "self".into(), ty: me(), pos: p, var }];
+        while self.eat(",") {
+            if self.is(")") { break; }
+            let var = self.eat("var"); let p = self.pos(); let n = self.lower_ident("a parameter name")?; self.want(":", "and a type after the parameter name")?;
+            params.push(Param { name: n, ty: self.ty()?, pos: p, var });
+        }
+        self.want(")", "to close the parameters")?;
+        let ret = self.result()?.unwrap_or(Type::Nothing); let uses = self.uses()?;
+        if self.is("=") || self.is("{") { return hint(self.pos(), "an interface only says what a type has to be able to do", format!("write the body with each type that promises `{of}`, as in `fn Circle.{name}(...)`")); }
+        Ok(Func { name, pos, generics: vec![], params, ret, uses, body: vec![], is_test: false, public: true })
     }
     fn end_line(&self) -> Res<()> { if matches!(self.peek(), Tok::Nl | Tok::Eof) { Ok(()) } else { err(self.pos(), format!("expected a new line, found {}", self.show())) } }
     /// `[T, K: Key, V: Order + Show]`
@@ -116,7 +148,7 @@ impl<'a> Parser<'a> {
         while !self.is("]") {
             let p = self.pos(); let n = self.type_name()?; let mut c = vec![];
             if g.iter().any(|x| x.0 == n) { return err(p, format!("`{n}` is listed twice")); }
-            if self.eat(":") { loop { let p = self.pos(); c.push((self.type_name()?, p)); if !self.eat("+") { break; } } }
+            if self.eat(":") { loop { let p = self.pos(); c.push((self.interface_name()?, p)); if !self.eat("+") { break; } } }
             g.push((n, c)); if !self.eat(",") { break; }
         }
         if g.is_empty() { return err(self.pos(), "name at least one type, as in [T]"); }

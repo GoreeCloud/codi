@@ -1,0 +1,3 @@
+// expect: `Key` can't be promised
+struct C: Key { r: Int }
+fn main() {}

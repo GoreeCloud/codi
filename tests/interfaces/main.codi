@@ -1,0 +1,102 @@
+use shapes.base
+
+interface Named { fn name(self) -> Text }
+interface Tank {
+    fn fill(var self, by: Int)
+    fn level(self) -> Int
+}
+interface Source { fn load(self, path: Text) -> Text! uses fs.read }
+
+struct Circle: base.Shape + Named { r: Float }
+fn Circle.area(c: Circle) -> Float = c.r * c.r * 3.0
+fn Circle.title(c: Circle) -> Text = "circle"
+fn Circle.bigger(c: Circle, other: Circle) -> Bool = c.r > other.r
+fn Circle.name(c: Circle) -> Text = "c{to_int(c.r)}"
+
+// The type's own functions stay private to it unless it promises them.
+struct Pair[A: base.Shape, B: base.Shape]: base.Shape { a: A, b: B }
+fn Pair.area[A: base.Shape, B: base.Shape](p: Pair[A, B]) -> Float = p.a.area() + p.b.area()
+fn Pair.title[A: base.Shape, B: base.Shape](p: Pair[A, B]) -> Text = "{p.a.title()}+{p.b.title()}"
+fn Pair.bigger[A: base.Shape, B: base.Shape](p: Pair[A, B], other: Pair[A, B]) -> Bool = p.area() > other.area()
+
+struct Barrel: Tank { water: Int, log: List[Int] }
+fn Barrel.fill(var b: Barrel, by: Int) {
+    b.water += by
+    b.log.push(b.water)
+}
+fn Barrel.level(b: Barrel) -> Int = b.water
+fn fill_all[T: Tank](var tanks: List[T], by: Int) { for i in 0..tanks.len { tanks[i].fill(by * (i + 1)) } }
+
+struct Disk: Source { folder: Text }
+struct Fixed: Source { words: Text }
+fn Disk.load(d: Disk, path: Text) -> Text! uses fs.read = read_file(d.folder + path)
+fn Fixed.load(f: Fixed, path: Text) -> Text! {
+    if path == "" { fail "no path" }
+    return f.words + path
+}
+fn first_line[S: Source](s: S, path: Text) -> Text! uses fs.read = (try s.load(path)).split("\n")[0]
+
+struct Version: Order + Show { major: Int, minor: Int, note: Text }
+fn Version.before(v: Version, other: Version) -> Bool = v.major < other.major or v.major == other.major and v.minor < other.minor
+fn Version.show(v: Version) -> Text = "v{v.major}.{v.minor}"
+fn v(major: Int, minor: Int) -> Version = Version { major: major, minor: minor, note: "made for {major}" }
+
+enum Level: Show + Order { Low, Mid(Text), High }
+fn Level.rank(l: Level) -> Int = match l { Low => 0, Mid(_) => 1, High => 2 }
+fn Level.before(l: Level, other: Level) -> Bool = l.rank() < other.rank()
+fn Level.show(l: Level) -> Text = match l { Low => "low", Mid(t) => "mid {t}", High => "high" }
+
+struct Tagged[T: Show]: Show { value: T }
+fn Tagged.show[T: Show](t: Tagged[T]) -> Text = "<{t.value}>"
+
+fn words[T: Show](l: List[T]) -> Text = l.map(fn(x) = "{x}").join(" ")
+fn largest[T: Order](l: List[T]) -> T? {
+    var best = l.first()
+    for x in l { if best.map(fn(b) = b < x).otherwise(false) { best = Option.Some(x) } }
+    return best
+}
+fn label[T: base.Shape + Named](x: T) -> Text = "{x.name()} {base.describe(x)}"
+
+// A plain function keeps its meaning, even for a type with its own function of that name.
+struct Dog { n: Int }
+fn Dog.speak(d: Dog) -> Text = "woof"
+fn speak[T](x: T) -> Text = "generic"
+fn talk[T](x: T) -> Text = x.speak()
+
+test "generic code asks a type for its functions" {
+    let l = [Circle { r: 1.0 }, Circle { r: 3.0 }, Circle { r: 2.0 }]
+    expect base.total(l) == 42.0 and base.biggest(l).map(fn(c) = c.r) == Option.Some(3.0)
+    expect base.describe(base.square(2.0)) == "square 4.0" and base.total([base.square(1.0), base.square(2.0)]) == 5.0
+    expect label(l[1]) == "c3 circle 27.0"
+    let p = Pair { a: l[0], b: Pair { a: base.square(2.0), b: l[0] } }
+    expect base.describe(p) == "circle+square+circle 10.0"
+}
+
+test "a promise can change the value" {
+    var tanks = [Barrel { water: 0, log: [] }, Barrel { water: 5, log: [] }]
+    let before = tanks
+    fill_all(var tanks, 10)
+    fill_all(var tanks, 1)
+    expect tanks.map(fn(t) = t.level()) == [11, 27] and tanks[1].log == [25, 27] and before[1].log == []
+}
+
+test "permissions are part of the promise" uses fs.read {
+    expect try first_line(Fixed { words: "a\nb" }, "c") == "a"
+    expect (first_line(Fixed { words: "" }, "") catch why { why }) == "no path"
+    expect (first_line(Disk { folder: "/no/such/" }, "file") catch "none") == "none"
+}
+
+test "order and text" {
+    let l = [v(1, 10), v(2, 0), v(1, 2)]
+    expect "{l.sorted()[0]} {words(l.sorted())}" == "v1.2 v1.2 v1.10 v2.0"
+    expect v(1, 2) < v(1, 3) and not (v(1, 3) < v(1, 3)) and v(1, 3) <= v(1, 3) and v(2, 0) > v(1, 9) and v(2, 0) >= v(2, 0) and v(1, 0) != v(1, 1)
+    // Values that nothing else holds, with text of their own.
+    expect "{v(4, 5)}" == "v4.5" and v(1, 0) < v(1, 1) and text(v(6, 0)) == "v6.0"
+    expect largest(l).map(fn(x) = text(x)) == Option.Some("v2.0")
+    expect words([Level.High, Level.Low, Level.Mid("x")].sorted()) == "low mid x high"
+    expect "{Tagged { value: Tagged { value: v(3, 1) } }} {Tagged { value: 7 }}" == "<<v3.1>> <7>"
+}
+
+test "a name in generic code means one thing" {
+    expect talk(Dog { n: 1 }) == "generic" and talk(5) == "generic" and Dog { n: 1 }.speak() == "woof"
+}

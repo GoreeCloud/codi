@@ -1,0 +1,4 @@
+// expect: `T` could be anything, so it may not have `area`
+interface Shape { fn area(self) -> Float }
+fn total[T](x: T) -> Float = x.area()
+fn main() {}

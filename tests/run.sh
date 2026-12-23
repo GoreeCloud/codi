@@ -9,10 +9,11 @@ mem $C test tests/language.codi --check-memory; ok $? "language tests release al
 mem $C test tests/memory.codi --check-memory; ok $? "memory tests release all memory"; grep -E 'FAIL|LEAK' -A1 "$T/o"
 mem $C test tests/generics.codi --check-memory; ok $? "generics, maps and sets work and release all memory"; grep -E 'FAIL|LEAK' -A1 "$T/o"
 mem $C test tests/closures.codi --check-memory; ok $? "functions as values work and release all memory"; grep -E 'FAIL|LEAK' -A1 "$T/o"
+mem $C test tests/interfaces/main.codi --check-memory; ok $? "interfaces work and release all memory"; grep -E 'FAIL|LEAK' -A1 "$T/o"
 mem $C test tests/json.codi --check-memory; ok $? "JSON and characters"; grep FAIL -A1 "$T/o"
 mem $C test tests/files.codi --check-memory; ok $? "files, folders and hashing"; grep FAIL -A1 "$T/o"
 cp tests/format/messy.txt "$T/f.codi"; $C format "$T/f.codi" > /dev/null; cmp -s "$T/f.codi" tests/format/tidy.txt; ok $? "the formatter tidies messy code"
-$C format --check examples/*.codi examples/*/*.codi std/*.codi tests/*.codi tests/modules/*.codi tests/modules/*/*.codi bench/*.codi > "$T/o"; ok $? "all code in this repository is formatted"; cat "$T/o"
+$C format --check examples/*.codi examples/*/*.codi std/*.codi tests/*.codi tests/modules/*.codi tests/modules/*/*.codi tests/interfaces/*.codi tests/interfaces/*/*.codi bench/*.codi > "$T/o"; ok $? "all code in this repository is formatted"; cat "$T/o"
 printf 'fn main() -> Int uses io, env {\n    print(args().join("|") + read_line().otherwise("none"))\n    return 3\n}\n' > "$T/a.codi"; [ "$(echo typed | $C run "$T/a.codi" -- "a b" c; echo $?)" = "a b|ctyped
 3" ]; ok $? "arguments, input and exit codes"
 $C permissions examples/ucli-file/main.codi > "$T/o"; grep -q "^  fs.read " "$T/o" && grep -q "^It cannot use: .*fs.write" "$T/o"; ok $? "the UCLI file tool holds no permission to write files"
@@ -20,7 +21,7 @@ warn() { printf '%s\n' "$2" > "$T/w.codi"; $C check "$T/w.codi" 2>&1 | grep -qF 
 warn '`main` asks for `fs` but only needs `fs.read`' 'fn main() -> ! uses io, fs { print(try read_file("x")) }'
 warn '`main` asks for `fs.read`, but `fs` already includes it' 'fn main() -> ! uses fs.read, fs { try write_file("x", try read_file("y")) }'
 warn '`main` lists `io` twice' 'fn main() uses io, io { print(1) }'
-for f in std/*.codi examples/*.codi examples/ucli-file/main.codi tests/files.codi tests/modules/main.codi; do $C check $f 2>&1 | grep -A1 warning; done > "$T/o"; [ ! -s "$T/o" ]; ok $? "no code here asks for more than it needs"; cat "$T/o"
+for f in std/*.codi examples/*.codi examples/ucli-file/main.codi tests/files.codi tests/modules/main.codi tests/interfaces/main.codi; do $C check $f 2>&1 | grep -A1 warning; done > "$T/o"; [ ! -s "$T/o" ]; ok $? "no code here asks for more than it needs"; cat "$T/o"
 python3 tests/broken.py "${CODI_BROKEN:-150}" "${CODI_SEED:-1}" > "$T/b" 2>&1; ok $? "$(tail -1 "$T/b")"; grep -A3 FAIL "$T/b"
 $C build examples/ucli-file/main.codi -o "$T/ucli-file" > /dev/null; U=${UCLI_TOOLS:-../UCLI-tools}
 if [ -d "$U/ucli" ]; then python3 tests/ucli.py "$U" "$T/ucli-file" "${CODI_UCLI:-12}" "${CODI_SEED:-1}" > "$T/u" 2>&1; ok $? "$(grep comparisons "$T/u")"; grep -A4 DIFFERENT "$T/u" | head -20; else echo "skip  comparison with Python UCLI (set UCLI_TOOLS to its folder)"; fi
@@ -30,6 +31,7 @@ if echo 'int main(void){return 0;}' > "$T/a.c" && gcc -fsanitize=address,undefin
   CODI_CC=gcc CODI_CFLAGS="-fsanitize=address,undefined -fno-sanitize-recover=all -O1" $C test tests/memory.codi > "$T/o" 2>&1; ok $? "memory tests are clean under the address sanitizer"
   CODI_CC=gcc CODI_CFLAGS="-fsanitize=address,undefined -fno-sanitize-recover=all -O1" $C test tests/generics.codi > "$T/o" 2>&1; ok $? "generics are clean under the address sanitizer"
   CODI_CC=gcc CODI_CFLAGS="-fsanitize=address,undefined -fno-sanitize-recover=all -O1" $C test tests/closures.codi > "$T/o" 2>&1; ok $? "functions as values are clean under the address sanitizer"
+  CODI_CC=gcc CODI_CFLAGS="-fsanitize=address,undefined -fno-sanitize-recover=all -O1" $C test tests/interfaces/main.codi > "$T/o" 2>&1; ok $? "interfaces are clean under the address sanitizer"
 fi
 ROOT=$(pwd); (cd "$T" && python3 "$ROOT/tests/fuzz.py" "${CODI_FUZZ:-40}" "${CODI_SEED:-1}" > "$T/f" 2>&1); ok $? "$(tail -1 "$T/f")"; grep -A6 FAIL "$T/f"
 for f in tests/fail/*.codi; do
@@ -58,6 +60,7 @@ cmp -s "$T/n" "$T/w"; ok $? "native and web agree: language tests"
 $C build tests/json.codi --tests --target web --check-memory -o "$T/json.wasm" > /dev/null; mem node "$T/json.mjs"; ok $? "web build reads and writes JSON"
 $C build tests/generics.codi --tests --target web --check-memory -o "$T/gen.wasm" > /dev/null; mem node "$T/gen.mjs"; ok $? "web build runs generics, maps and sets"
 $C build tests/closures.codi --tests --target web --check-memory -o "$T/clo.wasm" > /dev/null; mem node "$T/clo.mjs"; ok $? "web build runs functions as values"
+$C build tests/interfaces/main.codi --tests --target web --check-memory -o "$T/int.wasm" > /dev/null; mem node "$T/int.mjs"; ok $? "web build runs interfaces"
 $C build tests/memory.codi --tests --target web --check-memory -o "$T/mem.wasm" > /dev/null; mem node "$T/mem.mjs"; ok $? "web build releases all memory"
 cat > "$T/m.codi" <<'X'
 fn main() uses io {

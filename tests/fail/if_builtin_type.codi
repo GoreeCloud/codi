@@ -1,0 +1,4 @@
+// expect: `total` needs a type that promises `Shape`, but Int does not
+interface Shape { fn area(self) -> Float }
+fn total[T: Shape](x: T) -> Float = x.area()
+fn main() uses io { print(total(1)) }

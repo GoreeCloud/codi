@@ -14,6 +14,7 @@ Evidence: `tests/run.sh`, run on Linux x86-64 on 2026-12-22.
 | Modules | Several files, private by default, loops between modules reported | `tests/modules/`, `tests/fail/module_*.codi` |
 | Generics | Checked where they are written; each use becomes its own fast code | `tests/generics.codi`, `tests/fail/generic_*.codi` |
 | Collections | Option, Map and Set, plus sorting by any rule, searching and changing lists | `std/prelude.codi`, `tests/generics.codi` |
+| Interfaces | Promised by a type, checked there, and asked for by generic code; permissions included | `tests/interfaces/`, `tests/fail/if_*.codi`, `tests/fuzz.py` |
 | Functions as values | Written in place or named; they copy what they use, and can't hide a permission | `tests/closures.codi`, `tests/fail/fn_*.codi`, `tests/fuzz.py` |
 | Formatter | One layout for all code; checks its own result before writing | `tests/format/`, `tests/fuzz.py` |
 | Command line | Arguments, typed input, error output, exit codes | `tests/run.sh`, `examples/ucli-file` |
@@ -27,12 +28,13 @@ Evidence: `tests/run.sh`, run on Linux x86-64 on 2026-12-22.
 - Reference counts are not safe to share between threads. Codi has no threads yet.
 - A program that stops on an error, such as overflow, exits without releasing memory first. The system reclaims it.
 - No downloadable packages.
-- No interfaces, concurrency, networking or foreign calls.
+- No concurrency, networking or foreign calls.
 - File permissions cover all files. They can't be limited to one folder.
 - `std.files` does not work on the web target, and has only been tested on Linux.
 - `codi test` runs the tests in the file it is given, not in the modules that file uses.
 - A function that is handed another one can do what that one does, and its own signature does not say so.
-- `sorted()` works for Int, Float and Text only; `sorted_by` works for anything. `sorted()` takes about 5.5 times as long as Rust's.
+- A list can't mix different types that keep to the same interface.
+- `sorted()` needs Int, Float, Text or a type that promises `Order`; `sorted_by` works for anything. `sorted()` takes about 5.5 times as long as Rust's.
 - `net`, `env`, `random` and `process` are reserved names with no library behind them.
 - Text positions are byte offsets, so slicing can split a multi-byte character.
 - Very deep recursion ends with a system stack fault rather than a clear message.

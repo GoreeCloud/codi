@@ -43,10 +43,12 @@ fn biggest[T: Order](l: List[T]) -> T? {
 
 | Word | Allows | Types |
 | --- | --- | --- |
-| `Equal` | `==` and `!=` | Everything except Secret, and anything holding one |
-| `Order` | `<` and the rest, plus `Equal` | Int, Float, Text |
+| `Equal` | `==` and `!=` | Everything except Secret and functions, and anything holding one |
+| `Order` | `<` and the rest, plus `Equal` | Int, Float, Text, and types that promise it |
 | `Key` | Use in `Map` and `Set`, plus `Equal` | Int, Bool, Text, and lists, structs and enums made of them |
-| `Show` | `"{x}"` | Int, Float, Bool, Text |
+| `Show` | `"{x}"` | Int, Float, Bool, Text, and types that promise it |
+
+You can add your own with [interfaces](INTERFACES.md).
 
 A generic function is checked where it is written, so a mistake is reported there and not in the code that calls it. Each set of real types becomes its own function, so there is no cost while running.
 

@@ -1,0 +1,5 @@
+// expect: `Tank.fill` does not match what `Fill` asks for
+interface Fill { fn fill(self) }
+struct Tank: Fill { n: Int }
+fn Tank.fill(var t: Tank) { t.n += 1 }
+fn main() {}

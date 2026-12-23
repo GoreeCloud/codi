@@ -1,0 +1,4 @@
+// expect: `Circle` promises `Shape`, but has no function `area`
+interface Shape { fn area(self) -> Float }
+struct Circle: Shape { r: Float }
+fn main() {}

@@ -1,0 +1,4 @@
+// expect: there is no interface named `Shapes`
+interface Shape { fn area(self) -> Float }
+struct C: Shapes { r: Float }
+fn main() {}

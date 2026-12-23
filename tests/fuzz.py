@@ -4,13 +4,26 @@ Usage: tests/fuzz.py [programs] [first seed]. Checks values, leaks, and (with gc
 import copy, os, random, subprocess, sys, tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); CODI = os.path.join(ROOT, 'target/release/codi')
 
-PRELUDE = r'''struct Rec { name: Text, tags: List[Text], n: Int }
+PRELUDE = r'''interface Item {
+    fn label(self) -> Text
+    fn add(var self, t: Text)
+}
+struct Rec: Item + Show + Order { name: Text, tags: List[Text], n: Int }
+fn Rec.label(r: Rec) -> Text = if r.tags.len > 0 { r.tags[0] } else { r.name }
+fn Rec.add(var r: Rec, t: Text) { r.tags.push(t) }
+fn Rec.show(r: Rec) -> Text = "{r.name}:{show(r.tags)}:{r.n}"
+fn Rec.before(r: Rec, other: Rec) -> Bool = r.name < other.name
+fn label_of[T: Item](x: T) -> Text = x.label()
+fn add_to[T: Item](var x: T, t: Text) -> T { let old = x
+    x.add(t)
+    return old }
+fn later[T: Order](a: T, b: T) -> T = if a < b { b } else { a }
 enum Shape { Empty, Word(Text), Many(List[Text], Int), Pair(Shape, Shape) }
 fn show(l: List[Text]) -> Text = "[" + l.join(",") + "]"
 fn showg(g: List[List[Text]]) -> Text { var o = ""
     for l in g { o += show(l) }
     return o }
-fn showr(r: Rec) -> Text = "{r.name}:{show(r.tags)}:{r.n}"
+fn showr[T: Show](r: T) -> Text = "{r}"
 fn shows(s: Shape) -> Text = match s { Empty => "-", Word(t) => t, Many(l, n) => show(l) + text(n), Pair(a, b) => "(" + shows(a) + " " + shows(b) + ")" }
 fn same(l: List[Text]) -> List[Text] = l
 fn tail(l: List[Text], t: Text) -> List[Text] { var o = l
@@ -80,8 +93,8 @@ class Gen:
             if k == 1: x, y = s.e('I', d + 1); return f'"t{{{x}}}"', f't{y}'
             if k == 2: x, y = s.e('T', d + 1); a, b = s.e('T', d + 1); return f'({P(x)} + {P(a)})', y + b
             if k == 3: x, y = s.e('T', d + 1); a, b = s.e('T', d + 1); return f'"<{{{x}}}|{{{a}}}>"', f'<{y}|{b}>'
-            if k == 4: x, y = s.e('R', d + 1); return f'first({x})', y['tags'][0] if y['tags'] else y['name']
-            if k == 5: x, y = s.e('R', d + 1); return f'{P(x)}.name', y['name']
+            if k == 4: x, y = s.e('R', d + 1); return f'{s.r.choice(["first", "label_of"])}({x})', y['tags'][0] if y['tags'] else y['name']
+            if k == 5: x, y = s.e('R', d + 1); return (f'{P(x)}.name', y['name']) if s.r.random() < .5 else (f'"{{{x}}}"', showr(y))
             if k == 6: x, y = s.e('L', d + 1); a, b = s.e('T', d + 1); return f'{P(x)}.join({a})', b.join(y)
             if k == 7:
                 n = s.mut('L')
@@ -113,6 +126,12 @@ class Gen:
             if not deep and r.random() < .3: x, y = s.e('L', d + 1); n = r.randrange(1, 3); return f'[{x}; {n}]', [list(y) for _ in range(n)]
             xs = [s.e('L', d + 1) for _ in range(r.randrange(1, 3))]; return '[' + ', '.join(x for x, _ in xs) + ']', [y for _, y in xs]
         if t == 'R':
+            k = 9 if deep else r.randrange(10)
+            if k == 0: x, y = s.e('R', d + 1); a, b = s.e('R', d + 1); return f'later({x}, {a})', b if y['name'] < b['name'] else y
+            if k == 1: x, y = s.e('R', d + 1); a, b = s.e('R', d + 1); m, n = s.e('R', d + 1); l = sorted([y, b, n], key=lambda v: v['name']); return f'[{x}, {a}, {m}].sorted()[1]', l[1]
+            if k == 2 and (n := s.mut('R')):
+                a, b = s.e('T', d + 1)
+                if n in s.vars: old = copy.deepcopy(s.vars[n][1]); s.vars[n][1]['tags'].append(b); return f'add_to(var {n}, {a})', old
             a, b = s.e('T', d + 1); x, y = s.e('L', d + 1); m, n = s.e('I', d + 1); return f'Rec {{ name: {a}, tags: {x}, n: {m} }}', {'name': b, 'tags': y, 'n': n}
         if t == 'M':
             if not deep and (n := s.mut('M')) and r.random() < .4:

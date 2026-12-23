@@ -1,0 +1,7 @@
+// expect: `P.show` uses `io`, but `Show` does not allow that
+struct P: Show { n: Int }
+fn P.show(p: P) -> Text uses io {
+    print("seen")
+    return "p"
+}
+fn main() {}

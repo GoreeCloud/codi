@@ -1,0 +1,4 @@
+// expect: `P` can't promise `Order`, because something inside it can't be compared
+struct P: Order { f: fn() }
+fn P.before(p: P, other: P) -> Bool = false
+fn main() {}

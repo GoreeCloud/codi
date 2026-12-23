@@ -8,7 +8,7 @@ use crate::lexer::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
-/// What a type parameter can be asked to support, and how to say that a type does not.
+/// What a type parameter can be asked to support besides interfaces, and how to say that a type does not.
 pub const CONSTRAINTS: &[(&str, &str)] = &[("Equal", "compared with =="), ("Order", "put in order with <"), ("Key", "used as a key"), ("Show", "shown as text")];
 pub const PRELUDE: &str = "std.prelude";
 
@@ -57,6 +57,7 @@ impl Gen {
     }
     pub fn find_type(&self, n: &str, pos: Pos) -> Res<String> {
         if let Some(f) = self.resolve(n, pos, |g, f| g.defs.contains_key(f))? { return Ok(f); }
+        if self.resolve(n, pos, |g, f| g.interfaces.contains_key(f))?.is_some() { return hint(pos, format!("`{n}` is an interface, not a type"), format!("ask for any type that keeps to it, as in `fn f[T: {n}](x: T)`")); }
         let m = n.split('.').next().unwrap();
         if n.contains('.') && !self.is_module(m) { return hint(pos, format!("there is no module named `{m}` here"), format!("add `use {m}` at the top of this file")); }
         err(pos, format!("there is no type named `{n}`"))
@@ -67,7 +68,7 @@ impl Gen {
         let base = match t { Type::User(n) => self.insts[n].0.clone(), Type::List(_) => qual(PRELUDE, "List"), Type::Text => qual(PRELUDE, "Text"), _ => String::new() };
         let own = format!("{base}.{m}");
         if has(self, &own) {
-            if self.private.contains(&own) && self.home(&base) != self.cur { return err(pos, format!("`{m}` is private to the module of {t}")); }
+            if self.private.contains(&own) && self.home(&base) != self.cur && !self.promised.contains(&own) { return err(pos, format!("`{m}` is private to the module of {t}")); }
             return Ok(Some(own));
         }
         // A plain function works as a method when its first parameter takes this value.
@@ -101,7 +102,11 @@ impl Gen {
     }
     fn require(&self, keys: &[String], args: &[Type], who: &str, pos: Pos) -> Res<()> {
         for (k, t) in keys.iter().zip(args) { for c in self.pcons.get(k).into_iter().flatten() { if !self.supports(t, c, &mut BTreeSet::new()) {
-            let what = CONSTRAINTS.iter().find(|x| x.0 == c).unwrap().1;
+            let Some(what) = CONSTRAINTS.iter().find(|x| x.0 == c).map(|x| x.1) else {
+                return if let Type::Param(p) = t { hint(pos, format!("`{who}` needs a type that promises `{c}`, but `{}` could be anything", pretty(p)), format!("write `{}: {c}` where it is declared", pretty(p))) }
+                    else if let Type::User(n) = t { let n = pretty(&self.insts[n].0); hint(pos, format!("`{who}` needs a type that promises `{c}`, but {t} does not"), format!("write `: {c}` after the name `{n}` where it is declared, and add the functions that `{c}` asks for")) }
+                    else { err(pos, format!("`{who}` needs a type that promises `{c}`, but {t} does not")) };
+            };
             return if let Type::Param(p) = t { hint(pos, format!("`{who}` needs a type that can be {what}, but `{}` could be anything", pretty(p)), format!("write `{}: {c}` where it is declared", pretty(p))) } else { err(pos, format!("`{who}` needs a type that can be {what}, but {t} can't be")) };
         } } }
         Ok(())
@@ -109,12 +114,16 @@ impl Gen {
     pub fn supports(&self, t: &Type, c: &str, seen: &mut BTreeSet<String>) -> bool {
         match t {
             Type::Param(k) => self.pcons.get(k).map_or(false, |v| v.iter().any(|x| x == c || c == "Equal" && (x == "Key" || x == "Order"))),
+            t if self.interfaces.contains_key(c) => matches!(t, Type::User(n) if self.keeps(n, c)),
+            Type::User(n) if matches!(c, "Show" | "Order") => self.keeps(n, c),
             Type::Int | Type::Text => true, Type::Float => c != "Key", Type::Bool => c != "Order",
             Type::List(t) => matches!(c, "Equal" | "Key") && self.supports(t, c, seen),
             Type::User(n) => matches!(c, "Equal" | "Key") && (!seen.insert(n.clone()) || self.parts(n).iter().all(|t| self.supports(t, c, seen))),
             _ => false,
         }
     }
+    /// Has this struct or enum promised that?
+    fn keeps(&self, n: &str, c: &str) -> bool { self.insts.get(n).and_then(|i| self.promises.get(&i.0)).map_or(false, |p| p.iter().any(|x| x == c)) }
     fn parts(&self, n: &str) -> Vec<Type> { self.structs.get(n).map(|f| f.iter().map(|x| x.1.clone()).collect()).unwrap_or_else(|| self.enums.get(n).map_or(vec![], |v| v.iter().flat_map(|x| x.1.clone()).collect())) }
     /// A struct or enum with its type arguments filled in.
     pub fn inst(&mut self, full: &str, args: Vec<Type>, pos: Pos) -> Res<Type> {
@@ -184,18 +193,27 @@ impl Gen {
 
     // ---- declarations ----
     pub fn declare(&mut self, mods: &[Module]) -> Res<()> {
-        let builtin = ["Int", "Float", "Bool", "Text", "List", "Secret", "Nothing"]; let mut n = 0;
+        let builtin = ["Int", "Float", "Bool", "Text", "List", "Secret", "Nothing", "Self"]; let mut n = 0;
         let mut open = |g: &mut Self, gs: &[Generic]| -> Res<Vec<String>> {
             let mut keys = vec![];
             for (name, cons) in gs {
                 n += 1; let k = format!("{name}'{n}");
-                for (c, pos) in cons { if !CONSTRAINTS.iter().any(|x| x.0 == c) { return hint(*pos, format!("`{c}` is not something a type can be asked for"), format!("choose from: {}", CONSTRAINTS.iter().map(|x| x.0).collect::<Vec<_>>().join(", "))); } }
-                g.pcons.insert(k.clone(), cons.iter().map(|c| c.0.clone()).collect()); keys.push(k);
+                let mut asks = vec![];
+                for (c, pos) in cons { if let Some(f) = g.resolve(c, *pos, |g, f| g.interfaces.contains_key(f))? { asks.push(f); continue; } asks.push(c.clone()); if !CONSTRAINTS.iter().any(|x| x.0 == c) { return hint(*pos, format!("`{c}` is not something a type can be asked for"), format!("use the name of an interface, or one of: {}", CONSTRAINTS.iter().map(|x| x.0).collect::<Vec<_>>().join(", "))); } }
+                g.pcons.insert(k.clone(), asks); keys.push(k);
             }
             Ok(keys)
         };
         for m in mods {
             self.aliases.insert(m.name.clone(), m.uses.iter().cloned().collect());
+            for i in &m.prog.interfaces {
+                let full = qual(&m.name, &i.name); if CONSTRAINTS.iter().any(|c| c.0 == i.name) || builtin.contains(&i.name.as_str()) { return err(i.pos, format!("`{}` is built in; choose another name", i.name)); }
+                if !i.public { self.private.insert(full.clone()); }
+                if self.interfaces.insert(full, i.clone()).is_some() { return err(i.pos, format!("the interface `{}` already exists", i.name)); }
+            }
+        }
+        for m in mods {
+            self.cur = m.name.clone();
             for d in &m.prog.types {
                 let (full, keys) = (qual(&m.name, &d.name), open(self, &d.generics)?);
                 if let Some(g) = d.generics.iter().find(|g| builtin.contains(&g.0.as_str())) { return err(d.pos, format!("`{}` is a built-in type; choose another name", g.0)); }
@@ -203,6 +221,15 @@ impl Gen {
                 for (i, a) in names.iter().enumerate() { if names[..i].contains(a) { return err(d.pos, format!("`{}` has two {what} named `{a}`", d.name)); } }
                 if !d.public { self.private.insert(full.clone()); }
                 if let Shape::Struct(f) = &d.shape { for x in f { if !x.public { self.hidden.insert((full.clone(), x.name.clone())); } } }
+                let mut kept: Vec<String> = vec![];
+                for (c, pos) in &d.promises {
+                    let f = match self.resolve(c, *pos, |g, f| g.interfaces.contains_key(f))? { Some(f) => f, None if matches!(c.as_str(), "Show" | "Order") => c.clone(),
+                        None if CONSTRAINTS.iter().any(|x| x.0 == c) => return hint(*pos, format!("`{c}` can't be promised"), "the compiler works it out from what the type holds; remove this"),
+                        None => return hint(*pos, format!("there is no interface named `{c}`"), "declare it with `interface`, or promise Show or Order") };
+                    if kept.contains(&f) { return err(*pos, format!("`{}` promises `{c}` twice", d.name)); } kept.push(f);
+                }
+                if !kept.is_empty() { self.promises.insert(full.clone(), kept); }
+                if self.interfaces.contains_key(&full) { return err(d.pos, format!("`{}` is already the name of an interface", d.name)); }
                 if builtin.contains(&d.name.as_str()) || self.defs.insert(full, TypeInfo { module: m.name.clone(), keys, def: d.clone() }).is_some() { return err(d.pos, format!("the type `{}` already exists", d.name)); }
             }
         }
@@ -228,12 +255,73 @@ impl Gen {
             }
             self.tparams.clear();
         }
+        self.keep_promises(mods)
+    }
+    /// The functions an interface asks for. In them, the type parameter `me` stands for the type that promises it.
+    fn asked_for(&mut self, c: &str) -> Res<Vec<(Func, Sig)>> {
+        let me = Type::Param(format!("Self'{c}")); let Type::Param(key) = &me else { unreachable!() };
+        let one = |name: &str, params: Vec<(&str, bool)>, ret: Type| { // Show and Order, which the compiler itself makes use of
+            let at = Pos::default(); let f = Func { name: name.into(), pos: at, generics: vec![], params: params.iter().map(|p| Param { name: p.0.into(), ty: me.clone(), pos: at, var: p.1 }).collect(), ret: ret.clone(), uses: vec![], body: vec![], is_test: false, public: true };
+            vec![(f, Sig { params: params.iter().map(|_| (me.clone(), false)).collect(), ret, uses: vec![], keys: vec![key.clone()] })]
+        };
+        match c { "Show" => return Ok(one("show", vec![("self", false)], Type::Text)), "Order" => return Ok(one("before", vec![("self", false), ("other", false)], Type::Bool)), _ => {} }
+        let i = self.interfaces[c].clone(); let home = c.rsplit_once('.').map_or(String::new(), |x| x.0.to_string());
+        self.cur = home; self.pcons.insert(key.clone(), vec![c.into()]); self.tparams = [("Self".to_string(), me.clone())].into_iter().collect();
+        let mut v: Vec<(Func, Sig)> = vec![];
+        for f in i.funcs {
+            if v.iter().any(|x| x.0.name == f.name) { return err(f.pos, format!("`{}` asks for `{}` twice", i.name, f.name)); }
+            for (u, pos) in &f.uses { if parts(u).is_empty() { return hint(*pos, format!("there is no permission named `{u}`"), "remove it, or see `codi permissions`"); } }
+            let mut params = vec![]; for p in &f.params { params.push((self.globalize(&p.ty, p.pos)?, p.var)); }
+            let s = Sig { params, ret: self.globalize(&f.ret, f.pos)?, uses: f.uses.iter().map(|u| u.0.clone()).collect(), keys: vec![key.clone()] }; v.push((f, s));
+        }
+        self.tparams.clear(); Ok(v)
+    }
+    /// Checks that every type has the functions its interfaces ask for, with the same types and no extra permissions.
+    fn keep_promises(&mut self, mods: &[Module]) -> Res<()> {
+        let all: Vec<String> = self.interfaces.keys().cloned().chain(["Show".into(), "Order".into()]).collect(); let mut asked = BTreeMap::new();
+        for c in all { let v = self.asked_for(&c)?; if self.interfaces.contains_key(&c) { for (f, s) in &v { self.asked.insert(format!("{c}.{}", f.name), s.clone()); } } asked.insert(c, v); }
+        for m in mods { for d in &m.prog.types {
+            let full = qual(&m.name, &d.name); let Some(kept) = self.promises.get(&full).cloned() else { continue }; self.cur = m.name.clone();
+            let keys = self.defs[&full].keys.clone(); let me = self.inst(&full, keys.iter().map(|k| Type::Param(k.clone())).collect(), d.pos)?;
+            for (c, (_, at)) in kept.iter().zip(&d.promises) {
+                if c == "Order" && !self.supports(&me, "Equal", &mut BTreeSet::new()) { return hint(*at, format!("`{}` can't promise `Order`, because something inside it can't be compared with ==", d.name), "types with an order can always be compared"); }
+                for (f, s) in &asked[c] {
+                    let map: Binds = [(s.keys[0].clone(), me.clone())].into_iter().collect(); let mut want = vec![]; for p in &s.params { want.push(self.subst(&p.0, &map, *at)?); } let ret = self.subst(&s.ret, &map, *at)?;
+                    let own = format!("{full}.{}", f.name); let text = self.spell(d, f, &want, &ret);
+                    let Some(has) = self.funcs.get(&own).cloned() else { return hint(*at, format!("`{}` promises `{}`, but has no function `{}`", d.name, pretty(c), f.name), format!("add `{text}`")) };
+                    let pos = m.prog.funcs.iter().find(|x| x.name == format!("{}.{}", d.name, f.name)).map_or(*at, |x| x.pos); let mut map = Binds::new();
+                    let open = Type::Func(has.params.iter().map(|p| p.0.clone()).collect(), Box::new(has.ret.clone()));
+                    let fits = has.params.len() == want.len() && has.params.iter().zip(&s.params).all(|(a, b)| a.1 == b.1) && self.unify(&open, &Type::Func(want, Box::new(ret)), &mut map, &has.keys);
+                    if !fits { return hint(pos, format!("`{}.{}` does not match what `{}` asks for", d.name, f.name, pretty(c)), format!("write it as `{text}`")); }
+                    let who = format!("{}.{}", d.name, f.name); self.solved(&map, &has.keys, &who, pos)?;
+                    let may: Vec<&str> = s.uses.iter().flat_map(|u| parts(u)).collect(); let extra: Vec<&str> = has.uses.iter().flat_map(|u| parts(u)).filter(|p| !may.contains(p)).collect();
+                    if !extra.is_empty() {
+                        let how = if self.interfaces.contains_key(c) { format!("add `uses {}` to `{}` in the interface, or remove it here", extra.join(", "), f.name) } else { "remove it here".to_string() };
+                        return hint(pos, format!("`{who}` uses `{}`, but `{}` does not allow that", extra.join(", "), pretty(c)), how);
+                    }
+                    self.promised.insert(own);
+                }
+            }
+        } }
         Ok(())
+    }
+    /// What a function that keeps a promise looks like, for messages.
+    fn spell(&self, d: &TypeDef, f: &Func, want: &[Type], ret: &Type) -> String {
+        let g = if d.generics.is_empty() { String::new() } else { format!("[{}]", d.generics.iter().map(|(n, c)| if c.is_empty() { n.clone() } else { format!("{n}: {}", c.iter().map(|c| c.0.clone()).collect::<Vec<_>>().join(" + ")) }).collect::<Vec<_>>().join(", ")) };
+        let ps: Vec<String> = f.params.iter().zip(want).map(|(p, t)| format!("{}{}: {t}", if p.var { "var " } else { "" }, p.name)).collect();
+        let r = if *ret == Type::Nothing { String::new() } else { format!(" -> {ret}") }; let u = if f.uses.is_empty() { String::new() } else { format!(" uses {}", f.uses.iter().map(|u| u.0.clone()).collect::<Vec<_>>().join(", ")) };
+        format!("fn {}.{}{g}({}){r}{u}", d.name, f.name, ps.join(", "))
+    }
+    /// Code that calls a type's own function for a promise the compiler makes use of: `show` or `before`.
+    pub fn kept(&mut self, t: &Type, f: &str, pos: Pos) -> Res<String> {
+        let Type::User(n) = t else { unreachable!() }; let full = format!("{}.{f}", self.insts[n].0); let sig = self.funcs[&full].clone(); let mut map = Binds::new();
+        self.unify(&sig.params[0].0, t, &mut map, &sig.keys); let who = pretty(&full); let me = self.fname.clone(); self.calls.entry(me).or_default().push((who.clone(), pos.code()));
+        let targs = self.solved(&map, &sig.keys, &who, pos)?; Ok(format!("fn_{}", cid(&self.instance(&full, targs, pos)?)))
     }
 
     // ---- uses ----
     pub fn call_fn<'a>(&mut self, full: &str, mut recv: Option<(V, &'a Expr, usize)>, args: &'a [Expr], want: Option<&Type>, pos: Pos) -> Res<V> {
-        let sig = self.funcs[full].clone(); let who = pretty(full); let (me, method) = (self.fname.clone(), recv.is_some() as usize);
+        let sig = self.funcs.get(full).unwrap_or_else(|| &self.asked[full]).clone(); let who = pretty(full); let (me, method) = (self.fname.clone(), recv.is_some() as usize);
         if args.len() + method != sig.params.len() { return err(pos, format!("`{who}` takes {} value(s), but got {}", sig.params.len() - method, args.len())); }
         for u in &sig.uses { if !parts(u).is_empty() { self.need(u, &who, pos)?; } }
         self.calls.entry(me).or_default().push((who.clone(), pos.code()));

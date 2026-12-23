@@ -1,0 +1,4 @@
+// expect: `Shape` is an interface, not a type
+interface Shape { fn area(self) -> Float }
+fn f(s: Shape) {}
+fn main() {}

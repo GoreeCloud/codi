@@ -1,0 +1,1 @@
+interface Hidden { fn area(self) -> Float }

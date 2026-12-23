@@ -1,0 +1,4 @@
+// expect: `Source.load` needs permission to read files, but `get` does not declare it
+interface Source { fn load(self) -> Text! uses fs.read }
+fn get[S: Source](s: S) -> Text! = s.load()
+fn main() {}

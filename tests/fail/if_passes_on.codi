@@ -1,0 +1,5 @@
+// expect: `one` needs a type that promises `Shape`, but `T` could be anything
+interface Shape { fn area(self) -> Float }
+fn one[T: Shape](x: T) -> Float = x.area()
+fn two[T](x: T) -> Float = one(x)
+fn main() {}

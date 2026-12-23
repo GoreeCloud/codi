@@ -4,7 +4,7 @@
 
 Codi is GoreeCloud's planned default programming language: statically typed, compiled to native code and WebAssembly, with permissions and secrets checked by the compiler.
 
-> **Status: 0.0.6, stage-0 bootstrap compiler.** It runs real programs, but it is not ready for production. The language will change without notice. It has no networking, threads or downloadable packages yet.
+> **Status: 0.0.7, stage-0 bootstrap compiler.** It runs real programs, but it is not ready for production. The language will change without notice. It has no networking, threads or downloadable packages yet.
 
 ```codi
 fn load(path: Text) -> Text! uses fs.read = read_file(path)
@@ -30,7 +30,7 @@ fn main() uses io {
 }
 ```
 
-[Modules and generics](docs/MODULES-AND-GENERICS.md) explains both. Functions are values too, as in `people.sorted_by(fn(a, b) = a.age < b.age)`. See [Functions as values](docs/FUNCTIONS-AS-VALUES.md).
+[Modules and generics](docs/MODULES-AND-GENERICS.md) explains both. Functions are values too, as in `people.sorted_by(fn(a, b) = a.age < b.age)`. See [Functions as values](docs/FUNCTIONS-AS-VALUES.md). A type can promise what it does, as in `struct Circle: Shape`. See [Interfaces](docs/INTERFACES.md).
 
 ## Try it
 

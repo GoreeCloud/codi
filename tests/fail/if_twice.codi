@@ -1,0 +1,5 @@
+// expect: `C` promises `Shape` twice
+interface Shape { fn area(self) -> Float }
+struct C: Shape + Shape { r: Float }
+fn C.area(c: C) -> Float = c.r
+fn main() {}

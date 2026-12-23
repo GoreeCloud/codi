@@ -89,13 +89,17 @@ pub struct Field { pub name: String, pub ty: Type, pub public: bool }
 #[derive(Clone, Debug)]
 pub enum Shape { Struct(Vec<Field>), Enum(Vec<(String, Vec<Type>)>) }
 #[derive(Clone, Debug)]
-pub struct TypeDef { pub name: String, pub pos: Pos, pub generics: Vec<Generic>, pub shape: Shape, pub public: bool }
+pub struct TypeDef { pub name: String, pub pos: Pos, pub generics: Vec<Generic>, /** Interfaces it keeps to, as in `struct Circle: Shape`. */ pub promises: Vec<(String, Pos)>, pub shape: Shape, pub public: bool }
+/// What a type has to be able to do. The functions have no body, and `self` has the type `Self`.
+#[derive(Clone, Debug)]
+pub struct Interface { pub name: String, pub pos: Pos, pub funcs: Vec<Func>, pub public: bool }
 
 #[derive(Default, Debug)]
 pub struct Program {
     pub uses: Vec<(Vec<String>, Pos)>,
     pub funcs: Vec<Func>,
     pub types: Vec<TypeDef>,
+    pub interfaces: Vec<Interface>,
     pub consts: Vec<(String, Expr, Pos, bool)>,
 }
 /// One source file. The main file has an empty name. `uses` maps the short name to the full one.

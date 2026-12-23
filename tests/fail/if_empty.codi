@@ -1,0 +1,3 @@
+// expect: the interface `A` asks for nothing
+interface A {}
+fn main() {}
