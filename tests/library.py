@@ -88,7 +88,7 @@ console.log(JSON.stringify({ ...r, live, size, forgotten, left: Number(x.notes_b
     jenv = {'JAVA_TOOL_OPTIONS': '', '_JAVA_OPTIONS': ''}; kotlinc = kotlin_compiler()
     if kotlinc and shutil.which('java'):
         def kotlin(jar, *a): return run(*kotlinc, '-include-runtime' if len(kotlinc) == 1 else '-no-reflect', '-d', jar, *a, **jenv)
-        def java(d, jar, *a): return run('java', '-Xcheck:jni', f'-Djava.library.path={d}', '-cp', os.pathsep.join([str(jar), *runtime(kotlinc)]), *a, **jenv)
+        def java(d, jar, *a): return run('java', '-Xcheck:jni', f'-XX:ErrorFile={t}/crash.log', f'-Djava.library.path={d}', '-cp', os.pathsep.join([str(jar), *runtime(kotlinc)]), *a, **jenv)
         k = t / 'kt'; build(k, SRC, '--kotlin', 'com.example.my_notes', '--check-memory'); r = kotlin(t / 'strict.jar', '-Werror', '-Xexplicit-api=strict', k / 'Notes.kt'); ok(r.returncode == 0, 'Kotlin: compiles without warnings in strict mode', r)
         r = kotlin(t / 'use.jar', k / 'Notes.kt', 'tests/library/Use.kt'); ok(r.returncode == 0, 'Kotlin: the test program compiles', r); r = run('gcc', '-shared', '-fPIC', 'tests/library/probe.c', '-L', k, '-lnotes', '-Wl,-rpath,$ORIGIN', '-o', k / 'libprobe.so'); ok(r.returncode == 0, 'Kotlin: the probe links', r)
         r = java(k, t / 'use.jar', 'UseKt', t); ok(re.search(r'^(\d+) checks in Kotlin, 0 failed$', r.stdout, re.M) and 'WARNING' not in r.stdout + r.stderr and 'one\ntwo grün🙂\n' in r.stdout, 'Kotlin: ' + next((l for l in r.stdout.split('\n') if 'checks in' in l), 'no answer'), r)

@@ -60,7 +60,7 @@ pub fn write(m: &Module, lib: &str, pack: &str, all: &[Export], g: &Groups) -> R
         let mut args: Vec<String> = e.params.iter().enumerate().map(|(i, p)| match &p.1 { Pass::Text => format!("t{i}"), Pass::Handle(_, n) => format!("({lib}_{n} *)(uintptr_t)p{i}"), _ => format!("p{i}") }).collect();
         let (hold, back) = match &e.ret { None => (String::new(), ""), Some(Pass::Text) => ("  codi_text r = { 0 };\n".into(), "ct_jni_out(env, &r, why)"), Some(Pass::Handle(_, n)) => (format!("  {lib}_{n} *r = 0;\n"), "(int64_t)(uintptr_t)r"), Some(Pass::Bool) => ("  bool r = 0;\n".into(), "r"), Some(p) => (format!("  {} r = 0;\n", ct(p)), "r") };
         if e.ret.is_some() { args.push("&r".into()); } args.push("&error".into());
-        let ins: String = texts.iter().map(|i| format!("  codi_text t{i} = ct_jni_in(env, p{i});\n")).collect(); let frees: String = texts.iter().map(|i| format!("  free((void *)t{i}.data);\n")).collect();
+        let ins: String = texts.iter().map(|i| format!("  codi_text t{i} = ct_jni_in(env, p{i});\n")).collect(); let frees: String = texts.iter().map(|i| format!("  ct_jni_drop(t{i});\n")).collect();
         let room = if texts.is_empty() { String::new() } else { format!("{} ? ct_jni_full(&error) : ", texts.iter().map(|i| format!("t{i}.len < 0")).collect::<Vec<_>>().join(" || ")) };
         let _ = writeln!(c, "CT_EXPORT {ret} {java}c_1{}(ct_jvm *env, void *me, {ps}void *why) {{\n  (void)me; codi_text error = {{ 0 }};\n{hold}{ins}  int code = {room}{lib}_{}({});\n{frees}  if (code) {{ ct_jni_why(env, why, code, &error); return{}; }}\n  {}\n}}", jni(&e.name), e.name, args.join(", "), if e.ret.is_some() { " 0" } else { "" }, if e.ret.is_some() { format!("return {back};") } else { String::new() });
     }
