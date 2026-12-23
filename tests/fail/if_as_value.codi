@@ -1,0 +1,3 @@
+// expect: `Shape` is an interface, not a value
+interface Shape { fn area(self) -> Float }
+fn main() uses io { print(Shape.area(1)) }

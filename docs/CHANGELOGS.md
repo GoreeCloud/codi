@@ -1,6 +1,14 @@
 # Changelogs
 
-## Unreleased: 0.0.6, 2026-12-22
+## Unreleased: 0.0.7, 2026-12-22
+
+- Interfaces: `interface Shape { fn area(self) -> Float }`, promised with `struct Circle: Shape` and asked for with `[T: Shape]`.
+- Permissions are part of a promise. A type can't need more than its interface allows.
+- Types can promise `Show` to be used in text, and `Order` to be compared with `<` and sorted.
+- Fixed: in generic code, `x.name()` could be checked as one function and then call another, if the real type had its own function of that name. It now always means what was checked.
+- `docs/INTERFACES.md` explains all of it.
+
+## 0.0.6, not released, 2026-12-22
 
 - Functions are values. They can be written in place, as in `fn(a, b) = a < b`, stored, passed on and given back.
 - Whoever makes or names a function value needs its permissions, so none can be hidden from `main`.

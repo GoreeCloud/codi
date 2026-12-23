@@ -1,0 +1,5 @@
+// expect: write it as `fn Box.area[T](self: Box[T]) -> Float`
+interface Shape { fn area(self) -> Float }
+struct Box[T]: Shape { v: T }
+fn Box.area(b: Box[Int]) -> Float = 1.0
+fn main() {}

@@ -1,0 +1,21 @@
+// An interface, a type and generic code in another file than the ones that use them.
+pub interface Shape {
+    fn area(self) -> Float
+    fn title(self) -> Text
+    fn bigger(self, other: Self) -> Bool
+}
+
+pub struct Square: Shape { side: Float }
+
+pub fn square(side: Float) -> Square = Square { side: side }
+fn Square.area(s: Square) -> Float = s.side * s.side
+fn Square.title(s: Square) -> Text = "square"
+fn Square.bigger(s: Square, other: Square) -> Bool = s.side > other.side
+
+pub fn total[T: Shape](l: List[T]) -> Float = l.fold(0.0, fn(sum, s) = sum + s.area())
+pub fn biggest[T: Shape](l: List[T]) -> T? {
+    var best = l.first()
+    for s in l { if best.map(fn(b) = s.bigger(b)).otherwise(false) { best = Option.Some(s) } }
+    return best
+}
+pub fn describe[T: Shape](s: T) -> Text = "{s.title()} {s.area()}"

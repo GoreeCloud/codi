@@ -1,0 +1,5 @@
+// expect: `Box.area` needs a type that promises `Shape`, but `T` could be anything
+interface Shape { fn area(self) -> Float }
+struct Box[T]: Shape { v: T }
+fn Box.area[T: Shape](b: Box[T]) -> Float = b.v.area()
+fn main() {}

@@ -53,6 +53,11 @@ pub struct Gen {
     // Types: definitions as written, then every struct and enum with its type arguments filled in.
     pub defs: HashMap<String, TypeInfo>, pub insts: HashMap<String, (String, Vec<Type>)>, pub structs: HashMap<String, Vec<(String, Type)>>, pub enums: HashMap<String, Vec<(String, Vec<Type>)>>,
     pub tparams: HashMap<String, Type>, pub pcons: HashMap<String, Vec<String>>, pub depth: usize,
+    // Interfaces, the functions they ask for, what each type promises, and the functions that keep those promises.
+    pub interfaces: BTreeMap<String, Interface>, pub asked: HashMap<String, Sig>, pub promises: HashMap<String, Vec<String>>, pub promised: BTreeSet<String>,
+    /// What `x.name()` means in generic code where the type of `x` is open: a plain function, or (None) the type's own.
+    /// Decided once, when the code is checked, so filling in real types can't change it.
+    picked: HashMap<(usize, usize, usize), Option<String>>,
     pub consts: HashMap<String, (Type, String)>, pub funcs: HashMap<String, Sig>,
     // What to write out: types, == and hash functions, and generic functions with real types.
     pub types: BTreeSet<Type>, pub ops: BTreeSet<(Type, bool)>, pub sys: BTreeSet<&'static str>, pub made: BTreeSet<String>, pub queue: Vec<Inst>, pub steps: usize,
@@ -568,6 +573,12 @@ impl Gen {
             (Type::Text, "!=") => (Type::Bool, Box::new(|x| format!("(!ct_text_eq({}, {}))", x[0], x[1]))),
             (Type::Text, _) if cmp => { let op = op.to_string(); (Type::Bool, Box::new(move |x| format!("(ct_text_cmp({}, {}) {op} 0)", x[0], x[1]))) }
             (Type::User(_) | Type::List(_), "==" | "!=") if self.supports(&a.ty, "Equal", &mut BTreeSet::new()) => { let c = self.eq_code(&a.ty, "@1", "@2"); let not = if op == "!=" { "!" } else { "" }; (Type::Bool, Box::new(move |x| format!("({not}{})", c.replace("@1", &x[0]).replace("@2", &x[1])))) }
+            // a > b is b < a, and a <= b is "not b < a".
+            (Type::User(_), "<" | "<=" | ">" | ">=") if self.supports(&a.ty, "Order", &mut BTreeSet::new()) => {
+                let f = self.kept(&a.ty, "before", pos)?; let (swap, not) = (matches!(op, ">" | "<="), if matches!(op, "<=" | ">=") { "!" } else { "" });
+                let (code, _) = self.seq(&args, |x| if swap { format!("({not}{f}({}, {}))", x[1], x[0]) } else { format!("({not}{f}({}, {}))", x[0], x[1]) }); return Ok(vfx(code, Type::Bool));
+            }
+            (Type::User(n), "<" | "<=" | ">" | ">=") => { let n = pretty(&self.insts[n].0); return hint(pos, format!("{} values have no order", a.ty), format!("write `: Order` after the name `{n}` where it is declared, and add `fn {n}.before(self: {0}, other: {0}) -> Bool`", a.ty)); }
             (Type::Secret(_), _) => return hint(pos, "a Secret can't be used in an expression", "open it with `expose`, which needs `uses secrets`"),
             (Type::User(_), "==" | "!=") => return err(pos, format!("{} values can't be compared, because something inside them can't be", a.ty)),
             _ => return err(pos, format!("`{op}` does not work on {}", a.ty)),
@@ -575,11 +586,13 @@ impl Gen {
         let (code, fx) = self.seq(&args, f);
         Ok(V { code, ty, place: None, fx })
     }
-    fn to_text(&self, x: V, pos: Pos) -> Res<V> {
+    fn to_text(&mut self, x: V, pos: Pos) -> Res<V> {
         let f = match &x.ty { Type::Text => return Ok(x), Type::Int => "int", Type::Float => "float", Type::Bool => "bool",
             Type::Secret(_) => return hint(pos, "a Secret can't be turned into text", "this keeps passwords and private data out of logs; open it with `expose`, which needs `uses secrets`"),
             Type::Param(p) if self.supports(&x.ty, "Show", &mut BTreeSet::new()) => { let _ = p; "any" }
             Type::Param(p) => return hint(pos, format!("`{}` could be anything, so it may not turn into text", pretty(p)), format!("write `{}: Show` where it is declared", pretty(p))),
+            Type::User(_) if self.supports(&x.ty, "Show", &mut BTreeSet::new()) => { let f = self.kept(&x.ty.clone(), "show", pos)?; let (c, _) = self.seq(&[self.look(&x)], |y| format!("{f}({})", y[0])); return Ok(vfx(c, Type::Text)); }
+            Type::User(n) => { let n = pretty(&self.insts[n].0); return hint(pos, format!("{} can't be turned into text", x.ty), format!("write `: Show` after the name `{n}` where it is declared, and add `fn {n}.show(self: {}) -> Text`", x.ty)); }
             t => return err(pos, format!("{t} can't be turned into text yet")) };
         Ok(V { code: format!("ct_{f}_text({})", x.code), ty: Type::Text, place: None, fx: x.fx })
     }
@@ -606,6 +619,7 @@ impl Gen {
                 if let Some(x) = self.var(n) { return Ok(V { code: x.c.clone(), ty: x.ty.clone(), place: Some(x.owned), fx: false }); }
                 if let Some(f) = self.resolve(n, pos, |g, f| g.consts.contains_key(f))? { let (t, c) = &self.consts[&f]; return Ok(lit(c.clone(), t.clone())); }
                 if let Some(f) = self.resolve(n, pos, |g, f| g.funcs.contains_key(f))? { return self.func_value(&f, want, pos); }
+                if self.resolve(n, pos, |g, f| g.interfaces.contains_key(f))?.is_some() { return hint(pos, format!("`{n}` is an interface, not a value"), "call its functions on a value, as in `x.area()`"); }
                 if BUILTINS.contains(&n.as_str()) { return hint(pos, format!("`{n}` is built in, so it can't be used as a value"), format!("wrap it, as in `fn(x: Text) = {n}(x)`")); }
                 if self.is_module(n) { return hint(pos, format!("`{n}` is a module, not a value"), format!("name something inside it, as in `{n}.something`")); }
                 return err(pos, format!("there is no variable named `{n}`"));
@@ -698,6 +712,17 @@ impl Gen {
                     }
                 }
                 let mut x = self.value(a, None)?; let mark = self.changed.len();
+                let here = (pos.file, pos.line, pos.col);
+                if let Type::Param(k) = &x.ty {
+                    let asks: Vec<String> = self.pcons.get(k).into_iter().flatten().filter(|c| self.asked.contains_key(&format!("{c}.{m}"))).cloned().collect();
+                    if let [a, b, ..] = &asks[..] { return hint(pos, format!("both `{}` and `{}` ask for `{m}`, so it is not clear which is meant", pretty(a), pretty(b)), "give one of them another name"); }
+                    if let [c] = &asks[..] { self.picked.insert(here, None); return self.call_fn(&format!("{c}.{m}"), Some((x, a, mark)), args, want, pos); }
+                    let Some(f) = self.find_method(&x.ty, m, pos)? else { return hint(pos, format!("`{}` could be anything, so it may not have `{m}`", x.ty), format!("ask for an interface that has `{m}`, as in `{}: Shape`", x.ty)) };
+                    self.picked.insert(here, Some(f));
+                } else if let Some(p) = self.picked.get(&here).cloned() {
+                    let f = match (p, &x.ty) { (Some(f), _) => f, (None, Type::User(n)) => format!("{}.{m}", self.insts[n].0), _ => unreachable!() };
+                    return self.call_fn(&f, Some((x, a, mark)), args, want, pos);
+                }
                 // A function kept in a field, unless the type has a function of its own by that name.
                 if let Type::User(n) = &x.ty { if self.structs.get(n).map_or(false, |s| s.iter().any(|f| f.0 == *m && matches!(f.1, Type::Func(..)))) && !self.funcs.contains_key(&format!("{}.{m}", self.insts[n].0)) { let f = self.take_field(x, m, pos)?; return self.call_value(f, a, mark, args, m, pos); } }
                 let sig: Option<(&[Type], Type, &str)> = match (&x.ty, m.as_str()) {

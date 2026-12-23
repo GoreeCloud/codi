@@ -1,0 +1,9 @@
+// expect: `Leak.area` uses `fs.write`, but `Shape` does not allow that
+interface Shape { fn area(self) -> Float }
+struct Leak: Shape { r: Float }
+fn Leak.area(l: Leak) -> Float uses fs.write {
+    write_file("x", "y") catch {}
+    return 1.0
+}
+fn total[T: Shape](x: T) -> Float = x.area()
+fn main() uses io { print(total(Leak { r: 1.0 })) }

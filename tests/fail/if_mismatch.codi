@@ -1,0 +1,5 @@
+// expect: write it as `fn Circle.area(self: Circle) -> Float`
+interface Shape { fn area(self) -> Float }
+struct Circle: Shape { r: Float }
+fn Circle.area(c: Circle) -> Int = 1
+fn main() {}

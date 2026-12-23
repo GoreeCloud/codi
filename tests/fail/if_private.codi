@@ -1,0 +1,5 @@
+// expect: `Hidden` is private to `rules`
+use parts.rules
+
+struct C: rules.Hidden { r: Float }
+fn main() {}

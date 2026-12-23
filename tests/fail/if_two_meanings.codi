@@ -1,0 +1,5 @@
+// expect: both `A` and `B` ask for `go`
+interface A { fn go(self) -> Int }
+interface B { fn go(self) -> Int }
+fn f[T: A + B](x: T) -> Int = x.go()
+fn main() {}

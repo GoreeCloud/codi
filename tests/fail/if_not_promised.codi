@@ -1,0 +1,6 @@
+// expect: `total` needs a type that promises `Shape`, but Point does not
+interface Shape { fn area(self) -> Float }
+struct Point { x: Int }
+fn Point.area(p: Point) -> Float = 0.0
+fn total[T: Shape](x: T) -> Float = x.area()
+fn main() uses io { print(total(Point { x: 1 })) }

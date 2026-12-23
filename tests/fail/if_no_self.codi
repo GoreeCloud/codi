@@ -1,0 +1,3 @@
+// expect: the first parameter of `go` has to be `self`
+interface A { fn go(x: Int) -> Int }
+fn main() {}

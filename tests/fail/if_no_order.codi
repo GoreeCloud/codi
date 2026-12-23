@@ -1,0 +1,3 @@
+// expect: P values have no order
+struct P { n: Int }
+fn main() uses io { print(P { n: 1 } < P { n: 2 }) }

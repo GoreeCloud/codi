@@ -1,0 +1,3 @@
+// expect: an interface only says what a type has to be able to do
+interface A { fn go(self) -> Int = 1 }
+fn main() {}
