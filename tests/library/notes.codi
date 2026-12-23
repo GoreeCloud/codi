@@ -56,3 +56,14 @@ export fn sha256(path: Text) -> Text! uses fs.read = (try files.sha256(path, 100
 // Names that C and C++ keep for themselves.
 export fn keep(int: Int, class: Text, result: Bool) -> Int = int
 export fn deep(n: Int) -> Int = if n == 0 { 1 / n } else { deep(n - 1) }
+// Never comes back with an answer; each step keeps some text, so it needs room of its own.
+export fn fall(n: Int, text: Text) -> Int {
+    let more = "{text}{n % 10}"
+    return if n == 0 { more.len } else { fall(n - 1, more.slice(1, more.len)) + more.len }
+}
+export fn say(text: Text) uses io {
+    print(text)
+    print_error("problem")
+}
+export fn ask() -> Text uses io = read_line().otherwise("nothing")
+export fn ask_all() -> Text! uses io = read_input()

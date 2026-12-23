@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 
 enum Pass { Int, Float, Bool, Text, /** A struct or enum, with its name in C. */ Handle(Type, String) }
-struct Export { name: String, call: String, params: Vec<(String, Pass, bool)>, ret: Option<Pass>, fails: bool, text: String }
+struct Export { /** As written in Codi. */ own: String, name: String, call: String, params: Vec<(String, Pass, bool)>, ret: Option<Pass>, fails: bool, text: String }
 
 /// `MyDoc.addLine` becomes `my_doc_add_line`.
 fn snake(s: &str) -> String {
@@ -47,7 +47,7 @@ fn exports(g: &Gen, m: &Module) -> Res<Vec<Export>> {
         for h in params.iter().map(|p| &p.1).chain(&ret) { if let Pass::Handle(t, n) = h { if let Some(o) = names.insert(format!("{n}_free"), format!("the type {t}")) { if o != format!("the type {t}") { return hint(f.pos, format!("{o} and what releases {t} would both be `{n}_free` in C"), "rename one of them"); } } } }
         if let Some(o) = names.insert(name.clone(), format!("`{}`", f.name)) { return hint(f.pos, format!("`{}` and {o} would both be `{name}` in C", f.name), "rename one of them"); }
         if name == "text_free" || name == "blocks" { return hint(f.pos, format!("`{name}` is a name that every library already has"), "rename the function"); }
-        v.push(Export { name, call: format!("fn_{}", cid(&f.name)), params, ret, fails, text });
+        v.push(Export { own: f.name.clone(), name, call: format!("fn_{}", cid(&f.name)), params, ret, fails, text });
     }
     // A type can turn up after a function that takes its name.
     let all: Vec<&String> = v.iter().map(|e| &e.name).collect();
@@ -55,8 +55,57 @@ fn exports(g: &Gen, m: &Module) -> Res<Vec<Export>> {
     Ok(v)
 }
 
-/// The C functions and the header. With no name it only checks.
-pub fn write(g: &mut Gen, m: &Module, lib: Option<&str>) -> Res<(String, String)> {
+/// How a library looks from outside: a C header, JavaScript, and types for TypeScript.
+#[derive(Default)]
+pub struct Faces { pub c: String, pub js: String, pub ts: String }
+
+/// `add_line` becomes `addLine`, and `kit.Doc` becomes `KitDoc`.
+fn camel(s: &str, big: bool) -> String {
+    let mut o = String::new(); let mut up = big;
+    for (i, c) in s.chars().enumerate() { if (c == '_' || c == '.') && i > 0 && !s[..i].chars().all(|c| c == '_') { up = true; } else if up { o.push(c.to_ascii_uppercase()); up = false; } else { o.push(c); } } o
+}
+/// Words that can't be the name of a parameter in TypeScript.
+const JS_TAKEN: &[&str] = &["arguments", "await", "break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete", "do", "else", "enum", "eval", "export", "extends", "false", "finally", "for", "function", "if", "implements", "import", "in", "instanceof", "interface", "let", "new", "null", "package", "private", "protected", "public", "return", "static", "super", "switch", "this", "throw", "true", "try", "typeof", "var", "void", "while", "with", "yield"];
+
+/// JavaScript and TypeScript for the web build. A function whose first parameter is its own type becomes a method.
+fn script(m: &Module, lib: &str, all: &[Export]) -> Res<(String, String)> {
+    let (mut types, mut free): (BTreeMap<String, String>, Vec<usize>) = (BTreeMap::new(), vec![]); let class = |t: &Type| camel(&t.to_string(), true);
+    for e in all { for p in e.params.iter().map(|p| &p.1).chain(&e.ret) { if let Pass::Handle(t, n) = p { types.insert(class(t), n.clone()); } } }
+    let (mut methods, mut made): (BTreeMap<String, Vec<usize>>, BTreeMap<String, Vec<usize>>) = Default::default(); let mut seen: BTreeMap<String, String> = types.keys().map(|t| (t.clone(), format!("the type {t}"))).collect();
+    for (i, e) in all.iter().enumerate() {
+        let (at, name) = match e.own.split_once('.') {
+            Some((t, n)) if types.contains_key(t) => { let own = matches!(e.params.first(), Some((_, Pass::Handle(p, _), _)) if class(p) == t); if own { &mut methods } else { &mut made }.entry(t.into()).or_default().push(i); (format!("{t}{}", if own { "#" } else { "." }), camel(n, false)) }
+            _ => { free.push(i); (String::new(), camel(&e.own, false)) } };
+        let pos = m.prog.funcs.iter().find(|f| f.name == e.own).map_or(Pos { file: 0, line: 1, col: 1 }, |f| f.pos);
+        if at.ends_with('#') && matches!(name.as_str(), "constructor" | "free") { return hint(pos, format!("`{}` would be `{name}` in JavaScript, which every object already has", e.own), "rename it"); }
+        if let Some(o) = seen.insert(format!("{at}{name}"), format!("`{}`", e.own)) { return hint(pos, format!("`{}` and {o} would both be `{name}` in JavaScript", e.own), "rename one of them"); }
+    }
+    let kind = |p: &Pass| match p { Pass::Int => "'int'".to_string(), Pass::Float => "'float'".into(), Pass::Bool => "'bool'".into(), Pass::Text => "'text'".into(), Pass::Handle(t, _) => class(t) };
+    let ty = |p: &Pass, into: bool| match p { Pass::Int => if into { "Int".to_string() } else { "bigint".into() }, Pass::Float => "number".into(), Pass::Bool => "boolean".into(), Pass::Text => "string".into(), Pass::Handle(t, _) => class(t) };
+    let last = |e: &Export| camel(e.own.split_once('.').filter(|x| types.contains_key(x.0)).map_or(&e.own, |x| x.1), false);
+    let call = |e: &Export| format!("c.fn('{lib}_{}', [{}], {})", e.name, e.params.iter().map(|(n, p, _)| format!("['{n}', {}]", kind(p))).collect::<Vec<_>>().join(", "), e.ret.as_ref().map_or("null".into(), kind));
+    let sig = |e: &Export, skip: usize| format!("  /** `{}` */\n  {}({}): {};\n", e.text.replace("*/", "* /"), if last(e) == "new" { "\"new\"".into() } else { last(e) } /* bare, TypeScript reads it as a constructor */, e.params[skip..].iter().map(|(n, p, _)| { let n = camel(n, false); format!("{n}{}: {}", if JS_TAKEN.contains(&n.as_str()) { "_" } else { "" }, ty(p, true)) }).collect::<Vec<_>>().join(", "), e.ret.as_ref().map_or("void".into(), |r| ty(r, false)));
+    let main = camel(lib, true); let main = if types.contains_key(&main) { format!("{main}Library") } else { main };
+    let mut js = format!("// {lib}.mjs - written by Codi {}. Do not edit.\n{}{}\n/** Loads {lib}.wasm, which is expected beside this file unless `source` says otherwise. */\nexport async function load(source, options) {{\n  const c = await codiLibrary(new URL('./{lib}.wasm', import.meta.url), source, options);\n", env!("CARGO_PKG_VERSION"), include_str!("../runtime/codi_host.mjs"), include_str!("../runtime/codi_lib.mjs"));
+    let mut ts = format!("// {lib}.d.mts - written by Codi {}. Do not edit.\n\n/** A whole number of 64 bits. Codi gives back a bigint, and also takes a number if it is whole and below 2^53. */\nexport type Int = bigint | number;\n\n/** A failure that Codi code reported, or (with `stopped`) a mistake that it ran into, such as an overflow. */\nexport declare class CodiError extends Error {{\n  readonly stopped: boolean;\n}}\n", env!("CARGO_PKG_VERSION"));
+    for (t, n) in &types { let _ = writeln!(js, "  const {t} = c.type('{t}', '{lib}_{n}_free');"); }
+    for (t, _) in &types {
+        let own: Vec<&Export> = methods.get(t).into_iter().flatten().map(|i| &all[*i]).collect();
+        if !own.is_empty() { let _ = writeln!(js, "  {t}.methods({{\n{}  }});", own.iter().map(|e| format!("    {}: {},\n", last(e), call(e))).collect::<String>()); }
+        let _ = write!(ts, "\n/** Lives in Codi's memory. Call `free` when done; if you forget, it is released some time after the last use. */\nexport interface {t} {{\n{}  free(): void;\n}}\n", own.iter().map(|e| sig(e, 1)).collect::<String>());
+    }
+    js += "  return Object.freeze({\n"; let _ = write!(ts, "\nexport interface {main} {{\n");
+    for i in &free { let e = &all[*i]; let _ = writeln!(js, "    {}: {},", last(e), call(e)); ts += &sig(e, 0); }
+    for (t, is) in &made {
+        let _ = writeln!(js, "    {t}: Object.freeze({{\n{}    }}),", is.iter().map(|i| format!("      {}: {},\n", last(&all[*i]), call(&all[*i]))).collect::<String>());
+        let _ = write!(ts, "  readonly {t}: {{\n{}  }};\n", is.iter().map(|i| sig(&all[*i], 0).lines().map(|l| format!("  {l}\n")).collect::<String>()).collect::<String>());
+    }
+    js += "  });\n}\n"; let _ = write!(ts, "}}\n\nexport interface Options {{\n  /** Receives each line that Codi prints. The console, unless given. */\n  print?: (text: string, isError: boolean) => void;\n  /** What Codi reads as typed input. */\n  input?: string | Uint8Array | (() => string | Uint8Array);\n}}\n\n/** Loads {lib}.wasm, which is expected beside {lib}.mjs unless `source` says otherwise. */\nexport function load(source?: string | URL | ArrayBuffer | Uint8Array | WebAssembly.Module | Response, options?: Options): Promise<{main}>;\n");
+    Ok((js, ts))
+}
+
+/// The C functions and what other languages see. With no name it only checks.
+pub fn write(g: &mut Gen, m: &Module, lib: Option<&str>) -> Res<(String, Faces)> {
     let all = exports(g, m)?; let Some(lib) = lib else { return Ok(Default::default()) };
     if all.is_empty() { return hint(Pos { file: 0, line: 1, col: 1 }, "this file exports nothing, so it can't be a library", "write `export` in front of the functions that other languages may call"); }
     let mut handles: BTreeMap<String, Type> = BTreeMap::new();
@@ -66,7 +115,7 @@ pub fn write(g: &mut Gen, m: &Module, lib: Option<&str>) -> Res<(String, String)
     let _ = writeln!(c, "CT_EXPORT void {lib}_text_free(codi_text *t) {{ if (!t) return; ct_give_back(t); }}\n#ifdef CT_CHECK_MEMORY\nCT_EXPORT int64_t {lib}_blocks(void) {{ return ct_live; }}\n#endif");
     for (n, t) in &handles {
         let b = mangle(t); let _ = writeln!(h, "\n/* {t}: made and used only by the functions below. */\ntypedef struct {lib}_{n} {lib}_{n};\nvoid {lib}_{n}_free({lib}_{n} *value);");
-        let _ = writeln!(c, "typedef struct {lib}_{n} {lib}_{n};\nCT_EXPORT void {lib}_{n}_free({lib}_{n} *p) {{ if (!p) return; pthread_mutex_lock(&ct_lock); if (!_setjmp(ct_stop)) unbox_{b}((box_{b} *)p); else ct_depth = 0; pthread_mutex_unlock(&ct_lock); }}");
+        let _ = writeln!(c, "typedef struct {lib}_{n} {lib}_{n};\nCT_EXPORT void {lib}_{n}_free({lib}_{n} *p) {{ if (!p) return; CT_LOCK(); if (!CT_CAUGHT()) unbox_{b}((box_{b} *)p); else ct_depth = 0; CT_UNLOCK(); }}");
     }
     for e in &all {
         let ty = |p: &Pass| match p { Pass::Int => "int64_t ".to_string(), Pass::Float => "double ".into(), Pass::Bool => "bool ".into(), Pass::Text => "codi_text ".into(), Pass::Handle(_, n) => format!("{lib}_{n} *") };
@@ -88,7 +137,7 @@ pub fn write(g: &mut Gen, m: &Module, lib: Option<&str>) -> Res<(String, String)
         let need = if e.ret.is_some() { "    if (!result) ct_trap(\"there is no place for the result: result is NULL\", 0);\n" } else { "" };
         let rt = match (&e.ret, e.fails) { (_, true) => { let t = match &e.ret { None => Type::Nothing, Some(Pass::Int) => Type::Int, Some(Pass::Float) => Type::Float, Some(Pass::Bool) => Type::Bool, Some(Pass::Text) => Type::Text, Some(Pass::Handle(t, _)) => t.clone() }; ctype(&Type::Fallible(Box::new(t))) } _ => String::new() };
         let body = if e.fails { format!("    {rt} r = {call};\n    if (r.e) code = ct_failed(r.e, error); {}\n", if e.ret.is_some() { format!("else {{ {} }}", give("r.v")) } else { String::new() }) } else if e.ret.is_some() { format!("    __auto_type r = {call};\n    {}\n", give("r")) } else { format!("    {call};\n") };
-        let _ = writeln!(c, "CT_EXPORT {head} {{\n  if (error) *error = (codi_text){{ 0 }};\n{zero}  pthread_mutex_lock(&ct_lock); if (_setjmp(ct_stop)) return ct_stopped(error);\n  int code = CODI_OK;\n  {{\n{need}{pre}{body}  }}\n  pthread_mutex_unlock(&ct_lock); return code;\n}}");
+        let _ = writeln!(c, "CT_EXPORT {head} {{\n  if (error) *error = (codi_text){{ 0 }};\n{zero}  CT_LOCK(); if (CT_CAUGHT()) return ct_stopped(error);\n  int code = CODI_OK;\n  {{\n{need}{pre}{body}  }}\n  CT_UNLOCK(); return code;\n}}");
     }
-    h += "\n#ifdef __cplusplus\n}\n#endif\n#endif\n"; Ok((c, h))
+    h += "\n#ifdef __cplusplus\n}\n#endif\n#endif\n"; let (js, ts) = script(m, lib, &all)?; Ok((c, Faces { c: h, js, ts }))
 }

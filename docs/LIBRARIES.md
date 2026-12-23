@@ -1,6 +1,6 @@
 # Calling Codi from other languages
 
-Codi code can be built as a library that C, and every language that can call C, can use.
+Codi code can be built as a library, for C and every language that can call C, or for web pages and Node.
 
 `greet.codi`:
 
@@ -50,6 +50,37 @@ gcc main.c -Iout out/libgreet.a -lm -pthread -o main
 
 This prints `Hello Ada, visit 1`.
 
+## From JavaScript and TypeScript
+
+```sh
+codi build greet.codi --library --target web -o out
+```
+
+This makes `greet.wasm`, `greet.mjs` and `greet.d.mts`, for browsers and Node. There is nothing to install and no build step.
+
+```ts
+import { load, CodiError } from './out/greet.mjs';
+
+const greet = await load();
+const guest = greet.Guest.new('Ada');
+console.log(guest.welcome());
+guest.free();
+try {
+  greet.Guest.new(' ');
+} catch (e) {
+  if (e instanceof CodiError) console.log(e.message);
+}
+```
+
+This prints `Hello Ada, visit 1` and `a guest needs a name`.
+
+- `Int` becomes `bigint`, because an ordinary JavaScript number loses digits above 2^53. You can pass a number if it is whole and small enough. `Float`, `Bool` and `Text` become `number`, `boolean` and `string`.
+- A function whose first parameter is its own type becomes a method. Names such as `add_line` become `addLine`.
+- A failure is thrown as a `CodiError`. Its `stopped` is true if the code ran into a mistake. A value of the wrong kind is a `TypeError` or `RangeError`, and never reaches Codi.
+- `free` gives the memory back at once. If you forget, it is given back some time after the last use. Using an object after `free` is an error with a clear message.
+- `load` finds the `.wasm` file beside the `.mjs` file. You can also pass an address, bytes or a `Response`, and then options: `print` receives what Codi prints, and `input` is what it reads as typed input.
+- A page with a content security policy needs `'wasm-unsafe-eval'` in `script-src`.
+
 ## What can be exported
 
 - `export fn` lets other languages call a function in the main file. Everything else stays out of sight.
@@ -60,7 +91,7 @@ This prints `Hello Ada, visit 1`.
 
 ## When something goes wrong
 
-Every function returns one of three codes. `error` says why, unless you pass NULL.
+In C, every function returns one of three codes. `error` says why, unless you pass NULL.
 
 | Code | Meaning |
 | --- | --- |
@@ -80,8 +111,9 @@ Every function returns one of three codes. `error` says why, unless you pass NUL
 
 ## Limits
 
-- Tested on Linux x86-64 with C, C++ and Python. Android and the web come next, together with Kotlin and TypeScript.
-- Very deep recursion still ends the whole program, because the system stops it.
-- Using a pointer after releasing it, or releasing it twice, is a mistake that Codi can't catch.
-- The C functions may still change until Codi 1.0. Build the library and the header together.
+- Tested on Linux x86-64 with C, C++ and Python, and on the web with Node 22 and Chrome. Firefox, Safari and Android are untested.
+- Web libraries can't use files.
+- Very deep recursion ends the whole program, because the system stops it. On the web it comes back as an error.
+- In C, using a pointer after releasing it, or releasing it twice, is a mistake that Codi can't catch.
+- What a library looks like from outside may still change until Codi 1.0. Always use files from the same build together.
 - Codi can't call C code yet.

@@ -16,7 +16,8 @@ const HELP: &str = concat!("Codi ", env!("CARGO_PKG_VERSION"), " (stage-0 bootst
   codi permissions <file>    show what a program is allowed to do, and why
   codi run <file> --check-memory   also prove that all memory was released
   codi build <file> [-o out] [--target native|web] [--tests]
-  codi build <file> --library [-o folder]   make a library that C and other languages can call
+  codi build <file> --library [-o folder] [--target native|web]   make a library that C, or
+                             JavaScript and TypeScript, can call
   codi emit-c <file>         show the generated C
 
 Set CODI_CC to choose the C compiler (default: cc; web needs clang).");
@@ -187,19 +188,19 @@ fn cli() {
         _ => {
             let opt = |n: &str| args.iter().position(|a| a == n).and_then(|i| args.get(i + 1));
             let web = match opt("--target").map(String::as_str) { None | Some("native") => false, Some("web") => true, Some(t) => die(&format!("unknown target `{t}`; use native or web")) };
-            let build = cmd == "build"; if library.is_some() && web { die("a library for the web is not possible yet; leave out `--target web`"); }
+            let build = cmd == "build";
             let stem = Path::new(file).file_stem().unwrap().to_string_lossy().to_string();
             let dir = std::env::temp_dir().join(format!("codi-{}", std::process::id()));
             std::fs::create_dir_all(&dir).unwrap_or_else(|e| die(&format!("can't make a build folder: {e}")));
             let dest = if build { opt("-o").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(if web { format!("{stem}.wasm") } else { stem })) } else { dir.join("program") };
             let c = dir.join("program.c");
             std::fs::write(&c, &out.c).unwrap_or_else(|e| die(&format!("can't write the build file: {e}")));
-            if let Some(n) = &library { let r = make_library(n, &dir, &out, opt("-o").map_or(".", String::as_str), args.iter().any(|a| a == "--check-memory")); let _ = std::fs::remove_dir_all(&dir); r.unwrap_or_else(|e| die(&e)); return; }
+            if let Some(n) = &library { let r = if web { make_web_library } else { make_library }(n, &dir, &out, opt("-o").map_or(".", String::as_str), args.iter().any(|a| a == "--check-memory")); let _ = std::fs::remove_dir_all(&dir); r.unwrap_or_else(|e| die(&e)); return; }
             let hacl = if out.sha && !web { let h = dir.join("hacl"); for (f, text) in HACL { let p = h.join(f); std::fs::create_dir_all(p.parent().unwrap()).and_then(|_| std::fs::write(&p, text)).unwrap_or_else(|e| die(&format!("can't write the build file: {e}"))); } Some(h) } else { None };
             cc(&c, &dest, web, hacl.as_deref(), args.iter().any(|a| a == "--check-memory"));
             if build {
                 let _ = std::fs::remove_dir_all(&dir);
-                if web { let js = dest.with_extension("mjs"); std::fs::write(&js, include_str!("../runtime/codi_web.mjs")).unwrap_or_else(|e| die(&e.to_string())); println!("built {} and {}", dest.display(), js.display()); } else { println!("built {}", dest.display()); }
+                if web { let js = dest.with_extension("mjs"); std::fs::write(&js, concat!(include_str!("../runtime/codi_host.mjs"), include_str!("../runtime/codi_web.mjs"))).unwrap_or_else(|e| die(&e.to_string())); println!("built {} and {}", dest.display(), js.display()); } else { println!("built {}", dest.display()); }
             } else {
                 let s = Command::new(&dest).args(&pass).status(); let _ = std::fs::remove_dir_all(&dir);
                 match s { Ok(s) => { if testing { println!("{} test(s) run", out.tests); } match s.code() { Some(c) => exit(c), None => die("the program was stopped by the system (possibly too much recursion)") } } Err(e) => die(&e.to_string()) }
@@ -232,7 +233,7 @@ fn cc(src: &Path, dest: &Path, web: bool, hacl: Option<&Path>, check_memory: boo
     let name = std::env::var("CODI_CC").unwrap_or_else(|_| if web { "clang".into() } else { "cc".into() });
     let mut c = Command::new(&name);
     c.args(["-std=gnu11", "-O2", "-w", "-fno-strict-aliasing"]);
-    if web { c.args(["--target=wasm32", "-ffreestanding", "-nostdlib", "-mbulk-memory", "-Wl,--no-entry", "-Wl,-z,stack-size=1048576"]); }
+    if web { c.args(["--target=wasm32", "-ffreestanding", "-nostdlib", "-mbulk-memory", "-Wl,--no-entry", "-Wl,-z,stack-size=1048576", "-Wl,--stack-first"]); }
     if check_memory { c.arg("-DCT_CHECK_MEMORY"); }
     if let Ok(f) = std::env::var("CODI_CFLAGS") { c.args(f.split_whitespace()); }
     if let Some(h) = hacl { c.arg("-I").arg(h).arg("-I").arg(h.join("include")).arg(h.join("Hacl_Hash_SHA2.c")); }
@@ -262,7 +263,19 @@ fn make_library(name: &str, dir: &Path, out: &gen::Output, to: &str, check_memor
     let (so, a, head) = (to.join(format!("lib{name}.so")), to.join(format!("lib{name}.a")), to.join(format!("{name}.h")));
     let mut c = Command::new(&cc); c.arg("-shared").args(flags.split_whitespace()); if !cfg!(target_os = "macos") { c.arg(format!("-Wl,-soname,lib{name}.so")); } c.args(&objs).arg("-o").arg(&so).args(["-lm", "-pthread"]); run(c, "linking the library")?;
     let _ = std::fs::remove_file(&a); let mut c = Command::new(&ar); c.arg("rcs").arg(&a).args(&objs); run(c, "packing the library")?;
-    std::fs::write(&head, &out.header).map_err(|e| format!("can't write {}: {e}", head.display()))?; println!("built {}, {} and {}", so.display(), a.display(), head.display()); Ok(())
+    std::fs::write(&head, &out.faces.c).map_err(|e| format!("can't write {}: {e}", head.display()))?; println!("built {}, {} and {}", so.display(), a.display(), head.display()); Ok(())
+}
+
+/// Builds NAME.wasm, NAME.mjs and NAME.d.mts, for browsers and Node.
+fn make_web_library(name: &str, dir: &Path, out: &gen::Output, to: &str, check_memory: bool) -> Result<(), String> {
+    let to = Path::new(to); std::fs::create_dir_all(to).map_err(|e| format!("can't make the folder {}: {e}", to.display()))?;
+    let cc = std::env::var("CODI_CC").unwrap_or_else(|_| "clang".into()); let file = |e: &str| to.join(format!("{name}.{e}")); let mut c = Command::new(&cc);
+    // The stack comes first in memory, so one that grows too large hits the edge instead of the program's data.
+    c.args(["-std=gnu11", "-O2", "-w", "-fno-strict-aliasing", "--target=wasm32", "-ffreestanding", "-nostdlib", "-mbulk-memory", "-fvisibility=hidden", "-Wl,--no-entry", "-Wl,--export-dynamic", "-Wl,--export=__stack_pointer", "-Wl,-z,stack-size=1048576", "-Wl,--stack-first"]);
+    if check_memory { c.arg("-DCT_CHECK_MEMORY"); } c.args(std::env::var("CODI_CFLAGS").unwrap_or_default().split_whitespace()).arg(dir.join("program.c")).arg("-o").arg(file("wasm"));
+    match c.output() { Ok(o) if o.status.success() => {} Ok(o) => return Err(format!("{}\ncompiling the library failed", String::from_utf8_lossy(&o.stderr))), Err(e) => return Err(format!("can't start `{cc}`: {e}")) }
+    for (e, text) in [("mjs", &out.faces.js), ("d.mts", &out.faces.ts)] { std::fs::write(file(e), text).map_err(|x| format!("can't write {}: {x}", file(e).display()))?; }
+    println!("built {}, {} and {}", file("wasm").display(), file("mjs").display(), file("d.mts").display()); Ok(())
 }
 
 fn permissions(mods: &[Module], g: &gen::Gen) {

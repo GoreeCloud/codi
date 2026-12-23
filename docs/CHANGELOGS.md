@@ -1,6 +1,13 @@
 # Changelogs
 
-## Unreleased: 0.0.9, 2026-12-22
+## Unreleased: 0.0.10, 2026-12-22
+
+- Web libraries: `codi build <file> --library --target web` makes a `.wasm` file, a `.mjs` file and types for TypeScript. They work in browsers and in Node.
+- `read_line()` and `read_input()` work in web builds. `runCodi` has an `input` option, and `node app.mjs` reads what is typed or piped in.
+- Too much recursion in a web build is reported, and no longer writes over the program's own data.
+- `docs/LIBRARIES.md` explains web libraries too.
+
+## 0.0.9, not released, 2026-12-22
 
 - Libraries: `export fn` and `codi build <file> --library` make a shared library, a static library and a C header.
 - In a library, a mistake such as an overflow comes back as an error. It does not end the program that called it.
