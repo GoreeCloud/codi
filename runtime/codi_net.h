@@ -77,11 +77,17 @@ static int ct_net_wait(int fd, short what, int also, int64_t until) {
   ct_let_go(w); return r;
 }
 
+#include <arpa/inet.h>
+#if defined(__ANDROID__) && !defined(CT_JAVA_TLS)
+#define CT_JAVA_TLS
+#endif
+#ifdef CT_JAVA_TLS
+#include "codi_java.h"
+#else
 /* Encryption comes from the system's own OpenSSL 3, so a repair there reaches every program without building it again. It is
    opened when it is first needed, and programs that never need it work without it. `tests/net/openssl.c` compares the numbers
    below with OpenSSL's own. */
 #include <dlfcn.h>
-#include <arpa/inet.h>
 #define CT_SSL_LIST(X) \
   X(void *, TLS_client_method, (void)) X(void *, TLS_server_method, (void)) X(void *, SSL_CTX_new, (void *)) X(void, SSL_CTX_free, (void *)) X(long, SSL_CTX_ctrl, (void *, int, long, void *)) \
   X(void, SSL_CTX_set_security_level, (void *, int)) X(int, SSL_CTX_set_cipher_list, (void *, const char *)) X(uint64_t, SSL_CTX_set_options, (void *, uint64_t)) X(int, SSL_CTX_set_num_tickets, (void *, size_t)) \
@@ -141,6 +147,8 @@ static void ct_ssl_open(void) {
 static ct_text *ct_ssl_ready(void) { pthread_once(&ct_ssl_once, ct_ssl_open); return ct_ssl_there ? NULL : ct_fail(CT_T("this system has no OpenSSL 3, which encrypted connections need")); }
 /* What OpenSSL says went wrong first. */
 static const char *ct_ssl_why(const char *otherwise) { unsigned long e = ct_ssl.ERR_get_error(); const char *w = e ? ct_ssl.ERR_reason_error_string(e) : NULL; ct_ssl.ERR_clear_error(); return e >> 23 == 20 && (e & 0x7fffff) == 267 ? "what comes back is not encrypted" : w ? w : otherwise; }
+static void ct_ssl_forget(void) { ct_ssl.ERR_clear_error(); }
+static const char *ct_ssl_other(long e) { return ct_ssl.X509_verify_cert_error_string(e); }
 static ct_text *ct_two(const char *a, const char *b) { ct_text p[2] = { { a, (int64_t)strlen(a), 0 }, { b, (int64_t)strlen(b), 0 } }; return ct_fail(ct_cat(2, p)); }
 
 /* Gives a connection its encryption, and lets both sides agree on it. */
@@ -189,15 +197,16 @@ static int ct_certificates(ct_text pem, int (*use)(void *ctx, void *cert, int i)
 }
 static int ct_trust_one(void *ctx, void *x, int i) { (void)i; int ok = ct_ssl.X509_STORE_add_cert(ct_ssl.SSL_CTX_get_cert_store(ctx), x); ct_ssl.X509_free(x); return ok; }
 static int ct_show_one(void *ctx, void *x, int i) { if (i) { int ok = (int)ct_ssl.SSL_CTX_ctrl(ctx, CT_ADD_CHAIN, 0, x); if (ok != 1) ct_ssl.X509_free(x); return ok; } int ok = ct_ssl.SSL_CTX_use_certificate(ctx, x); ct_ssl.X509_free(x); return ok; }
+static void ct_ctx_free(void *ctx) { if (ctx) ct_ssl.SSL_CTX_free(ctx); }
+#endif
 static const char *ct_distrust(long e) {
   switch (e) {
     case 9: return "its certificate is not valid yet"; case 10: return "its certificate has expired"; case 18: return "it signed its own certificate"; case 19: case 20: case 21: return "nobody that this program trusts has signed its certificate";
     case 7: return "its certificate is not genuine"; case 23: return "its certificate was withdrawn"; case 25: case 32: case 79: return "its certificate was signed with one that may not do that";
     case 26: return "its certificate is not meant for servers"; case 47: case 48: return "its authority may not sign for this name"; case 62: case 64: return "its certificate is for another name"; case 66: case 67: return "a key in its certificates is too weak";
-    case 68: return "its certificates are signed in a way that is too weak"; default: return ct_ssl.X509_verify_cert_error_string(e);
+    case 68: return "its certificates are signed in a way that is too weak"; default: return ct_ssl_other(e);
   }
 }
-static void ct_ctx_free(void *ctx) { if (ctx) ct_ssl.SSL_CTX_free(ctx); }
 
 static ct_text ct_number(int64_t n) { char b[24]; return ct_copy_text(b, ct_itoa(n, b)); }
 static ct_text *ct_say_net(const char *what, ct_text host, int64_t port, const char *why) {
@@ -461,8 +470,16 @@ static ty_FN rt_protect(int64_t id, ct_text host, int64_t port, ty_LT trust) {
   ct_sock *s = ct_sock_of(id); if (!s) { r.e = ct_fail(CT_CLOSED); return r; } if ((r.e = ct_ssl_ready())) return r;
   /* What came in before the encryption could be from anybody, and must not be taken for something that came through it. */
   if (s->tls || s->len) { r.e = ct_fail(CT_T("this connection can't be encrypted any more")); return r; }
-  void *ctx = ct_ssl_system, *own = NULL; char name[256]; unsigned char address[16]; int64_t n = host.len; memcpy(name, host.p, (size_t)n); if (n > 1 && name[n - 1] == '.') n--; name[n] = 0;
+  char name[256]; unsigned char address[16]; int64_t n = host.len; memcpy(name, host.p, (size_t)n); if (n > 1 && name[n - 1] == '.') n--; name[n] = 0;
   bool number = inet_pton(AF_INET, name, address) == 1 || inet_pton(AF_INET6, name, address) == 1;
+#ifdef CT_JAVA_TLS
+  ct_text p[3] = { { name, (int64_t)strlen(name), 0 }, { (char *)address, number ? strchr(name, ':') ? 16 : 4 : 0, 0 }, trust.len ? trust.d[0] : (ct_text){ "", -1, 0 } }; void *engine = NULL;
+  ct_said made = ct_java_call(NULL, 'o', 3, p, &engine); ct_java_note(&made); free(made.all); struct ct_tls *t = engine ? ct_tls_hold((int)(id % CT_SOCKS), engine) : NULL;
+  if (!t) { r.e = ct_two("", ct_ssl_why("this connection can't be encrypted")); ct_ssl_forget(); return r; } s->tls = t;
+  int ok = ct_tls_agree(t, false); if (ok == 1) return r; if (ok == -2) { r.e = ct_fail(CT_UNWANTED); return r; }
+  long why = t->distrust;
+#else
+  void *ctx = ct_ssl_system, *own = NULL;
   if (trust.len) {
     ctx = own = ct_ssl_new(false); int all = own ? ct_certificates(trust.d[0], ct_trust_one, own) : -1; if (own) ct_ssl.X509_STORE_set_flags(ct_ssl.SSL_CTX_get_cert_store(own), CT_PARTIAL_CHAIN);
     if (all < 1) { r.e = all ? ct_two("the certificates to trust can't be read: ", ct_ssl_why("they are damaged")) : ct_fail(CT_T("there is no certificate in the text to trust")); ct_ctx_free(own); return r; }
@@ -472,7 +489,8 @@ static ty_FN rt_protect(int64_t id, ct_text host, int64_t port, ty_LT trust) {
   if (number ? ct_ssl.X509_VERIFY_PARAM_set1_ip_asc(ct_ssl.SSL_get0_param(t->ssl), name) != 1 : ct_ssl.SSL_set1_host(t->ssl, name) != 1 || ct_ssl.SSL_ctrl(t->ssl, CT_SET_NAME, 0, name) != 1) { r.e = ct_say_net("no safe connection to ", host, port, "its name can't be checked"); return r; }
   int ok = ct_tls_agree(t, false); if (ok == 1) return r; if (ok == -2) { r.e = ct_fail(CT_UNWANTED); return r; }
   long why = ct_ssl.SSL_get_verify_result(t->ssl);
-  r.e = why ? ct_say_net("can't trust ", host, port, ct_distrust(why)) : ct_say_net("no safe connection to ", host, port, ct_ssl_why(t->cut ? "it hung up" : "the connection broke")); ct_ssl.ERR_clear_error();
+#endif
+  r.e = why ? ct_say_net("can't trust ", host, port, ct_distrust(why)) : ct_say_net("no safe connection to ", host, port, ct_ssl_why(t->cut ? "it hung up" : "the connection broke")); ct_ssl_forget();
 #endif
   return r;
 }
@@ -485,6 +503,9 @@ static ty_FN rt_certify(int64_t id, ct_text chain, ct_text key) {
   (void)id; (void)chain; (void)key; r.e = ct_fail(CT_NO_NET);
 #else
   ct_sock *s = ct_sock_of(id); if (!s) { r.e = ct_fail(CT_CLOSED); return r; } if ((r.e = ct_ssl_ready())) return r;
+#ifdef CT_JAVA_TLS
+  ct_text p[2] = { chain, key }; void *ctx = NULL; ct_said made = ct_java_call(NULL, 'k', 2, p, &ctx); ct_java_note(&made); free(made.all); if (ctx) s->ctx = ctx; else r.e = ct_two("", ct_ssl_why("the certificate can't be used")); ct_ssl_forget();
+#else
   void *ctx = ct_ssl_new(true), *k = NULL; int all = ctx ? ct_certificates(chain, ct_show_one, ctx) : -1;
   if (all < 1) r.e = all ? ct_two("the certificate can't be used: ", ct_ssl_why("it is damaged")) : ct_fail(CT_T("there is no certificate in the text"));
   else {
@@ -494,6 +515,7 @@ static ty_FN rt_certify(int64_t id, ct_text chain, ct_text key) {
     if (k) ct_ssl.EVP_PKEY_free(k);
   }
   ct_ssl.ERR_clear_error(); if (r.e) ct_ctx_free(ctx); else s->ctx = ctx;
+#endif
 #endif
   return r;
 }
@@ -508,7 +530,7 @@ static ty_FN rt_greet(int64_t id, int64_t listener) {
   ct_sock *s = ct_sock_of(id), *l = ct_sock_of(listener); if (!s || !l) { r.e = ct_fail(CT_CLOSED); return r; } if (!l->ctx) return r;
   struct ct_tls *t = ct_tls_new((int)(id % CT_SOCKS), l->ctx); if (!t) { r.e = ct_two("this connection can't be encrypted: ", ct_ssl_why("there is no memory")); return r; } s->tls = t;
   int ok = ct_tls_agree(t, true); if (ok == 1) return r;
-  r.e = ok == -2 ? ct_fail(CT_UNWANTED) : ct_two("no safe connection: ", ct_ssl_why(t->cut ? "the other side hung up" : "the connection broke")); ct_ssl.ERR_clear_error();
+  r.e = ok == -2 ? ct_fail(CT_UNWANTED) : ct_two("no safe connection: ", ct_ssl_why(t->cut ? "the other side hung up" : "the connection broke")); ct_ssl_forget();
 #endif
   return r;
 }

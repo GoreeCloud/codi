@@ -171,19 +171,32 @@ static bool rt_place_leave(int64_t place, bool whole) { ct_stock *s; ct_place *p
 #endif
 
 #ifdef CT_USE_rt_nonce
-static ty_FT rt_nonce(int64_t count) { ty_FT r = { 0 }; if ((r.e = ct_ssl_ready())) return r; unsigned char b[64]; int n = (int)(count < 0 || count > 64 ? 64 : count); if (ct_ssl.RAND_bytes(b, n) != 1) r.e = ct_fail(CT_T("the system gives no random numbers")); else r.v = ct_copy_text((char *)b, n); return r; }
+static ty_FT rt_nonce(int64_t count) { ty_FT r = { 0 }; if ((r.e = ct_ssl_ready())) return r; unsigned char b[64]; int n = (int)(count < 0 || count > 64 ? 64 : count);
+#ifdef CT_JAVA_TLS
+  ct_text p = { (char *)memset(b, 0, 64), n, 0 }; ct_said s = ct_java_call(NULL, 'r', 1, &p, NULL); if (s.status == CT_SAID_DONE && s.rest_len == n) r.v = ct_copy_text(s.rest, n); else r.e = ct_fail(CT_T("the system gives no random numbers")); free(s.all); return r;
+#else
+  if (ct_ssl.RAND_bytes(b, n) != 1) r.e = ct_fail(CT_T("the system gives no random numbers")); else r.v = ct_copy_text((char *)b, n); return r;
+#endif
+}
 #endif
 #ifdef CT_USE_rt_scram
 /* What SCRAM-SHA-256 (RFC 7677) needs of the password: the proof that this side knows it, and what the other side has to say to show
    that it does too. All of the cryptography is OpenSSL's. */
 static ty_FLT rt_scram(ct_text password, ct_text salt, int64_t rounds, ct_text said) {
-  ty_FLT r = { 0 }; if ((r.e = ct_ssl_ready())) return r; unsigned char salted[32], key[32], stored[32], sign[32], proof[32]; unsigned n = 0; const void *sha = ct_ssl.EVP_sha256();
+  ty_FLT r = { 0 }; if ((r.e = ct_ssl_ready())) return r;
+#ifdef CT_JAVA_TLS
+  unsigned char n4[4] = { (unsigned char)(rounds >> 24), (unsigned char)(rounds >> 16), (unsigned char)(rounds >> 8), (unsigned char)rounds }; ct_text p[4] = { password, salt, { (char *)n4, 4, 0 }, said }; ct_said s = ct_java_call(NULL, 's', 4, p, NULL);
+  if (s.status == CT_SAID_DONE && s.rest_len == 64) { push_LT(&r.v, ct_copy_text(s.rest, 32)); push_LT(&r.v, ct_copy_text(s.rest + 32, 32)); } else { ct_java_note(&s); r.e = ct_two("the password can't be used: ", ct_ssl_why("this system did not say why")); ct_ssl_forget(); }
+  if (s.all) memset(s.all, 0, (size_t)(s.rest_len + 5)); free(s.all); return r;
+#else
+  unsigned char salted[32], key[32], stored[32], sign[32], proof[32]; unsigned n = 0; const void *sha = ct_ssl.EVP_sha256();
   bool ok = password.len < 65536 && salt.len < 65536 && ct_ssl.PKCS5_PBKDF2_HMAC(password.len ? password.p : "", (int)password.len, (const unsigned char *)salt.p, (int)salt.len, (int)rounds, sha, 32, salted) == 1
     && ct_ssl.HMAC(sha, salted, 32, (const unsigned char *)"Client Key", 10, key, &n) && ct_ssl.EVP_Digest(key, 32, stored, &n, sha, NULL) == 1 && ct_ssl.HMAC(sha, stored, 32, (const unsigned char *)said.p, (size_t)said.len, sign, &n);
   if (ok) for (int i = 0; i < 32; i++) proof[i] = key[i] ^ sign[i];
   ok = ok && ct_ssl.HMAC(sha, salted, 32, (const unsigned char *)"Server Key", 10, key, &n) && ct_ssl.HMAC(sha, key, 32, (const unsigned char *)said.p, (size_t)said.len, sign, &n);
   if (ok) { push_LT(&r.v, ct_copy_text((char *)proof, 32)); push_LT(&r.v, ct_copy_text((char *)sign, 32)); } else r.e = ct_two("the password can't be used: ", ct_ssl_why("OpenSSL did not say why"));
   ct_ssl.OPENSSL_cleanse(salted, 32); ct_ssl.OPENSSL_cleanse(key, 32); ct_ssl.OPENSSL_cleanse(stored, 32); return r;
+#endif
 }
 #endif
 #endif

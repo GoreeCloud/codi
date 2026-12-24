@@ -5,7 +5,7 @@ Needs the Android SDK and NDK, a Kotlin compiler, and exactly one device (or AND
 files go to a folder of their own in /data/local/tmp, which is removed afterwards."""
 import os, re, shutil, struct, subprocess, sys, tempfile
 from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parent)); from kotlin_here import kotlin_compiler, runtime; from goreemark import cases, write; import tasks
+sys.path.insert(0, str(Path(__file__).resolve().parent)); from kotlin_here import kotlin_compiler, runtime; from goreemark import cases, write; import net, postgres, safety, tasks
 ROOT = Path(__file__).resolve().parent.parent; CODI = ROOT / 'target/release/codi'; done = bad = 0
 def ok(good, what, more=''):
     global done, bad
@@ -57,5 +57,20 @@ with tempfile.TemporaryDirectory() as t:
         r = run(CODI, 'build', 'tests/net/home.codi', '--library', '--target', 'android', '-o', t / 'n'); ok(r.returncode == 0, 'builds the library that uses connections', r)
         r = run(llvm / 'clang', f'--target={cpu}-linux-android24', '-I', t / 'n', 'tests/net/use.c', '-L', t / 'n/jniLibs' / abi, '-lhome', '-Wl,-z,max-page-size=16384', '-o', t / 'home'); ok(r.returncode == 0, 'the C program that uses it links', r); [run(adb, 'push', p, far + '/') for p in (t / 'n/jniLibs' / abi / 'libhome.so', t / 'home')]
         r = sh(f'cd {far} && chmod 755 home && LD_LIBRARY_PATH={far} ./home 2> home.err; echo "exit $?"'); ok(r.stdout.replace('\r', '') == 'all is well\nexit 0\n', 'on Android: connections and web pages work, end in time, and are all closed', r.stdout + sh(f'cat {far}/home.err').stdout)
+        # Encryption: the device asks and answers, and Go, OpenSSL and PostgreSQL are its opponents on this computer.
+        if not shutil.which('go'): print('skip  encryption: its opponent needs Go'); bad += bool(os.environ.get('CI'))
+        else:
+            q = t / 'q'; q.mkdir(); t.chmod(0o755); peer = q / 'peer'; r = subprocess.run(['go', 'build', '-o', str(peer), '.'], cwd=ROOT / 'tests/net/peer', capture_output=True, text=True, env={**os.environ, 'GOFLAGS': '-mod=mod', 'GOTOOLCHAIN': 'local'}); ok(r.returncode == 0, 'the opponent builds', r.stderr); certs = safety.certificates(q, peer)
+            r = run(CODI, 'build', 'tests/net/safe.codi', '--library', '--target', 'android', '--kotlin', 'com.example.safe', '--check-memory', '-o', t / 's'); ok(r.returncode == 0, 'builds the library that encrypts', r)
+            needs = set(re.findall(r'NEEDED.*?(lib\S+\.so)', run(llvm / 'llvm-readelf', '-d', t / 's/jniLibs' / abi / 'libsafe.so').stdout)); ok(needs <= {'libc.so', 'libm.so', 'liblog.so', 'libdl.so'}, 'it needs no other libraries than one without encryption', needs)
+            r = run(*kotlinc, '-include-runtime' if len(kotlinc) == 1 else '-no-reflect', '-jvm-target', '1.8', '-d', t / 's.jar', t / 's/Safe.kt', 'tests/net/Safe.kt'); ok(r.returncode == 0, 'its Kotlin program compiles', r)
+            r = run(tools / 'd8', '--release', '--min-api', '24', '--output', t / 'sdex.jar', t / 's.jar', *runtime(kotlinc)); ok(r.returncode == 0, 'and becomes Android code', r); [run(adb, 'push', p, far + '/') for p in (t / 's/jniLibs' / abi / 'libsafe.so', t / 'sdex.jar')]
+            start = lambda: safety.Program([adb, 'shell', '-T', f'cd {far} && CLASSPATH={far}/sdex.jar LD_LIBRARY_PATH={far} exec app_process -Xcheck:jni -Djava.library.path={far} {far} SafeKt'])
+            def bring(port): run(adb, 'reverse', f'tcp:{port}', f'tcp:{port}')
+            reach = lambda port: int(run(adb, 'forward', 'tcp:0', f'tcp:{port}').stdout)
+            bins = postgres.programs(); server = postgres.Postgres(bins, q / 'pg', certs) if bins else print('skip  PostgreSQL: not here'); safety.check.api = api
+            try: went, places = safety.check(q, start, peer, certs, bring, (server.port, 'app', postgres.WORD) if server else None); safety.serving(start, peer, certs, reach); safety.large(start, certs)
+            finally: [run(adb, x, '--remove-all') for x in ('reverse', 'forward')]; server and server.stop()
+            ok(not net.bad, f"on Android: encrypted connections with {went} certificates, {places} changed bytes{' and PostgreSQL' if server else ''}, {net.done} checks", f'{net.bad} failed' + run(adb, 'logcat', '-d', '-t', '100').stdout[-5000:])
     finally: sh(f'rm -rf {far}')
 print(f'{done} Android checks, {bad} failed'); sys.exit(bad > 0)

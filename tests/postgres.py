@@ -9,6 +9,10 @@ WORD = "it's geheim"
 def free_port():
     with socket.socket() as s: s.bind(('127.0.0.1', 0)); return s.getsockname()[1]
 
+def programs():
+    """The folder with PostgreSQL's own programs, or None."""
+    found = sorted(Path('/usr/lib/postgresql').glob('*/bin/initdb'), key=lambda p: int(p.parts[-3])) or [Path(x) for x in [shutil.which('initdb')] if x]; return found[-1].parent if found else None
+
 class Postgres:
     """A server of our own. PostgreSQL refuses to run as root, so there it runs as `postgres` or `nobody`."""
     def __init__(self, bins, home, certs):
@@ -100,13 +104,13 @@ def fake(talk):
 
 if __name__ == '__main__':
     AMOUNT = int(sys.argv[1]) if len(sys.argv) > 1 else 100; SEED = int(sys.argv[2]) if len(sys.argv) > 2 else random.randrange(1 << 32); R = random.Random(SEED)
-    found = sorted(Path('/usr/lib/postgresql').glob('*/bin/initdb'), key=lambda p: int(p.parts[-3])) or [Path(x) for x in [shutil.which('initdb')] if x]
-    if not found or not shutil.which('go'): print('skip  std.postgres: PostgreSQL and Go are needed for this'); sys.exit(bool(os.environ.get('CI')))
+    bins = programs()
+    if not bins or not shutil.which('go'): print('skip  std.postgres: PostgreSQL and Go are needed for this'); sys.exit(bool(os.environ.get('CI')))
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t:
         t = Path(t); os.chmod(t, 0o755); certs = t / 'certs'; certs.mkdir(); peer = t / 'peer'
         r = subprocess.run(['go', 'build', '-o', str(peer), '.'], cwd=ROOT / 'tests/net/peer', capture_output=True, text=True, env={**os.environ, 'GOFLAGS': '-mod=mod', 'GOTOOLCHAIN': 'local'}); ok(r.returncode == 0, 'the tool that makes certificates builds', r.stderr); run(peer, 'certs', certs)
         def build(name, *more, env={}, to=None): r = run(CODI, 'build', f'tests/postgres/{name}.codi', '-o', to or t / name, *more, env=env); ok(r.returncode == 0, f'builds {name}', r.stderr.decode()); return to or t / name
-        shop, ask = build('shop'), build('ask'); pg = Postgres(found[-1].parent, t / 'pg', certs)
+        shop, ask = build('shop'), build('ask'); pg = Postgres(bins, t / 'pg', certs)
         try:
             def say(q='', user='app', word=WORD, how='plain', host='127.0.0.1', port=None): r = run(ask, host, port or pg.port, how, user, word, q); return r.stdout.decode('utf-8', 'surrogateescape').rstrip('\n') if r.returncode == 0 and not r.stderr else f'CRASHED {r.returncode} {r.stderr[-400:]}'
             # What a crashed task had counted of the program's own settings stays counted, so leaks are looked for where nothing crashes.

@@ -3,7 +3,7 @@
 private object @NATIVE@ {
     init {
         java.lang.System.loadLibrary("@LIB@")
-        try { made_@STAMP@() } catch (e: java.lang.UnsatisfiedLinkError) { throw java.lang.UnsatisfiedLinkError("@MAIN@.kt and lib@LIB@.so come from different builds; copy both again") }
+        try { made_@STAMP@(@SAFETY_NEW@) } catch (e: java.lang.UnsatisfiedLinkError) { throw java.lang.UnsatisfiedLinkError("@MAIN@.kt and lib@LIB@.so come from different builds; copy both again") }
     }
     /** Where Codi leaves the reason when a call fails. The first byte says which kind it is. */
     @kotlin.jvm.JvmField val why: kotlin.Array<kotlin.ByteArray?> = kotlin.arrayOfNulls(1)
@@ -54,6 +54,6 @@ private object @NATIVE@ {
         }
         return t.toByteArray(kotlin.text.Charsets.UTF_8)
     }
-    @kotlin.jvm.JvmStatic external fun made_@STAMP@()
+    @kotlin.jvm.JvmStatic external fun made_@STAMP@(safety: kotlin.Any?)
 @OUTSIDE@
 }
