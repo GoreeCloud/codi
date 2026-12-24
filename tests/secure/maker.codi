@@ -1,0 +1,9 @@
+// Makes a token with the private key on standard input.
+use std.json
+use std.signatures
+use std.tokens
+
+fn main() -> ! uses io {
+    let key = try signatures.private_key(secret(try read_input()))
+    print(try tokens.make(json.Json.Object([json.field("iss", json.Json.Text("me")), json.field("n", json.Json.Number(5)), json.field("name", json.Json.Text("grün \"x\""))]), key, "k1"))
+}

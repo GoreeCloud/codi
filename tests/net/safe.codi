@@ -1,6 +1,9 @@
 // Encrypted connections for Kotlin, in both directions. `tests/safety.py` runs it on a Java machine and on Android, against other programs.
 use std.net
+use std.passwords
 use std.postgres
+use std.random
+use std.signatures
 use std.sql
 use std.tasks
 
@@ -89,4 +92,12 @@ export fn total(port: Int, user: Text, password: Text, trust: Text, times: Int) 
         for n in all { sum += n }
         return "{sum}"
     })
+}
+/// Random values, passwords and signatures. Says why signatures do not work, or nothing.
+export fn secrets(password: Text) -> Text! uses random {
+    let a = try random.bytes(1000)
+    let kept = try passwords.hash(secret(password))
+    if a == try random.bytes(1000) or a.len != 1000 or not (try passwords.check(secret(password), kept)) or try passwords.check(secret(password + "x"), kept) { fail "something is wrong" }
+    let key = signatures.new_key(signatures.Kind.Es256) catch why { return why }
+    return if key.public().check("x", try key.sign("x")) { "" } else { "wrong" }
 }

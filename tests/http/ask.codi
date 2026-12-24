@@ -1,17 +1,14 @@
 // Asks a web server, for `tests/web.py`. Arguments: method, address, a file with the body or "", and a file with certificates.
-// Or "help", texts, "--" and times, to try the small helpers.
+// Or "help", how many texts, the texts, and times, to try the small helpers.
 use std.http
 
 fn main() -> ! uses io, net.connect, clock, env, fs.read {
     let a = args()
     if a[0] == "help" {
         var out = ""
-        var i = 1
-        while a[i] != "--" {
-            out += "{http.encode(a[i])}|{http.escape(a[i])}|{try http.decode(http.encode(a[i]))}\0"
-            i += 1
-        }
-        for k in i + 1..a.len { out += http.date(try a[k].parse_int()) + "\0" }
+        let end = 2 + try a[1].parse_int()
+        for i in 2..end { out += "{http.encode(a[i])}|{http.escape(a[i])}|{try http.decode(http.encode(a[i]))}\0" }
+        for k in end..a.len { out += http.date(try a[k].parse_int()) + "\0" }
         print(out)
         return
     }

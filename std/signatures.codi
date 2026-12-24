@@ -1,0 +1,103 @@
+// Signatures: whoever has the private key can sign data, and everybody with the public key can check that. See docs/PASSWORDS-AND-SIGNATURES.md.
+use std.base64
+
+// `Es256` is ECDSA on P-256 with SHA-256, `Rs256` is RSA (PKCS #1 v1.5) with SHA-256 and at least 2048 bits, and `Ed25519` is itself.
+// Take `Es256` or `Ed25519` for something new. `Rs256` is large and slow, but the oldest programs know nothing else.
+pub enum Kind { Es256, Rs256, Ed25519 }
+pub struct PrivateKey { pub kind: Kind, pem: Secret[Text], open: Text }
+pub struct PublicKey { pub kind: Kind, der: Text }
+
+pub fn new_key(kind: Kind) -> PrivateKey! uses random = private_key(try rt_key_new(number(kind)))
+// Reads a private key in PEM form, as in a file that starts with "-----BEGIN PRIVATE KEY-----". It can't be locked with a password.
+pub fn private_key(pem: Secret[Text]) -> PrivateKey! {
+    let kind = try kind_of(try rt_key_kind(pem))
+    return PrivateKey { kind: kind, pem: pem, open: try rt_key_public(pem) }
+}
+// The key in PEM form, to keep it. Whoever gets it can sign in your name.
+pub fn PrivateKey.pem(k: PrivateKey) -> Secret[Text] = k.pem
+pub fn PrivateKey.public(k: PrivateKey) -> PublicKey = PublicKey { kind: k.kind, der: k.open }
+// Signs any bytes. `Es256` and `Ed25519` give 64 bytes, and `Rs256` as many as the key has.
+pub fn PrivateKey.sign(k: PrivateKey, data: Text) -> Text! {
+    let s = try rt_sign(k.pem, number(k.kind), data)
+    return match k.kind { Es256 => try short(s), Rs256 => s, Ed25519 => s }
+}
+
+// Reads a public key in PEM form, as in a file that starts with "-----BEGIN PUBLIC KEY-----".
+pub fn public_key(pem: Text) -> PublicKey! {
+    let begin = "-----BEGIN PUBLIC KEY-----"
+    let end = "-----END PUBLIC KEY-----"
+    let from = pem.find(begin)
+    let to = pem.find(end)
+    if from < 0 or to < from { fail "this is not a public key in PEM form" }
+    return of_der(try base64.decode(pem.slice(from + begin.len, to).split("\r").join("").split("\n").join("")))
+}
+// The three below take the numbers of a key as bytes, as they come from a list of keys on the web or from a passkey.
+pub fn es256(x: Text, y: Text) -> PublicKey! {
+    if x.len != 32 or y.len != 32 { fail "an Es256 key has two numbers of 32 bytes" }
+    return of_der(rt_bytes([48, 89, 48, 19, 6, 7, 42, 134, 72, 206, 61, 2, 1, 6, 8, 42, 134, 72, 206, 61, 3, 1, 7, 3, 66, 0, 4]) + x + y)
+}
+pub fn rs256(n: Text, e: Text) -> PublicKey! {
+    if n.len == 0 or n.len > 1024 or e.len == 0 or e.len > 8 or e.byte(e.len - 1) % 2 == 0 or whole(e) == rt_bytes([1]) { fail "these are not the numbers of an Rs256 key" }
+    return of_der(der(48, rt_bytes([48, 13, 6, 9, 42, 134, 72, 134, 247, 13, 1, 1, 1, 5, 0]) + der(3, rt_bytes([0]) + der(48, der(2, whole(n)) + der(2, whole(e))))))
+}
+pub fn ed25519(key: Text) -> PublicKey! {
+    if key.len != 32 { fail "an Ed25519 key has 32 bytes" }
+    return of_der(rt_bytes([48, 42, 48, 5, 6, 3, 43, 101, 112, 3, 33, 0]) + key)
+}
+// The key in PEM form, to give it to others.
+pub fn PublicKey.pem(k: PublicKey) -> Text {
+    let t = base64.encode(k.der)
+    var out = "-----BEGIN PUBLIC KEY-----\n"
+    var at = 0
+    while at < t.len {
+        let to = if at + 64 < t.len { at + 64 } else { t.len }
+        out += t.slice(at, to) + "\n"
+        at = to
+    }
+    return out + "-----END PUBLIC KEY-----\n"
+}
+// Whether the private key that belongs to this one has signed exactly this data. Anything else is `false`, also a signature that makes no sense.
+pub fn PublicKey.check(k: PublicKey, data: Text, signature: Text) -> Bool = match k.kind {
+    Es256 => signature.len == 64 and rt_signed(k.der, number(k.kind), data, long(signature))
+    Rs256 => rt_signed(k.der, number(k.kind), data, signature)
+    Ed25519 => signature.len == 64 and rt_signed(k.der, number(k.kind), data, signature)
+}
+// The same for signatures as passkeys and certificates write them. Only `Es256` differs.
+pub fn PublicKey.check_der(k: PublicKey, data: Text, signature: Text) -> Bool = rt_signed(k.der, number(k.kind), data, signature)
+
+fn number(k: Kind) -> Int = match k { Es256 => 0, Rs256 => 1, Ed25519 => 2 }
+fn kind_of(n: Int) -> Kind! {
+    if n == 0 { return Kind.Es256 }
+    if n == 1 { return Kind.Rs256 }
+    if n == 2 { return Kind.Ed25519 }
+    fail if n == 4 { "this RSA key is too short; it needs at least 2048 bits" } else { "keys of this kind can't be used; use P-256, RSA with 2048 to 8192 bits, or Ed25519" }
+}
+fn of_der(der: Text) -> PublicKey! = PublicKey { kind: try kind_of(try rt_key_opens(der)), der: der }
+
+// A piece of DER, the form in which keys and signatures are written down: what it is, how long it is, and what is in it.
+fn der(tag: Int, t: Text) -> Text {
+    let size = if t.len < 128 { [t.len] } else if t.len < 256 { [129, t.len] } else { [130, t.len / 256, t.len % 256] }
+    return rt_bytes([tag]) + rt_bytes(size) + t
+}
+// A number without zeros in front, except one that keeps it from looking negative.
+fn whole(t: Text) -> Text {
+    var at = 0
+    while at < t.len - 1 and t.byte(at) == 0 { at += 1 }
+    let n = t.slice(at, t.len)
+    return if n.byte(0) >= 128 { rt_bytes([0]) + n } else { n }
+}
+// ECDSA gives two numbers. OpenSSL writes them as DER, and tokens as 32 bytes each.
+fn long(s: Text) -> Text = der(48, der(2, whole(s.slice(0, 32))) + der(2, whole(s.slice(32, 64))))
+fn short(d: Text) -> Text! {
+    var out = ""
+    var at = 2
+    for i in 0..2 {
+        let n = d.byte(at + 1)
+        let zero = if d.byte(at + 2) == 0 { 1 } else { 0 }
+        for k in 0..32 - n + zero { out += rt_bytes([0]) }
+        out += d.slice(at + 2 + zero, at + 2 + n)
+        at += 2 + n
+    }
+    if out.len != 64 or at != d.len { fail "OpenSSL made a signature of an unknown form" }
+    return out
+}

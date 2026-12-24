@@ -23,11 +23,20 @@ const HELP: &str = concat!("Codi ", env!("CARGO_PKG_VERSION"), " (stage-0 bootst
 Set CODI_CC to choose the C compiler (default: cc; web needs clang). Android needs Google's NDK.");
 
 /// Standard modules, brought in with `use`.
-const STD: &[(&str, &str)] = &[("std.files", include_str!("../std/files.codi")), ("std.json", include_str!("../std/json.codi")), ("std.time", include_str!("../std/time.codi")), ("std.hash", include_str!("../std/hash.codi")), ("std.tasks", include_str!("../std/tasks.codi")), ("std.net", include_str!("../std/net.codi")), ("std.http", include_str!("../std/http.codi")), ("std.sql", include_str!("../std/sql.codi")), ("std.sqlite", include_str!("../std/sqlite.codi")), ("std.postgres", include_str!("../std/postgres.codi"))];
+const STD: &[(&str, &str)] = &[("std.files", include_str!("../std/files.codi")), ("std.json", include_str!("../std/json.codi")), ("std.time", include_str!("../std/time.codi")), ("std.hash", include_str!("../std/hash.codi")), ("std.tasks", include_str!("../std/tasks.codi")), ("std.net", include_str!("../std/net.codi")), ("std.http", include_str!("../std/http.codi")), ("std.sql", include_str!("../std/sql.codi")), ("std.sqlite", include_str!("../std/sqlite.codi")), ("std.postgres", include_str!("../std/postgres.codi")), ("std.base64", include_str!("../std/base64.codi")), ("std.random", include_str!("../std/random.codi")), ("std.passwords", include_str!("../std/passwords.codi")), ("std.signatures", include_str!("../std/signatures.codi")), ("std.tokens", include_str!("../std/tokens.codi"))];
 /// SHA-256 from HACL*, unmodified. See third_party/README.md.
 macro_rules! hacl { ($($f:literal),*) => { &[$(($f, include_str!(concat!("../third_party/hacl/", $f)))),*] } }
 const HACL: &[(&str, &str)] = hacl!("Hacl_Hash_SHA2.c", "Hacl_Hash_SHA2.h", "Hacl_Streaming_Types.h", "python_hacl_namespaces.h", "internal/Hacl_Hash_SHA2.h", "internal/Hacl_Streaming_Types.h",
     "include/krml/FStar_UInt128_Verified.h", "include/krml/lowstar_endianness.h", "include/krml/FStar_UInt_8_16_32_64.h", "include/krml/fstar_uint128_struct_endianness.h", "include/krml/internal/target.h", "include/krml/internal/types.h", "include/krml/internal/compat.h");
+
+/// Argon2, unmodified. See third_party/README.md.
+macro_rules! argon { ($($f:literal),*) => { &[$(($f, include_str!(concat!("../third_party/argon2/", $f)))),*] } }
+const ARGON: &[(&str, &str)] = argon!("include/argon2.h", "src/argon2.c", "src/core.c", "src/core.h", "src/encoding.c", "src/encoding.h", "src/ref.c", "src/thread.h", "src/blake2/blake2.h", "src/blake2/blake2b.c", "src/blake2/blake2-impl.h", "src/blake2/blamka-round-ref.h");
+/// What Argon2 shows to the outside. Each library gets names of its own, so that two of them fit into one program.
+const ARGON_NAMES: &[&str] = &["FLAG_clear_internal_memory", "allocate_memory", "argon2_ctx", "argon2_encodedlen", "argon2_error_message", "argon2_hash", "argon2_type2string", "argon2_verify", "argon2_verify_ctx", "argon2d_ctx", "argon2d_hash_encoded", "argon2d_hash_raw", "argon2d_verify",
+    "argon2d_verify_ctx", "argon2i_ctx", "argon2i_hash_encoded", "argon2i_hash_raw", "argon2i_verify", "argon2i_verify_ctx", "argon2id_ctx", "argon2id_hash_encoded", "argon2id_hash_raw", "argon2id_verify", "argon2id_verify_ctx", "b64len", "blake2b", "blake2b_final", "blake2b_init", "blake2b_init_key",
+    "blake2b_init_param", "blake2b_long", "blake2b_update", "clear_internal_memory", "copy_block", "decode_string", "encode_string", "fill_first_blocks", "fill_memory_blocks", "fill_segment", "finalize", "free_memory", "index_alpha", "init_block_value", "initial_hash", "initialize", "numlen", "secure_wipe_memory",
+    "validate_inputs", "xor_block"];
 
 /// SQLite, unmodified. See third_party/README.md.
 const SQLITE: &str = include_str!("../third_party/sqlite/sqlite3.c");
@@ -225,7 +234,7 @@ fn cli() {
             std::fs::write(&c, &out.c).unwrap_or_else(|e| die(&format!("can't write the build file: {e}")));
             if let Some(l) = &library { let r = if web { make_web_library } else if target == "android" { make_android_library } else { make_library }(&l.name, &dir, &out, opt("-o").map_or(".", String::as_str), args.iter().any(|a| a == "--check-memory")); let _ = std::fs::remove_dir_all(&dir); r.unwrap_or_else(|e| die(&e)); return; }
             let hacl = if out.sha && !web { let h = dir.join("hacl"); for (f, text) in HACL { let p = h.join(f); std::fs::create_dir_all(p.parent().unwrap()).and_then(|_| std::fs::write(&p, text)).unwrap_or_else(|e| die(&format!("can't write the build file: {e}"))); } Some(h) } else { None };
-            cc(&c, &dest, web, hacl.as_deref(), args.iter().any(|a| a == "--check-memory"), out.tasks, out.db);
+            cc(&c, &dest, web, hacl.as_deref(), args.iter().any(|a| a == "--check-memory"), &out);
             if build {
                 let _ = std::fs::remove_dir_all(&dir);
                 if web { let js = dest.with_extension("mjs"); std::fs::write(&js, concat!(include_str!("../runtime/codi_host.mjs"), include_str!("../runtime/codi_web.mjs"))).unwrap_or_else(|e| die(&e.to_string())); println!("built {} and {}", dest.display(), js.display()); } else { println!("built {}", dest.display()); }
@@ -257,7 +266,7 @@ fn tidy(args: &[String]) {
     if bad || check && changed > 0 { exit(1) }
 }
 
-fn cc(src: &Path, dest: &Path, web: bool, hacl: Option<&Path>, check_memory: bool, tasks: bool, db: bool) {
+fn cc(src: &Path, dest: &Path, web: bool, hacl: Option<&Path>, check_memory: bool, out: &gen::Output) {
     let name = std::env::var("CODI_CC").unwrap_or_else(|_| if web { "clang".into() } else { "cc".into() });
     let mut c = Command::new(&name);
     c.args(["-std=gnu11", "-O2", "-w", "-fno-strict-aliasing"]);
@@ -265,11 +274,13 @@ fn cc(src: &Path, dest: &Path, web: bool, hacl: Option<&Path>, check_memory: boo
     if check_memory { c.arg("-DCT_CHECK_MEMORY"); }
     if let Ok(f) = std::env::var("CODI_CFLAGS") { c.args(f.split_whitespace()); }
     if let Some(h) = hacl { c.arg("-I").arg(h).arg("-I").arg(h.join("include")).arg(h.join("Hacl_Hash_SHA2.c")); }
-    if db && !web && own_sqlite() {
-        let flags = std::env::var("CODI_CFLAGS").unwrap_or_default(); let o = sqlite(src.parent().unwrap(), Path::new(&name), &flags.split_whitespace().collect::<Vec<_>>()).unwrap_or_else(|e| die(&e)); c.arg("-DCT_OWN_SQLITE").arg(o);
+    let flags = std::env::var("CODI_CFLAGS").unwrap_or_default();
+    if out.argon && !web { c.arg(argon("", src.parent().unwrap(), Path::new(&name), &flags.split_whitespace().collect::<Vec<_>>()).unwrap_or_else(|e| die(&e))); }
+    if out.db && !web && own_sqlite() {
+        let o = sqlite(src.parent().unwrap(), Path::new(&name), &flags.split_whitespace().collect::<Vec<_>>()).unwrap_or_else(|e| die(&e)); c.arg("-DCT_OWN_SQLITE").arg(o);
     }
     c.arg(src).arg("-o").arg(dest);
-    if !web { c.arg("-lm"); if tasks { c.arg("-pthread"); } }
+    if !web { c.arg("-lm"); if out.tasks || out.argon { c.arg("-pthread"); } }
     match c.output() {
         Ok(o) if o.status.success() => {}
         Ok(o) => { eprintln!("{}", String::from_utf8_lossy(&o.stderr)); die("internal error: the generated C did not compile. This is a Codi bug, not yours.") }
@@ -287,6 +298,13 @@ fn put_kotlin(out: &gen::Output, to: &Path) -> Result<String, String> {
     let Some((name, text)) = &out.faces.kt else { return Ok(String::new()) }; let p = to.join(name); put(&p, text)?; Ok(format!(" and {}", p.display()))
 }
 
+/// Compiles Argon2. `name` is that of the library, or empty.
+fn argon(name: &str, dir: &Path, cc: &Path, flags: &[&str]) -> Result<PathBuf, String> {
+    let bad = |e: std::io::Error| format!("can't write the build file: {e}"); let at = dir.join("argon2"); for (f, text) in ARGON { let p = at.join(f); std::fs::create_dir_all(p.parent().unwrap()).and_then(|_| std::fs::write(&p, text)).map_err(bad)?; }
+    let mut all = String::from("#define ARGON2_NO_THREADS\n"); if !name.is_empty() { for n in ARGON_NAMES { all += &format!("#define {n} {name}_argon_{n}\n"); } } for f in ["argon2.c", "core.c", "encoding.c", "ref.c", "blake2/blake2b.c"] { all += &format!("#include \"{f}\"\n"); }
+    let (src, o) = (at.join("src/all.c"), dir.join("argon2.o")); std::fs::write(&src, all).map_err(bad)?;
+    let mut c = Command::new(cc); c.args(["-std=gnu11", "-O3", "-w", "-fPIC", "-fvisibility=hidden"]).args(flags).arg("-I").arg(at.join("include")).arg("-c").arg(&src).arg("-o").arg(&o); run(c, "compiling Argon2")?; Ok(o)
+}
 /// Elsewhere than on Android, the SQLite of the system is used. The tests ask for the other one, to compare both.
 fn own_sqlite() -> bool { std::env::var("CODI_SQLITE").is_ok_and(|v| v == "own") }
 
@@ -307,7 +325,7 @@ fn sqlite(dir: &Path, cc: &Path, flags: &[&str]) -> Result<PathBuf, String> {
 /// Compiles a library to object files with a C compiler and its flags. Only exported functions can be seen from outside.
 fn objects(name: &str, dir: &Path, out: &gen::Output, cc: &Path, flags: &[&str], check_memory: bool, own_sqlite: bool) -> Result<Vec<PathBuf>, String> {
     let bad = |e: std::io::Error| format!("can't write the build file: {e}");
-    let compile = |src: &Path, obj: &Path, more: &[&Path]| { let mut c = Command::new(cc); c.args(["-std=gnu11", "-O2", "-w", "-fno-strict-aliasing", "-fPIC", "-fvisibility=hidden"]).args(flags); if check_memory { c.arg("-DCT_CHECK_MEMORY"); } if out.db && own_sqlite { c.arg("-DCT_OWN_SQLITE"); } for m in more { c.arg("-I").arg(m); } c.arg("-c").arg(src).arg("-o").arg(obj); run(c, "compiling the library") };
+    let compile = |src: &Path, obj: &Path, more: &[&Path]| { let mut c = Command::new(cc); c.args(["-std=gnu11", "-O2", "-w", "-fno-strict-aliasing", "-fPIC", "-fvisibility=hidden"]).args(flags); if check_memory { c.arg("-DCT_CHECK_MEMORY"); } if out.db && own_sqlite { c.arg("-DCT_OWN_SQLITE"); } if out.argon { for n in ["argon2id_hash_encoded", "argon2id_verify"] { c.arg(format!("-D{n}={name}_argon_{n}")); } } for m in more { c.arg("-I").arg(m); } c.arg("-c").arg(src).arg("-o").arg(obj); run(c, "compiling the library") };
     let mut objs = vec![dir.join(format!("{name}.o"))]; let h = dir.join("hacl"); let inc = h.join("include");
     if out.sha {
         for (f, text) in HACL { let p = h.join(f); std::fs::create_dir_all(p.parent().unwrap()).and_then(|_| std::fs::write(&p, text)).map_err(bad)?; }
@@ -315,6 +333,7 @@ fn objects(name: &str, dir: &Path, out: &gen::Output, cc: &Path, flags: &[&str],
         let mut names = String::new(); for b in ["224", "256", "384", "512"] { for f in ["malloc", "copy", "reset", "update", "digest", "free", "hash"] { names += &format!("#define Hacl_Hash_SHA2_{f}_{b} {name}_hacl_{f}_{b}\n"); } for f in ["init", "update_nblocks", "update_last", "finish"] { names += &format!("#define Hacl_Hash_SHA2_sha{b}_{f} {name}_hacl_sha{b}_{f}\n"); } }
         std::fs::write(h.join("python_hacl_namespaces.h"), names).map_err(bad)?; let o = dir.join(format!("{name}_sha2.o")); compile(&h.join("Hacl_Hash_SHA2.c"), &o, &[&h, &inc])?; objs.push(o);
     }
+    if out.argon { objs.push(argon(name, dir, cc, flags)?); }
     let own = out.db && own_sqlite; if own { objs.push(sqlite(dir, cc, flags)?); }
     let more: Vec<&Path> = if out.sha { vec![&h, &inc] } else { vec![] }; compile(&dir.join("program.c"), &objs[0], &more)?; Ok(objs)
 }

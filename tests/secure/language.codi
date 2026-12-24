@@ -1,0 +1,153 @@
+// Random values, passwords, signatures and tokens as the language sees them. `tests/secure.py` compares them with other programs.
+use std.base64
+use std.json
+use std.passwords
+use std.random
+use std.signatures
+use std.time
+use std.tokens
+
+fn why_not[T](work: fn() -> T!) -> Text {
+    let r = work() catch why { return why }
+    return "it worked"
+}
+fn many(t: Text, n: Int) -> Text {
+    var out: List[Text] = []
+    for i in 0..n { out.push(t) }
+    return out.join("")
+}
+
+test "base64 has one form for every text" {
+    for p in [["", "", ""], ["f", "Zg==", "Zg"], ["fo", "Zm8=", "Zm8"], ["foo", "Zm9v", "Zm9v"], ["foobar", "Zm9vYmFy", "Zm9vYmFy"], ["~~?>", "fn4/Pg==", "fn4_Pg"], ["é☃", "w6nimIM=", "w6nimIM"]] {
+        expect base64.encode(p[0]) == p[1] and base64.url(p[0]) == p[2]
+        expect (try base64.decode(p[1])) == p[0] and (try base64.decode_url(p[2])) == p[0]
+    }
+    for t in ["Z", "Zg", "Zg=", "Zg===", "Zh==", "Zm9=", "Zm8==", "=", "====", "Zg==Zg==", "Zm9v\n", "Zm 9", "Zm-v", "Zm9vA==="] { expect why_not(fn() = base64.decode(t)) != "it worked" }
+    for t in ["Z", "Zh", "Zm9", "Zg==", "Zm/v", "Zm9vZ", "Zg "] { expect why_not(fn() = base64.decode_url(t)) != "it worked" }
+}
+test "random values" uses random {
+    expect (try random.bytes(0)) == "" and (try random.bytes(1000000)).len == 1000000 and why_not(fn() = random.bytes(-1)) != "it worked" and why_not(fn() = random.bytes(1000001)) != "it worked"
+    expect (try random.bytes(16)) != (try random.bytes(16))
+    var seen: Set[Int] = Set.new()
+    for i in 0..500 {
+        let n = try random.int(-3, 4)
+        expect n >= -3 and n < 4
+        let new = seen.add(n)
+    }
+    expect seen.len() == 7 and (try random.int(5, 6)) == 5
+    let far = try random.int(-4611686018427387904, 4611686018427387903)
+    expect why_not(fn() = random.int(3, 3)) == "there is no number from 3 up to 3" and why_not(fn() = random.int(-9223372036854775807 - 1, 9223372036854775807)).starts_with("there are too many numbers")
+    var l: List[Int] = []
+    for i in 0..50 { l.push(i) }
+    let s = try random.shuffled(l)
+    expect s != l and s.sorted() == l and l.contains(try random.pick(l)) and why_not(fn() = random.pick(l.filter(fn(x) = false))) == "an empty list has nothing to pick"
+}
+test "nothing comes up more often than the rest" uses random {
+    // With so many numbers, taking a remainder would make the first third come up in half of all cases.
+    var first = 0
+    for i in 0..3000 { if (try random.int(0, 6917529027641081856)) < 2305843009213693952 { first += 1 } }
+    expect first > 850 and first < 1150
+    var orders: Map[Text, Int] = Map.new()
+    for i in 0..6000 {
+        let o = (try random.shuffled(["a", "b", "c"])).join("")
+        orders.set(o, orders.get(o).otherwise(0) + 1)
+    }
+    expect orders.len == 6 and orders.keys().all(fn(o) = orders.get(o).otherwise(0) > 800)
+}
+test "passwords" uses random {
+    let p = secret("correct horse battery staple")
+    let h = try passwords.hash(p)
+    expect h.starts_with("$argon2id$v=19$m=65536,t=3,p=1$") and (try passwords.check(p, h)) and not (try passwords.check(secret("correct horse battery stable"), h))
+    expect not (try passwords.check(secret(""), h)) and not (try passwords.outdated(h)) and not (try passwords.check_nobody(p))
+    expect why_not(fn() = passwords.hash(secret(""))) == "an empty password can't be used" and why_not(fn() = passwords.hash(secret(many("x", 4097)))).starts_with("this password is too long")
+    // From the tests of Argon2 itself, and with the numbers that Keycloak uses.
+    let old = "$argon2id$v=19$m=256,t=2,p=1$c29tZXNhbHQ$nf65EOgLrQMR/uIPnA4rEsF5h7TKyQwu9U1bMCHGi/4"
+    expect (try passwords.check(secret("password"), old)) and (try passwords.outdated(old))
+    for bad in ["", "x", "$argon2id$v=19$m=65536,t=3,p=1$", "$argon2i$v=19$m=256,t=2,p=1$c29tZXNhbHQ$nf65EOgLrQMR/uIPnA4rEsF5h7TKyQwu9U1bMCHGi/4", "$argon2id$v=19$m=4194304,t=3,p=1$c29tZXNhbHQ$nf65EOgLrQMR/uIPnA4rEsF5h7TKyQwu9U1bMCHGi/4",
+        "$argon2id$v=19$m=256,t=9999,p=1$c29tZXNhbHQ$nf65EOgLrQMR/uIPnA4rEsF5h7TKyQwu9U1bMCHGi/4", "$argon2id$v=19$m=256,t=2,p=1$c29tZXNhbHQ$nf65EOgLrQMR/uIPnA4rEsF5h7TKyQwu9U1bMCHGi!4", old + "\0", old + "$x", "$argon2id$v=19$m=0x99,t=2,p=1$c29tZXNhbHQ$nf65EOgLrQMR"] { expect why_not(fn() = passwords.check(secret("password"), bad)) != "it worked" }
+}
+test "signatures" uses random {
+    for kind in [signatures.Kind.Es256, signatures.Kind.Rs256, signatures.Kind.Ed25519] {
+        let k = try signatures.new_key(kind)
+        let open = k.public()
+        for data in ["", "hello", "\0\0", many("x", 100000)] {
+            let s = try k.sign(data)
+            expect s.len == (if kind == signatures.Kind.Rs256 { 384 } else { 64 }) and open.check(data, s)
+            expect not open.check(data + "x", s) and not open.check(data, s + "x") and not open.check(data, s.slice(0, s.len - 1)) and not open.check(data, "")
+        }
+        // The same key after it was written down and read again.
+        let again = try signatures.private_key(k.pem())
+        let other = try signatures.public_key(open.pem())
+        expect again.kind == kind and other.kind == kind and other.check("hi", try again.sign("hi")) and other.pem() == again.public().pem()
+        expect not (try signatures.new_key(kind)).public().check("hi", try k.sign("hi"))
+        expect (try signatures.public_key(open.pem().split("\n").join("\r\n"))).pem() == open.pem()
+    }
+    for t in ["", "hello", "-----BEGIN PUBLIC KEY-----\n-----END PUBLIC KEY-----", "-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----", "-----END PUBLIC KEY-----\n-----BEGIN PUBLIC KEY-----"] { expect why_not(fn() = signatures.public_key(t)) != "it worked" and why_not(fn() = signatures.private_key(secret(t))) != "it worked" }
+    // About one signature in a hundred has a number that starts with zeros.
+    let k = try signatures.new_key(signatures.Kind.Es256)
+    for i in 0..1500 { expect k.public().check("{i}", try k.sign("{i}")) }
+    // Nothing may come after a key.
+    let whole = k.public().pem().split("\n").filter(fn(l) = not l.starts_with("-----")).join("")
+    for extra in ["\0", "x", try base64.decode(whole)] { expect why_not(fn() = signatures.public_key("-----BEGIN PUBLIC KEY-----{base64.encode((try base64.decode(whole)) + extra)}-----END PUBLIC KEY-----")) == "this is not a public key" }
+    let zero = many("\0", 32)
+    expect why_not(fn() = signatures.es256(zero, zero)) != "it worked" and why_not(fn() = signatures.es256("x", zero)) != "it worked" and why_not(fn() = signatures.ed25519("x")) != "it worked"
+    expect why_not(fn() = signatures.rs256(many("x", 100), "\0")) != "it worked" and why_not(fn() = signatures.rs256(try random.bytes(128), "ooo")) != "it worked"
+}
+// What a token says, as pairs of a name and JSON.
+fn says(pairs: List[Text]) -> json.Json! = json.parse("\{" + pairs.join(",") + "}")
+test "tokens" uses random, io {
+    let old = try signatures.new_key(signatures.Kind.Es256)
+    let new = try signatures.new_key(signatures.Kind.Ed25519)
+    let rules = tokens.from("https://id.example", "notes", tokens.no_keys().with("old", old.public()).with("new", new.public()))
+    let now = try time.of_seconds(1000000)
+    let good = ["\"iss\":\"https://id.example\"", "\"sub\":\"u1\"", "\"aud\":\"notes\"", "\"exp\":1000300", "\"nbf\":999990", "\"roles\":[\"family\",7,\"admin\"]"]
+    for one in [["old", "1"], ["new", "2"]] {
+        let key = if one[0] == "old" { old } else { new }
+        let t = try rules.check_at(try tokens.make(try says(good), key, one[0]), now)
+        expect t.subject == "u1" and t.texts("roles") == ["family", "admin"] and t.text("aud") == Option.Some("notes") and t.text("none") == Option.None and t.until.ns == 1000300 * time.SECOND
+        // Every letter of it counts.
+        let whole = try tokens.make(try says(good), key, one[0])
+        for i in 0..whole.len {
+            let other = if whole.slice(i, i + 1) == "A" { "B" } else { "A" }
+            expect why_not(fn() = rules.check_at(whole.slice(0, i) + other + whole.slice(i + 1, whole.len), now)) != "it worked"
+            expect why_not(fn() = rules.check_at(whole.slice(0, i), now)) != "it worked"
+        }
+    }
+    try refused(rules, old, good, 3, "\"exp\":999940", now, "this token is no longer good")
+    try refused(rules, old, good, 3, "\"exp\":999941", now, "it worked")
+    try refused(rules, old, good, 3, "\"exp\":999940.5", now, "this token is no longer good")
+    try refused(rules, old, good, 3, "\"exp\":1000300.5", now, "it worked")
+    try refused(rules, old, good, 3, "\"exp\":\"1000300\"", now, "`exp` in this token is not a moment")
+    try refused(rules, old, good, 3, "\"exp\":9223372036854775807", now, "this time is too far away")
+    try refused(rules, old, good, 3, "\"exp\":9000000000", now, "it worked")
+    try refused(rules, old, good, 3, "\"iat\":1", now, "this token does not say how long it is good")
+    try refused(rules, old, good, 4, "\"nbf\":1000061", now, "this token is not good yet")
+    try refused(rules, old, good, 4, "\"nbf\":1000060", now, "it worked")
+    try refused(rules, old, good, 0, "\"iss\":\"https://id.example.\"", now, "this token comes from somebody else")
+    try refused(rules, old, good, 0, "\"x\":1", now, "this token comes from somebody else")
+    try refused(rules, old, good, 2, "\"aud\":\"mail\"", now, "this token is meant for another service")
+    try refused(rules, old, good, 2, "\"aud\":[\"mail\",\"notes\"]", now, "it worked")
+    try refused(rules, old, good, 2, "\"aud\":\{\"notes\":1}", now, "this token is meant for another service")
+    let key = try signatures.new_key(signatures.Kind.Es256)
+    expect why_not(fn() = rules.check_at(try tokens.make(try says(good), key, "old"), now)) == "the signature of this token is wrong"
+    expect why_not(fn() = rules.check_at(try tokens.make(try says(good), old, "new"), now)) == "this token is signed with a key that is not known here"
+    // Nobody can choose how a token is checked.
+    for head in ["\"alg\":\"none\"", "\"alg\":\"HS256\",\"kid\":\"old\"", "\"alg\":\"RS256\",\"kid\":\"old\"", "\"alg\":\"es256\",\"kid\":\"old\"", "\"kid\":\"old\"", "\"alg\":\"ES256\",\"kid\":\"old\",\"crit\":[\"x\"]", "\"alg\":\"ES256\",\"alg\":\"none\",\"kid\":\"old\""] {
+        let signed = "{base64.url("\{" + head + "}")}.{base64.url(json.write(try says(good), 0))}"
+        expect why_not(fn() = rules.check_at("{signed}.{base64.url(try old.sign(signed))}", now)) != "it worked" and why_not(fn() = rules.check_at("{signed}.", now)) != "it worked"
+    }
+    // One without a name is tried with every key that fits.
+    let signed = "{base64.url("\{\"alg\":\"ES256\"}")}.{base64.url(json.write(try says(good), 0))}"
+    expect why_not(fn() = rules.check_at("{signed}.{base64.url(try old.sign(signed))}", now)) == "it worked"
+}
+fn refused(rules: tokens.Rules, key: signatures.PrivateKey, good: List[Text], at: Int, claim: Text, now: time.Time, want: Text) -> ! uses io {
+    var l = good
+    l[at] = claim
+    let got = why_not(fn() = rules.check_at(try tokens.make(try says(l), key, "old"), now))
+    if got != want { print("{claim}: {got}") }
+    expect got == want
+}
+test "lists of keys" uses random {
+    let k = try signatures.new_key(signatures.Kind.Es256)
+    for bad in ["", "[]", "\{}", "\{\"keys\":\{}}", "\{\"keys\":[]}", "\{\"keys\":[\{\"kty\":\"oct\",\"k\":\"AA\"}]}", "\{\"keys\":[\{\"kty\":\"EC\",\"crv\":\"P-256\"}]}", "\{\"keys\":[\{\"kty\":\"EC\",\"crv\":\"P-256\",\"x\":\"AA\",\"y\":\"AA\"}]}"] { expect why_not(fn() = tokens.read_keys(bad)) != "it worked" }
+}

@@ -1,0 +1,3 @@
+// expect: needs permission to use random numbers
+use std.random
+fn main() uses io { print("{random.code().len}") }

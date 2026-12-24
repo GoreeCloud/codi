@@ -1,6 +1,15 @@
 # Changelogs
 
-## Unreleased: 0.0.22, 2026-12-24
+## Unreleased: 0.0.23, 2026-12-24
+
+- `std.random` gives values that nobody can guess, for sessions, links and keys. It needs the permission `random`, which so far had nothing behind it.
+- `std.passwords` keeps passwords as Argon2id hashes and checks them.
+- `std.signatures` signs data and checks signatures, with Ed25519, ECDSA on P-256, and RSA. The system's OpenSSL does the work.
+- `std.tokens` checks and makes signed tokens (JSON Web Tokens), and reads the list of keys that a sign-in service publishes.
+- `std.base64` writes bytes as plain letters and digits, and reads them back strictly.
+- See [Random values, passwords, signatures and tokens](PASSWORDS-AND-SIGNATURES.md).
+
+## 0.0.22, not released, 2026-12-24
 
 - `std.sqlite` works on Android. Libraries for Android bring SQLite 3.55.0 along, hidden inside, so it can't be mixed up with another one in the same app. Elsewhere, Codi still uses the SQLite of the system.
 - The compiler is about 10 MB larger, because the source of SQLite is in it.

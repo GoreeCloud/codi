@@ -18,7 +18,7 @@ class Program:
     def say(self, what, *a): self.p.stdin.write(' '.join([what, *(str(x).encode().hex() for x in a)]) + '\n'); self.p.stdin.flush()
     def hear(self):
         for l in self.p.stdout:
-            if m := re.fullmatch(r'(ok|no) ([0-9a-f]*)', l.strip()): return ('' if m[1] == 'ok' else 'error: ') + bytes.fromhex(m[2]).decode()
+            if m := re.fullmatch(r'(ok|no) ?([0-9a-f]*)', l.strip()): return ('' if m[1] == 'ok' else 'error: ') + bytes.fromhex(m[2]).decode()
             print('      it says:', l.rstrip()[:300])
         return f'it is gone: {self.end()[1][-3000:]}'
     def ask(self, *a): self.say(*a); return self.hear()
@@ -85,6 +85,7 @@ def check(t, start, peer, certs, bring=lambda p: None, server=None, times=300, s
     if server:
         port, user, word = server; bring(port); got = p.ask('total', port, user, word, root, 60); ok(got == str(60 * 59), 'PostgreSQL, with a password', got)
         got = p.ask('total', port, user, word + 'x', root, 1); ok('password' in got and got.startswith('error: '), 'PostgreSQL, with a wrong password', got); got = p.ask('total', port, user, '', root, 1); ok('password authentication failed' in got, 'and with an empty one', got)
+    got = p.ask('secrets', 'grün'); ok(got == ('' if java else 'signatures are not available on Android yet'), 'random values and passwords', got)
     code, err = p.end(); ok(code == 0 and 'WARNING' not in err and 'JNI' not in err, 'the program ends well', f'{code} {err[-3000:]}'); return went, len(places)
 check.api = 99
 def mute():
