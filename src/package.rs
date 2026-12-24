@@ -20,7 +20,7 @@ pub struct Graph { pub root: String, pub all: BTreeMap<String, Package> }
 /// Something wrong at a place in a manifest, or with a whole package.
 pub enum Trouble { At { file: String, src: String, error: Error }, Plain(String, String) }
 
-fn sha256(data: &[u8]) -> String {
+pub fn sha256(data: &[u8]) -> String {
     extern "C" { fn Hacl_Hash_SHA2_hash_256(output: *mut u8, input: *const u8, len: u32); }
     assert!(data.len() as u64 <= MAX_BYTES * 2); let mut out = [0u8; 32];
     // SAFETY: `out` has the 32 bytes that SHA-256 writes, and `data` is valid for the length given, which fits in 32 bits.

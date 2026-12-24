@@ -3,9 +3,9 @@
 
 Needs the Android SDK and NDK, a Kotlin compiler, and exactly one device (or ANDROID_SERIAL). Nothing is installed: the
 files go to a folder of their own in /data/local/tmp, which is removed afterwards."""
-import os, re, shutil, struct, subprocess, sys, tempfile
+import os, random, re, shutil, struct, subprocess, sys, tempfile
 from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parent)); from kotlin_here import kotlin_compiler, runtime; from goreemark import cases, write; import net, postgres, safety, tasks
+sys.path.insert(0, str(Path(__file__).resolve().parent)); from kotlin_here import kotlin_compiler, runtime; from goreemark import cases, write; import database, net, postgres, safety, tasks
 ROOT = Path(__file__).resolve().parent.parent; CODI = ROOT / 'target/release/codi'; done = bad = 0
 def ok(good, what, more=''):
     global done, bad
@@ -57,6 +57,26 @@ with tempfile.TemporaryDirectory() as t:
         r = run(CODI, 'build', 'tests/net/home.codi', '--library', '--target', 'android', '-o', t / 'n'); ok(r.returncode == 0, 'builds the library that uses connections', r)
         r = run(llvm / 'clang', f'--target={cpu}-linux-android24', '-I', t / 'n', 'tests/net/use.c', '-L', t / 'n/jniLibs' / abi, '-lhome', '-Wl,-z,max-page-size=16384', '-o', t / 'home'); ok(r.returncode == 0, 'the C program that uses it links', r); [run(adb, 'push', p, far + '/') for p in (t / 'n/jniLibs' / abi / 'libhome.so', t / 'home')]
         r = sh(f'cd {far} && chmod 755 home && LD_LIBRARY_PATH={far} ./home 2> home.err; echo "exit $?"'); ok(r.stdout.replace('\r', '') == 'all is well\nexit 0\n', 'on Android: connections and web pages work, end in time, and are all closed', r.stdout + sh(f'cat {far}/home.err').stdout)
+        # Databases. Android has no SQLite for programs, so the library brings its own. Python's SQLite does the same things, and reads what the device leaves behind.
+        r = run(CODI, 'build', 'tests/sqlite/far.codi', '--library', '--target', 'android', '--kotlin', 'com.example.far', '-o', t / 'd'); ok(r.returncode == 0, 'builds the library with a database', r)
+        for kind in ('arm64-v8a', 'x86_64'):
+            so = t / 'd/jniLibs' / kind / 'libfar.so'; names = [l.split()[-1] for l in run(llvm / 'llvm-nm', '-D', '--defined-only', so).stdout.split('\n') if l]; needs = set(re.findall(r'NEEDED.*?(lib\S+\.so)', run(llvm / 'llvm-readelf', '-d', so).stdout))
+            ok(names and all(x.startswith(('far_', 'Java_com_example_far_FarNative_')) for x in names) and needs <= {'libc.so', 'libm.so', 'liblog.so', 'libdl.so'}, f'{kind}: its SQLite is hidden inside, {so.stat().st_size >> 10} KB in all', f'{names} {needs}')
+        r = run(llvm / 'clang', f'--target={cpu}-linux-android24', '-I', t / 'd', 'tests/sqlite/far.c', '-L', t / 'd/jniLibs' / abi, '-lfar', '-Wl,-z,max-page-size=16384', '-o', t / 'far'); ok(r.returncode == 0, 'the C program that uses it links', r)
+        r = run(*kotlinc, '-include-runtime' if len(kotlinc) == 1 else '-no-reflect', '-jvm-target', '1.8', '-d', t / 'd.jar', t / 'd/Far.kt', 'tests/sqlite/Far.kt'); ok(r.returncode == 0, 'its Kotlin program compiles', r)
+        r = run(tools / 'd8', '--release', '--min-api', '24', '--output', t / 'ddex.jar', t / 'd.jar', *runtime(kotlinc)); ok(r.returncode == 0, 'and becomes Android code', r)
+        R = random.Random(api); p = database.sqlite3.connect(t / 'python.db', isolation_level=None); lines, want = database.script(R, 1500, p); (t / 'lines.txt').write_bytes('\n'.join(lines).encode()); [run(adb, 'push', x, far + '/') for x in (t / 'd/jniLibs' / abi / 'libfar.so', t / 'far', t / 'ddex.jar', t / 'lines.txt')]
+        def fetch(name):
+            """A database as it is on the device, with the journal of a change that was cut off."""
+            into = t / 'fetched'; shutil.rmtree(into, ignore_errors=True); into.mkdir(); [run(adb, 'pull', f'{far}/{name}{x}', into / f'{name}{x}') for x in ('', '-journal')]; return into / name
+        r = sh(f'cd {far} && chmod 755 far && LD_LIBRARY_PATH={far} ./far play play.db < lines.txt 2> far.err; echo "exit $?"'); got, _, end = r.stdout.replace('\r', '').rpartition('\nexit '); wrong = database.differ(lines, got.split('\n'), want); f = fetch('play.db')
+        ok(not wrong and end == '0\n' and database.healthy(f) and database.look(f, 'select k, v, typeof(v) from t order by k') == p.execute('select k, v, typeof(v) from t order by k').fetchall(), f'on Android: {len(lines)} questions to a database get the answers that Python gets', f'{wrong} {end} ' + sh(f'cat {far}/far.err').stdout); p.close()
+        said, first = set(), 1
+        for i in range(20):
+            r = sh(f'cd {far}; LD_LIBRARY_PATH={far} ./far move bank.db {first} 100000 3 > moves.txt 2> far.err & p=$!; usleep {R.randrange(100000, 900000)} || sleep 1; kill -9 $p; wait $p; cat {far}/moves.txt {far}/far.err'); said |= {int(x) for x in re.findall(r'^done (\d+)\r?$', r.stdout, re.M)}; first += 100000
+            if i % 5 == 4: f = fetch('bank.db'); there = {x[0] for x in database.look(f, 'select id from moves')}; ok(database.healthy(f) and database.look(f) == [(1000,)] and said <= there and len(there - said) <= 3 * (i + 1), f'on Android: killed {i + 1} times, and none of {len(said)} finished moves of money is lost', f'{len(said - there)} {r.stdout[-300:]}')
+        ok(len(said) > 100, 'enough moves were made', len(said))
+        r = sh(f'cd {far} && CLASSPATH={far}/ddex.jar LD_LIBRARY_PATH={far} app_process -Xcheck:jni -Djava.library.path={far} {far} FarKt {far} </dev/null 2>&1; echo "exit $?"'); ok('FAIL' not in r.stdout and re.search(r'^3\.\d+\.\d+\r?\nmilk and bread\r?\nmore milk\r?$', r.stdout, re.M) and 'the end' in r.stdout and 'exit 0' in r.stdout, 'on Android: databases in Kotlin, with search in texts, from four threads', r.stdout[-3000:] + r.stderr)
         # Encryption: the device asks and answers, and Go, OpenSSL and PostgreSQL are its opponents on this computer.
         if not shutil.which('go'): print('skip  encryption: its opponent needs Go'); bad += bool(os.environ.get('CI'))
         else:

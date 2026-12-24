@@ -2,13 +2,13 @@
 use std.sqlite
 use std.tasks
 
-fn sum(db: sqlite.Database) -> Int! = (try (try db.first("select sum(money) as n from accounts")).or_fail("empty")).int("n")
-fn set_up(db: sqlite.Database) -> ! {
+pub fn sum(db: sqlite.Database) -> Int! = (try (try db.first("select sum(money) as n from accounts")).or_fail("empty")).int("n")
+pub fn set_up(db: sqlite.Database) -> ! {
     let new = try db.upgrade(["create table accounts (id integer primary key, money integer not null check (money >= 0)) strict; create table moves (id integer primary key, why text not null) strict",
         "insert into accounts (id, money) values (1, 1000), (2, 0), (3, 0), (4, 0)"])
 }
 // Moves money three times, and writes down why. `n` makes every move different.
-fn move(db: sqlite.Database, n: Int) -> ! {
+pub fn move(db: sqlite.Database, n: Int) -> ! {
     try db.change(fn(t) -> ! {
         for k in 0..3 {
             let from = (n + k) % 4 + 1

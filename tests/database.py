@@ -26,6 +26,24 @@ def some_value(R):
     if k == 3: return R.randbytes(R.choice([0, 1, 5, 5000]))
     return ''.join(R.choice("abc '\"%_;-?:@$\\\n\té☃🙂") for _ in range(R.choice([0, 3, 20, 3000])))
 
+def script(R, count, p):
+    """Things to do for tests/sqlite/table.codi, and what Python's SQLite answers to them. `p` is open and gets the same."""
+    p.execute('create table t (k text primary key, v)'); lines, want = [], []
+    for i in range(count):
+        k = f'k{R.randrange(40)}'; how = R.randrange(10)
+        if how < 5:
+            v = some_value(R); kind, _, text = value(v).partition(' '); lines.append(f'set {k} {kind} {text if text else "-" if v is None else ""}'); p.execute('insert into t values (?, ?) on conflict (k) do update set v = excluded.v', (k, v)); want.append('1')
+        elif how < 7:
+            lines.append(f'get {k}'); x = p.execute("select v, typeof(v), case when typeof(v) in ('text', 'blob') then length(v) end from t where k = ?", (k,)).fetchone(); want.append(f'{value(x[0])} {x[1]} {value(x[2])}' if x else 'none')
+        elif how < 8: lines.append(f'drop {k}'); want.append(str(p.execute('delete from t where k = ?', (k,)).rowcount))
+        elif how < 9: lines.append(f'fail {k}'); want.append('error: undone')
+        else: lines.append('all'); want.append(';'.join(f'{x[0]}={value(x[1])}' for x in p.execute('select k, v from t order by typeof(v), v, k')))
+    return lines, want
+def differ(lines, got, want):
+    """The first answers that are not the same."""
+    norm = lambda s: re.sub(r'float (\S+?)(?=[; ]|$)', lambda m: f'float {float(m[1])!r}', s)
+    wrong = [(l[:80], norm(g)[:200], w[:200]) for l, g, w in zip(lines, got, want) if norm(g) != w]; return wrong[:3] or (None if len(got) == len(want) else f'{len(got)} answers to {len(want)} questions')
+
 def power_cut(tape, at, into, R):
     """The disk as it can look when the power fails after `at` steps. What was forced onto it is there. All else may be lost, in any
     combination, also half of a write. A file can lose its name, or get one back, until its folder was forced onto the disk."""
@@ -57,29 +75,21 @@ def read_tape(f): return [(a[0], a[1], a[2], int(a[3]), bytes.fromhex(a[4])) for
 
 if __name__ == '__main__':
     AMOUNT = int(sys.argv[1]) if len(sys.argv) > 1 else 100; SEED = int(sys.argv[2]) if len(sys.argv) > 2 else random.randrange(1 << 32); R = random.Random(SEED)
+    OWN = os.environ.get('CODI_SQLITE') == 'own'  # the one that comes along on Android, instead of the one of the system
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t:
         t = Path(t)
         def build(name, *more, env={}, to=None): r = run(CODI, 'build', f'tests/sqlite/{name}.codi', '-o', to or t / name, *more, env=env); ok(r.returncode == 0, f'builds {name}', r.stderr.decode()); return to or t / name
         bank, table, shop = build('bank'), build('table'), build('shop'); r = run('gcc', '-shared', '-fPIC', '-O1', '-Wall', '-Werror', 'tests/sqlite/fault.c', '-o', t / 'fault.so', '-ldl'); ok(r.returncode == 0, 'the tool that lets the system fail builds', r.stderr.decode())
-        if Path('/usr/include/sqlite3.h').exists():
-            ours = re.search(r'#define CT_SQL_LIST.*?enum \{ CT_SQL_PRAGMA[^\n]*\n', (ROOT / 'runtime/codi_db.h').read_text(), re.S)[0]; (t / 'ours.h').write_text('#include <stdint.h>\n' + ours); r = run('gcc', '-Wall', '-Werror', '-Wno-unused-variable', '-I', t, '-c', 'tests/sqlite/sqlite.c', '-o', t / 'x.o'); ok(r.returncode == 0, "the numbers are SQLite's own", r.stderr.decode())
-        else: print("skip  SQLite's header file: not here")
+        (t / 'own').mkdir(); (t / 'own/sqlite3.h').write_text(re.search(r'/\*+ Begin file sqlite3\.h \*+/(.*?)/\*+ End of sqlite3\.h \*+/', (ROOT / 'third_party/sqlite/sqlite3.c').read_text(), re.S)[1])
+        for header, whose in (('/usr/include', 'of the system'), (t / 'own', 'that comes along')):
+            if not (Path(header) / 'sqlite3.h').exists(): print(f"skip  SQLite's header file {whose}: not here"); continue
+            ours = re.search(r'#define CT_SQL_LIST.*?enum \{ CT_SQL_PRAGMA[^\n]*\n', (ROOT / 'runtime/codi_db.h').read_text(), re.S)[0]; (t / 'ours.h').write_text('#include <stdint.h>\n' + ours); r = run('gcc', '-Wall', '-Werror', '-Wno-unused-variable', '-I', header, '-I', t, '-c', 'tests/sqlite/sqlite.c', '-o', t / 'x.o'); ok(r.returncode == 0, f"the numbers are those of the SQLite {whose}", r.stderr.decode())
         fault = lambda at=None, how=0, count='', **more: {**({'FAULT_AT': str(at), 'FAULT_HOW': str(how)} if at else {}), 'FAULT_COUNT': str(count), 'LD_PRELOAD': str(t / 'fault.so'), **more}
 
         # The same things done by Codi and by Python have to leave the same behind.
-        a, b = t / 'codi.db', t / 'python.db'; p = sqlite3.connect(b, isolation_level=None); p.execute('create table t (k text primary key, v)'); lines, want = [], []
-        for i in range(AMOUNT * 10):
-            k = f'k{R.randrange(40)}'; how = R.randrange(10)
-            if how < 5:
-                v = some_value(R); kind, _, text = value(v).partition(' '); lines.append(f'set {k} {kind} {text if text else "-" if v is None else ""}'); p.execute('insert into t values (?, ?) on conflict (k) do update set v = excluded.v', (k, v)); want.append('1')
-            elif how < 7:
-                lines.append(f'get {k}'); x = p.execute("select v, typeof(v), case when typeof(v) in ('text', 'blob') then length(v) end from t where k = ?", (k,)).fetchone(); want.append(f'{value(x[0])} {x[1]} {value(x[2])}' if x else 'none')
-            elif how < 8: lines.append(f'drop {k}'); want.append(str(p.execute('delete from t where k = ?', (k,)).rowcount))
-            elif how < 9: lines.append(f'fail {k}'); want.append('error: undone')
-            else: lines.append('all'); want.append(';'.join(f'{x[0]}={value(x[1])}' for x in p.execute('select k, v from t order by typeof(v), v, k')))
+        a, b = t / 'codi.db', t / 'python.db'; p = sqlite3.connect(b, isolation_level=None); lines, want = script(R, AMOUNT * 10, p)
         r = run(table, a, input='\n'.join(lines).encode() + b'\n'); got = r.stdout.decode().split('\n')[:-1]
-        norm = lambda s: re.sub(r'float (\S+?)(?=[; ]|$)', lambda m: f'float {float(m[1])!r}', s)
-        wrong = [(l[:80], norm(g)[:200], w[:200]) for l, g, w in zip(lines, got, want) if norm(g) != w]; ok(not wrong and len(got) == len(want), 'Codi and Python get the same answers', wrong[:3] or f'{len(got)} {len(want)} {r.stderr[-500:]}')
+        wrong = differ(lines, got, want); ok(not wrong, 'Codi and Python get the same answers', f'{wrong} {r.stderr[-500:]}')
         ok(look(a, 'select k, v, typeof(v) from t order by k') == p.execute('select k, v, typeof(v) from t order by k').fetchall() and healthy(a), 'and leave the same behind'); p.close()
 
         # A file is private, a path is only a path, and other files are refused.
@@ -87,7 +97,8 @@ if __name__ == '__main__':
         for name in (':memory:', 'file:x.db?mode=memory', 'a b.db'): r = subprocess.run([table, name], input=b'set a int 1\n', capture_output=True, cwd=t / 'in'); ok(r.returncode == 0 and (t / 'in' / name).stat().st_size > 0, f'{name!r} is a file', r.stderr)
         (t / 'text').write_text('hello ' * 500); (t / 'cut').write_bytes(a.read_bytes()[:3000])
         for name, why in ((t, 'it is not a file'), (t / 'text', 'file is not a database'), (t / 'no/x.db', 'No such file or directory'), ('', 'this is not a path')): r = run(table, name); ok(r.returncode == 1 and why in r.stderr.decode(), f'refuses {why}', r.stderr)
-        ok((t / 'text').read_text() == 'hello ' * 500, 'and leaves them alone'); r = run(table, a, env=fault(FAULT_NO_SQLITE='1')); ok(r.returncode == 1 and b'this system has no SQLite, which `std.sqlite` needs' in r.stderr, 'without SQLite it says so', r.stderr)
+        ok((t / 'text').read_text() == 'hello ' * 500, 'and leaves them alone'); r = run(table, a, input=b'', env=fault(FAULT_NO_SQLITE='1')); ok(r.returncode == 0 if OWN else r.returncode == 1 and b'this system has no SQLite, which `std.sqlite` needs' in r.stderr, 'without the SQLite of the system it works with its own' if OWN else 'without SQLite it says so', r.stderr)
+        r = run(CODI, 'test', 'tests/sqlite/language.codi'); ok(r.returncode == 0, 'what the language says about databases holds', r.stdout + r.stderr)
         run(table, a, input=b'set gone text MARKERMARKER\nset gone2 text x\n'); ok(b'MARKERMARKER' in a.read_bytes(), 'a mark'); run(table, a, input=b'drop gone\n'); ok(b'MARKERMARKER' not in a.read_bytes(), 'what is deleted is written over')
         # A copy, also while somebody writes, that never replaces anything.
         r = run(table, a, input=f'copy {t}/copy.db\ncopy {t}/copy.db\ncopy {t}/no/copy.db\ncopy {t}\nfail z\n'.encode()); got = r.stdout.decode().split('\n'); ok(got[0] == 'copied' and all(x.startswith('error: ') for x in got[1:4]) and look(t / 'copy.db', 'select k, v from t order by k') == look(a, 'select k, v from t order by k') and healthy(t / 'copy.db') and oct((t / 'copy.db').stat().st_mode & 0o777) == '0o600', 'a copy', got)
@@ -169,4 +180,4 @@ if __name__ == '__main__':
         # What docs/SQLITE.md shows is what works.
         doc = ROOT / 'docs/SQLITE.md'; shown_ = re.findall(r'```codi\n(.*?)```', doc.read_text(), re.S) if doc.exists() else []; ok(len(shown_) > 2, 'docs/SQLITE.md has examples')
         for i, x in enumerate(shown_): (t / f'doc{i}.codi').write_text(x); r = subprocess.run([CODI, 'run', f'doc{i}.codi'], cwd=t, capture_output=True, stdin=subprocess.DEVNULL); ok(r.returncode == 0 and b'warning' not in r.stderr, f'example {i + 1} in docs/SQLITE.md', r.stderr.decode() + r.stdout.decode()); r = run(CODI, 'format', '--check', t / f'doc{i}.codi'); ok(r.returncode == 0, f'example {i + 1} is formatted', r.stdout.decode())
-    print(f'databases next to Python\'s SQLite, killed and failing at every place, and in a web server that crashes: {net.done} checks, {net.bad} failed, seed {SEED}'); sys.exit(net.bad > 0)
+    print(f'databases next to Python\'s SQLite, killed and failing at every place, and in a web server that crashes: {net.done} checks, {net.bad} failed{", with SQLite that comes along" if OWN else ""}, seed {SEED}'); sys.exit(net.bad > 0)

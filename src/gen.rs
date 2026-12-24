@@ -109,7 +109,7 @@ pub struct Gen {
     pub calls: BTreeMap<String, Vec<(String, usize)>>, pub reach: BTreeMap<String, Vec<(String, String, usize)>>,
     pub warnings: Vec<Error>,
 }
-pub struct Output { pub c: String, /** What other languages see of a library. */ pub faces: crate::library::Faces, pub gen: Gen, pub tests: usize, pub sha: bool, /** It runs several tasks, so it needs threads. */ pub tasks: bool }
+pub struct Output { pub c: String, /** What other languages see of a library. */ pub faces: crate::library::Faces, pub gen: Gen, pub tests: usize, pub sha: bool, /** It uses `std.sqlite`. */ pub db: bool, /** It runs several tasks, so it needs threads. */ pub tasks: bool }
 
 pub fn cstr(s: &str) -> String {
     let mut o = String::from("\"");
@@ -173,7 +173,7 @@ pub fn compile(mods: &[Module], tests: bool, library: Option<&crate::library::Li
     let sys = if g.sys.is_empty() { String::new() } else { g.sys.iter().filter(|s| !["rt_limit", "rt_unlimit", "rt_wanted"].contains(s)).map(|s| format!("#define CT_USE_{s}\n")).collect::<String>() + include_str!("../runtime/codi_sys.h") + &if net { include_str!("../runtime/codi_net.h").replace("#include \"codi_java.h\"\n", include_str!("../runtime/codi_java.h")) } else { String::new() } + if share { include_str!("../runtime/codi_share.h") } else { "" } + if stock { include_str!("../runtime/codi_stock.h") } else { "" } + if db { include_str!("../runtime/codi_db.h") } else { "" } };
     let types = match g.emit_types() { Ok(t) => t, Err(e) => return Err(vec![e]) };
     let files: Vec<String> = mods.iter().map(|m| cstr(&m.file)).collect();
-    Ok(Output { faces, c: format!("{}{}#define CT_FILES {}\n{}\n{}{types}\n{sys}\n{protos}\n{bodies}\n{entry}", library.map_or(String::new(), |l| format!("#define CT_LIBRARY \"{}\"\n", l.name)), if tasks { format!("#define CT_TASKS\n{}{}{}{}", if net { "#define CT_NET\n" } else { "" }, if db || stock || share || lock { "#define CT_HANDS\n" } else { "" }, if g.sys.contains("rt_alone") { "#ifndef __wasm__\n#define CT_POOLS\n#endif\n" } else { "" }, ["rt_limit", "rt_unlimit", "rt_wanted"].iter().filter(|s| g.sys.contains(**s)).map(|s| format!("#define CT_USE_{s}\n")).collect::<String>()) } else { String::new() }, files.join(", "), include_str!("../runtime/codi_rt.h"), if tasks { include_str!("../runtime/codi_tasks.h") } else { "" }), tasks, sha: g.sys.contains("rt_sha256") || g.sys.contains("rt_digest"), gen: g, tests: ntests })
+    Ok(Output { faces, c: format!("{}{}#define CT_FILES {}\n{}\n{}{types}\n{sys}\n{protos}\n{bodies}\n{entry}", library.map_or(String::new(), |l| format!("#define CT_LIBRARY \"{}\"\n", l.name)), if tasks { format!("#define CT_TASKS\n{}{}{}{}", if net { "#define CT_NET\n" } else { "" }, if db || stock || share || lock { "#define CT_HANDS\n" } else { "" }, if g.sys.contains("rt_alone") { "#ifndef __wasm__\n#define CT_POOLS\n#endif\n" } else { "" }, ["rt_limit", "rt_unlimit", "rt_wanted"].iter().filter(|s| g.sys.contains(**s)).map(|s| format!("#define CT_USE_{s}\n")).collect::<String>()) } else { String::new() }, files.join(", "), include_str!("../runtime/codi_rt.h"), if tasks { include_str!("../runtime/codi_tasks.h") } else { "" }), tasks, sha: g.sys.contains("rt_sha256") || g.sys.contains("rt_digest"), db, gen: g, tests: ntests })
 }
 
 pub const BUILTINS: &[&str] = &["print", "print_error", "clock_ms", "read_file", "write_file", "sqrt", "to_float", "to_int", "text", "secret", "expose", "wrap_add", "wrap_mul"];

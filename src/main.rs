@@ -29,6 +29,12 @@ macro_rules! hacl { ($($f:literal),*) => { &[$(($f, include_str!(concat!("../thi
 const HACL: &[(&str, &str)] = hacl!("Hacl_Hash_SHA2.c", "Hacl_Hash_SHA2.h", "Hacl_Streaming_Types.h", "python_hacl_namespaces.h", "internal/Hacl_Hash_SHA2.h", "internal/Hacl_Streaming_Types.h",
     "include/krml/FStar_UInt128_Verified.h", "include/krml/lowstar_endianness.h", "include/krml/FStar_UInt_8_16_32_64.h", "include/krml/fstar_uint128_struct_endianness.h", "include/krml/internal/target.h", "include/krml/internal/types.h", "include/krml/internal/compat.h");
 
+/// SQLite, unmodified. See third_party/README.md.
+const SQLITE: &str = include_str!("../third_party/sqlite/sqlite3.c");
+/// How it is built: for several tasks, strict, without what is old or lets others in, and with search in texts.
+const SQLITE_FLAGS: &[&str] = &["-DSQLITE_THREADSAFE=1", "-DSQLITE_DQS=0", "-DSQLITE_DEFAULT_MEMSTATUS=0", "-DSQLITE_TRUSTED_SCHEMA=0", "-DSQLITE_TEMP_STORE=3", "-DSQLITE_MAX_MMAP_SIZE=0", "-DSQLITE_USE_URI=0", "-DSQLITE_OMIT_LOAD_EXTENSION",
+    "-DSQLITE_OMIT_DEPRECATED", "-DSQLITE_OMIT_SHARED_CACHE", "-DSQLITE_ENABLE_FTS5", "-DSQLITE_ENABLE_MATH_FUNCTIONS", "-DHAVE_LOCALTIME_R=1"];
+
 /// A program's modules. `owner` says which package each one belongs to; it is empty for the program's own files
 /// when there is no package, and for the standard modules.
 struct Program { mods: Vec<Module>, owner: Vec<String>, graph: Option<Graph>, root: PathBuf }
@@ -219,7 +225,7 @@ fn cli() {
             std::fs::write(&c, &out.c).unwrap_or_else(|e| die(&format!("can't write the build file: {e}")));
             if let Some(l) = &library { let r = if web { make_web_library } else if target == "android" { make_android_library } else { make_library }(&l.name, &dir, &out, opt("-o").map_or(".", String::as_str), args.iter().any(|a| a == "--check-memory")); let _ = std::fs::remove_dir_all(&dir); r.unwrap_or_else(|e| die(&e)); return; }
             let hacl = if out.sha && !web { let h = dir.join("hacl"); for (f, text) in HACL { let p = h.join(f); std::fs::create_dir_all(p.parent().unwrap()).and_then(|_| std::fs::write(&p, text)).unwrap_or_else(|e| die(&format!("can't write the build file: {e}"))); } Some(h) } else { None };
-            cc(&c, &dest, web, hacl.as_deref(), args.iter().any(|a| a == "--check-memory"), out.tasks);
+            cc(&c, &dest, web, hacl.as_deref(), args.iter().any(|a| a == "--check-memory"), out.tasks, out.db);
             if build {
                 let _ = std::fs::remove_dir_all(&dir);
                 if web { let js = dest.with_extension("mjs"); std::fs::write(&js, concat!(include_str!("../runtime/codi_host.mjs"), include_str!("../runtime/codi_web.mjs"))).unwrap_or_else(|e| die(&e.to_string())); println!("built {} and {}", dest.display(), js.display()); } else { println!("built {}", dest.display()); }
@@ -251,7 +257,7 @@ fn tidy(args: &[String]) {
     if bad || check && changed > 0 { exit(1) }
 }
 
-fn cc(src: &Path, dest: &Path, web: bool, hacl: Option<&Path>, check_memory: bool, tasks: bool) {
+fn cc(src: &Path, dest: &Path, web: bool, hacl: Option<&Path>, check_memory: bool, tasks: bool, db: bool) {
     let name = std::env::var("CODI_CC").unwrap_or_else(|_| if web { "clang".into() } else { "cc".into() });
     let mut c = Command::new(&name);
     c.args(["-std=gnu11", "-O2", "-w", "-fno-strict-aliasing"]);
@@ -259,6 +265,9 @@ fn cc(src: &Path, dest: &Path, web: bool, hacl: Option<&Path>, check_memory: boo
     if check_memory { c.arg("-DCT_CHECK_MEMORY"); }
     if let Ok(f) = std::env::var("CODI_CFLAGS") { c.args(f.split_whitespace()); }
     if let Some(h) = hacl { c.arg("-I").arg(h).arg("-I").arg(h.join("include")).arg(h.join("Hacl_Hash_SHA2.c")); }
+    if db && !web && own_sqlite() {
+        let flags = std::env::var("CODI_CFLAGS").unwrap_or_default(); let o = sqlite(src.parent().unwrap(), Path::new(&name), &flags.split_whitespace().collect::<Vec<_>>()).unwrap_or_else(|e| die(&e)); c.arg("-DCT_OWN_SQLITE").arg(o);
+    }
     c.arg(src).arg("-o").arg(dest);
     if !web { c.arg("-lm"); if tasks { c.arg("-pthread"); } }
     match c.output() {
@@ -278,10 +287,27 @@ fn put_kotlin(out: &gen::Output, to: &Path) -> Result<String, String> {
     let Some((name, text)) = &out.faces.kt else { return Ok(String::new()) }; let p = to.join(name); put(&p, text)?; Ok(format!(" and {}", p.display()))
 }
 
+/// Elsewhere than on Android, the SQLite of the system is used. The tests ask for the other one, to compare both.
+fn own_sqlite() -> bool { std::env::var("CODI_SQLITE").is_ok_and(|v| v == "own") }
+
+/// Compiles SQLite, which takes half a minute. So it is kept for next time, under a name that says exactly what it was made from.
+fn sqlite(dir: &Path, cc: &Path, flags: &[&str]) -> Result<PathBuf, String> {
+    let bad = |e: std::io::Error| format!("can't write the build file: {e}"); let of = Command::new(cc).args(flags).arg("-v").output().map_err(|e| format!("can't start `{}`: {e}", cc.display()))?;
+    let args: Vec<&str> = ["-std=gnu11", "-O2", "-w", "-fPIC", "-fvisibility=hidden"].iter().chain(SQLITE_FLAGS).copied().chain(flags.iter().copied()).collect();
+    let id = package::sha256(format!("{}\n{}\n{}\n{}", package::sha256(SQLITE.as_bytes()), cc.display(), args.join("\n"), String::from_utf8_lossy(&of.stderr)).as_bytes());
+    let keep = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).or_else(|| std::env::var_os("HOME").filter(|h| !h.is_empty()).map(|h| PathBuf::from(h).join(".cache"))).map(|p| p.join("codi")); let kept = keep.as_ref().map(|k| k.join(format!("sqlite-{id}.o")));
+    if let Some(k) = kept.as_ref().filter(|k| k.is_file()) { return Ok(k.clone()); }
+    let (src, o) = (dir.join("sqlite3.c"), dir.join(format!("sqlite-{id}.o"))); std::fs::write(&src, SQLITE).map_err(bad)?; eprintln!("compiling SQLite for the first time; this takes a minute");
+    let mut c = Command::new(cc); c.args(&args).arg("-c").arg(&src).arg("-o").arg(&o); run(c, "compiling SQLite")?;
+    // Swapped in whole, so that two builds at once never see half of it. Without a place to keep it, it is only made again.
+    if let (Some(d), Some(k)) = (&keep, &kept) { let part = d.join(format!("sqlite-{id}.{}", std::process::id())); if std::fs::create_dir_all(d).and_then(|_| std::fs::copy(&o, &part)).and_then(|_| std::fs::File::open(&part)?.sync_all()).and_then(|_| std::fs::rename(&part, k)).is_err() { let _ = std::fs::remove_file(&part); } }
+    Ok(o)
+}
+
 /// Compiles a library to object files with a C compiler and its flags. Only exported functions can be seen from outside.
-fn objects(name: &str, dir: &Path, out: &gen::Output, cc: &Path, flags: &[&str], check_memory: bool) -> Result<Vec<PathBuf>, String> {
+fn objects(name: &str, dir: &Path, out: &gen::Output, cc: &Path, flags: &[&str], check_memory: bool, own_sqlite: bool) -> Result<Vec<PathBuf>, String> {
     let bad = |e: std::io::Error| format!("can't write the build file: {e}");
-    let compile = |src: &Path, obj: &Path, more: &[&Path]| { let mut c = Command::new(cc); c.args(["-std=gnu11", "-O2", "-w", "-fno-strict-aliasing", "-fPIC", "-fvisibility=hidden"]).args(flags); if check_memory { c.arg("-DCT_CHECK_MEMORY"); } for m in more { c.arg("-I").arg(m); } c.arg("-c").arg(src).arg("-o").arg(obj); run(c, "compiling the library") };
+    let compile = |src: &Path, obj: &Path, more: &[&Path]| { let mut c = Command::new(cc); c.args(["-std=gnu11", "-O2", "-w", "-fno-strict-aliasing", "-fPIC", "-fvisibility=hidden"]).args(flags); if check_memory { c.arg("-DCT_CHECK_MEMORY"); } if out.db && own_sqlite { c.arg("-DCT_OWN_SQLITE"); } for m in more { c.arg("-I").arg(m); } c.arg("-c").arg(src).arg("-o").arg(obj); run(c, "compiling the library") };
     let mut objs = vec![dir.join(format!("{name}.o"))]; let h = dir.join("hacl"); let inc = h.join("include");
     if out.sha {
         for (f, text) in HACL { let p = h.join(f); std::fs::create_dir_all(p.parent().unwrap()).and_then(|_| std::fs::write(&p, text)).map_err(bad)?; }
@@ -289,13 +315,14 @@ fn objects(name: &str, dir: &Path, out: &gen::Output, cc: &Path, flags: &[&str],
         let mut names = String::new(); for b in ["224", "256", "384", "512"] { for f in ["malloc", "copy", "reset", "update", "digest", "free", "hash"] { names += &format!("#define Hacl_Hash_SHA2_{f}_{b} {name}_hacl_{f}_{b}\n"); } for f in ["init", "update_nblocks", "update_last", "finish"] { names += &format!("#define Hacl_Hash_SHA2_sha{b}_{f} {name}_hacl_sha{b}_{f}\n"); } }
         std::fs::write(h.join("python_hacl_namespaces.h"), names).map_err(bad)?; let o = dir.join(format!("{name}_sha2.o")); compile(&h.join("Hacl_Hash_SHA2.c"), &o, &[&h, &inc])?; objs.push(o);
     }
+    let own = out.db && own_sqlite; if own { objs.push(sqlite(dir, cc, flags)?); }
     let more: Vec<&Path> = if out.sha { vec![&h, &inc] } else { vec![] }; compile(&dir.join("program.c"), &objs[0], &more)?; Ok(objs)
 }
 
 /// Builds libNAME.so, libNAME.a and NAME.h, and NAME.kt if asked.
 fn make_library(name: &str, dir: &Path, out: &gen::Output, to: &str, check_memory: bool) -> Result<(), String> {
     let to = Path::new(to); folder(to)?; let cc = std::env::var("CODI_CC").unwrap_or_else(|_| "cc".into()); let ar = std::env::var("CODI_AR").unwrap_or_else(|_| "ar".into()); let flags = std::env::var("CODI_CFLAGS").unwrap_or_default(); let flags: Vec<&str> = flags.split_whitespace().collect();
-    let objs = objects(name, dir, out, Path::new(&cc), &flags, check_memory)?; let (so, a, head) = (to.join(format!("lib{name}.so")), to.join(format!("lib{name}.a")), to.join(format!("{name}.h")));
+    let objs = objects(name, dir, out, Path::new(&cc), &flags, check_memory, own_sqlite())?; let (so, a, head) = (to.join(format!("lib{name}.so")), to.join(format!("lib{name}.a")), to.join(format!("{name}.h")));
     let mut c = Command::new(&cc); c.arg("-shared").args(&flags); if !cfg!(target_os = "macos") { c.arg(format!("-Wl,-soname,lib{name}.so")); } c.args(&objs).arg("-o").arg(&so).args(["-lm", "-pthread"]); run(c, "linking the library")?;
     let _ = std::fs::remove_file(&a); let mut c = Command::new(&ar); c.arg("rcs").arg(&a).args(&objs); run(c, "packing the library")?;
     put(&head, &out.faces.c)?; let kt = put_kotlin(out, to)?; println!("built {}, {}{} {}{kt}", so.display(), a.display(), if kt.is_empty() { " and" } else { "," }, head.display()); Ok(())
@@ -323,7 +350,7 @@ fn make_android_library(name: &str, dir: &Path, out: &gen::Output, to: &str, che
     let cc = ndk()?; let to = Path::new(to); let mut made = vec![]; let more = std::env::var("CODI_CFLAGS").unwrap_or_default();
     for (abi, cpu) in ABIS {
         let at = to.join("jniLibs").join(abi); folder(&at)?; let so = at.join(format!("lib{name}.so")); let target = format!("--target={cpu}{ANDROID}"); let mut flags = vec![target.as_str()]; flags.extend(more.split_whitespace());
-        let objs = objects(name, dir, out, &cc, &flags, check_memory)?;
+        let objs = objects(name, dir, out, &cc, &flags, check_memory, true)?;
         // Newer phones use memory pages of 16 KB, and refuse a library that is laid out for smaller ones.
         let mut c = Command::new(&cc); c.args(&flags).arg("-shared").arg(format!("-Wl,-soname,lib{name}.so")).args(["-Wl,-z,max-page-size=16384", "-Wl,--no-undefined", "-Wl,-s"]).args(&objs).arg("-o").arg(&so).args(["-lm", "-llog"]); run(c, "linking the library")?; made.push(so.display().to_string());
     }

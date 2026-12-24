@@ -114,6 +114,7 @@ This prints `Hello Ada, visit 1` and `a guest needs a name`.
 - `Greet.kt` and `libgreet.so` have to come from the same build. If they don't, the first call says so.
 - Give each library a package of its own.
 - Connections work on Android too, also encrypted. See [On Android](NETWORKING.md#on-android).
+- Databases in a file work there too. See [On Android](SQLITE.md#on-android).
 - Leave out `--target android` to make a library for Java on this computer. Java finds it with `-Djava.library.path=out`.
 
 ## What can be exported
