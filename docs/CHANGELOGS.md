@@ -1,6 +1,14 @@
 # Changelogs
 
-## Unreleased: 0.0.23, 2026-12-24
+## Unreleased: 0.0.24, 2026-12-24
+
+- `std.sessions` keeps people signed in on a website, with the sessions in memory, in SQLite or in PostgreSQL. It lists where somebody is signed in, and signs out one place or all of them.
+- **Changed:** `std.http` refuses requests from other websites, unless they are `GET`, `HEAD` or `OPTIONS`. `how.guests` names those that may send some.
+- **Changed:** web pages can't be shown inside those of other websites, unless they say so themselves.
+- `std.http` reads and sets cookies, and reads forms with files and with several values of one name.
+- See [Signing in on a website](SIGNING-IN.md).
+
+## 0.0.23, not released, 2026-12-24
 
 - `std.random` gives values that nobody can guess, for sessions, links and keys. It needs the permission `random`, which so far had nothing behind it.
 - `std.passwords` keeps passwords as Argon2id hashes and checks them.

@@ -31,7 +31,7 @@ Evidence: `tests/run.sh`, run on Linux x86-64 and 64-bit ARM on 2026-12-24. `tes
 | Formatter | One layout for all code; checks its own result before writing | `tests/format/`, `tests/fuzz.py` |
 | Command line | Arguments, typed input, error output, exit codes | `tests/run.sh`, `examples/ucli-file` |
 | A real parser | The GoreeMark parser in Codi gives the same pages as the Rust version, on Linux, the web and Android | `tests/goreemark.py`, `tests/android.py` |
-| Standard modules | `std.files`, `std.json`, `std.time`, `std.hash`, `std.tasks`, `std.net`, `std.http`, `std.sql`, `std.sqlite`, `std.postgres`, `std.base64`, `std.random`, `std.passwords`, `std.signatures` and `std.tokens` | `tests/files.codi`, `tests/json.codi`, `tests/ucli.py`, `tests/tasks.py`, `tests/net.py`, `tests/tls.py`, `tests/web.py`, `tests/database.py`, `tests/postgres.py` |
+| Standard modules | `std.files`, `std.json`, `std.time`, `std.hash`, `std.tasks`, `std.net`, `std.http`, `std.sql`, `std.sqlite`, `std.postgres`, `std.base64`, `std.random`, `std.passwords`, `std.signatures`, `std.tokens` and `std.sessions` | `tests/files.codi`, `tests/json.codi`, `tests/ucli.py`, `tests/tasks.py`, `tests/net.py`, `tests/tls.py`, `tests/web.py`, `tests/database.py`, `tests/postgres.py` |
 | Damaged input | Random damage to real files is refused with a message, without a crash or a hang | `tests/broken.py` |
 | Memory | Released automatically on every path, including early returns and errors; `--check-memory` proves it for a run | `tests/memory.codi`, `tests/fuzz.py`, `tests/run.sh` |
 | Targets | Native and web builds print identical output for the suite | "native and web agree" |
@@ -48,7 +48,7 @@ Evidence: `tests/run.sh`, run on Linux x86-64 and 64-bit ARM on 2026-12-24. `tes
 - Encryption on Android has not been tried inside an installed app yet, only in programs that run on the device. Android 7 does not end encrypted connections properly.
 - PostgreSQL has been tried with version 16 only, and not through a program in between, such as PgBouncer.
 - No SQLite on the web. One task at a time uses a database. On Android it has not been tried inside an installed app yet, and its repairs only come with a new build of the app.
-- HTTP answers and bodies are whole texts in memory. No HTTP/2, WebSocket, compression or sessions.
+- HTTP answers and bodies are whole texts in memory. No HTTP/2, WebSocket or compression.
 - `net.connect` covers every computer; it can't be limited to one.
 - Looking up the name of a computer can't be cut short.
 - Each connection that is served takes a thread, 250 at most.

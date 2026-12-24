@@ -25,7 +25,8 @@ A function gets each request and gives an answer.
 | --- | --- |
 | `r.method`, `r.path` | `"GET"`, `"/notes/My list"`. The path is decoded, and never holds a part `..` |
 | `r.param("name")` | A value from the address, as in `?name=Ada` |
-| `r.form("name")` | A value from a form on a web page |
+| `r.form("name")` | A value from a form on a web page. [Files and several values](SIGNING-IN.md#forms-with-files) work as well |
+| `r.cookie("theme")` | A [cookie](SIGNING-IN.md#cookies-of-your-own) that the browser has kept |
 | `r.header("accept")` | A header. Capital letters make no difference |
 | `r.body`, `r.query`, `r.headers`, `r.from` | What was sent along, everything after the `?`, all headers, and the address of the caller |
 
@@ -35,7 +36,7 @@ A function gets each request and gives an answer.
 | `http.plain(text)`, `http.json(value)` | Text, and a value of [`std.json`](../std/json.codi) |
 | `http.not_found()`, `http.redirect("/new")` | Status 404, and "look there instead" |
 | `http.reply(200, "image/png", data)` | Anything else |
-| `.with_status(201)`, `.with_header("Cache-Control", "no-store")` | The same answer with something changed |
+| `.with_status(201)`, `.with_header("Cache-Control", "no-store")`, `.with_cookie(c)` | The same answer with something changed |
 
 If the function fails, or makes a mistake such as a division by zero, the caller gets "500 Internal Server Error" and nothing more. The reason goes to the last argument of `serve`. The server goes on, and gives back all memory that the request held.
 
@@ -70,7 +71,9 @@ If another program takes care of the encryption and passes requests on, `names` 
 
 ### Changing things
 
-A browser also sends requests that another web page asked for. So never change anything on a `GET`, and where people are signed in, check that a form came from your own page, for example with a secret value inside it. `std.http` has no help for that, or for signing in, yet.
+A browser also sends requests that another web page asked for. So never change anything on a `GET`. Other requests from another website are refused with status 403, and your function never sees them. `how.guests` names the websites that may send some.
+
+For keeping people signed in, see [Signing in on a website](SIGNING-IN.md).
 
 ## Asking
 
@@ -106,7 +109,7 @@ It is tested with requests that are damaged at random. Go's web server gets the 
 ## Limits
 
 - An answer and a body are whole texts in memory. There is no way to send a large file bit by bit, or to keep sending events.
-- HTTP/1.1 and 1.0 only. No HTTP/2, no WebSocket, no compression, and no cookies beyond reading and writing the header.
+- HTTP/1.1 and 1.0 only. No HTTP/2, no WebSocket, and no compression.
 - Each connection takes a thread, 250 at most. A service for thousands at once needs another program in front.
 - When asking, each question makes a new connection.
 - A path with `%2F` or `%5C` in it is refused, even if you would know what to do with it.

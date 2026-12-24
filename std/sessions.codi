@@ -1,0 +1,166 @@
+// Staying signed in on a website. The browser keeps a code that nobody can guess, and the server knows whose it is. See docs/SIGNING-IN.md.
+use std.base64
+use std.hash
+use std.http
+use std.postgres
+use std.random
+use std.sql
+use std.sqlite
+use std.tasks
+use std.time
+
+// How long somebody stays signed in, in nanoseconds like in `std.time`: `idle` without a visit, and `most` in all. `stays` keeps it
+// when the browser is closed. `plain` is for a server without encryption, and must not be used for one that others can reach.
+pub struct Rules { pub idle: Int, pub most: Int, pub stays: Bool, pub plain: Bool }
+pub fn rules() -> Rules = Rules { idle: 14 * time.DAY, most: 90 * time.DAY, stays: true, plain: false }
+
+// Who is signed in on one browser. `id` is only a name for it, for a list of all of them. It opens nothing.
+pub struct Session { pub id: Text, pub who: Text, pub since: time.Time, pub seen: time.Time }
+
+// Where sessions are kept. Any place will do that can do these five things. `find` is asked for every request.
+pub struct Store { pub add: fn(Session) -> !, pub find: fn(Text) -> Option[Session]!, pub all: fn(Text) -> List[Session]!, pub remove: fn(Text) -> !, pub tidy: fn(time.Time, time.Time) -> !, pub touch: fn(Text, time.Time) -> ! }
+pub struct Sessions { rules: Rules, store: Store }
+pub fn with(rules: Rules, store: Store) -> Sessions! {
+    if rules.idle < time.MINUTE or rules.most < rules.idle or rules.most > 3650 * time.DAY { fail "a session lasts at least a minute, at most ten years, and `idle` is not longer than `most`" }
+    return Sessions { rules: rules, store: store }
+}
+
+// Whose request this is, or nobody's.
+pub fn Sessions.of(s: Sessions, r: http.Request) -> Option[Session]! uses clock = s.known(r, time.now())
+// Signs somebody in, once you know for sure who it is. `answer` is what the browser gets. It always gets a new code, so one that
+// somebody else has put into the browser before is worth nothing.
+pub fn Sessions.start(s: Sessions, r: http.Request, who: Text, answer: http.Response) -> http.Response! uses clock, random {
+    if who == "" { fail "somebody without a name can't be signed in" }
+    let now = time.now()
+    match try s.known(r, now) { Some(old) => try s.store.remove(old.id), None => {} }
+    // What is over has to go some time, and this happens often enough.
+    try s.store.tidy(now.plus(-s.rules.idle), now.plus(-s.rules.most))
+    let code = base64.url(try random.bytes(32))
+    try s.store.add(Session { id: hash.sha256(code), who: who, since: now, seen: now })
+    var c = cookie_of(s.rules)
+    c.value = code
+    if s.rules.stays { c.seconds = s.rules.most / time.SECOND }
+    return answer.with_cookie(c)
+}
+// Signs out on this browser.
+pub fn Sessions.end(s: Sessions, r: http.Request, answer: http.Response) -> http.Response! uses clock {
+    match try s.known(r, time.now()) { Some(old) => try s.store.remove(old.id), None => {} }
+    return answer.without_cookie(cookie_of(s.rules))
+}
+// Everywhere that somebody is signed in, the last visit first.
+pub fn Sessions.all(s: Sessions, who: Text) -> List[Session]! uses clock {
+    let now = time.now()
+    return (try s.store.all(who)).filter(fn(x) = good(s.rules, x, now)).sorted_by(fn(a, b) = a.seen.ns > b.seen.ns)
+}
+// Signs somebody out on one browser, by the `id` from the list. Somebody else's is left alone.
+pub fn Sessions.end_one(s: Sessions, who: Text, id: Text) -> Bool! {
+    match try s.store.find(id) {
+        Some(x) => {
+            if x.who != who { return false }
+            try s.store.remove(id)
+            return true
+        }
+        None => return false
+    }
+}
+// Signs somebody out everywhere, for example after the password was changed. `but` can be the session that asked for it.
+pub fn Sessions.end_all(s: Sessions, who: Text, but: Option[Session]) -> ! {
+    let keep = match but { Some(x) => x.id, None => "" }
+    for x in try s.store.all(who) { if x.id != keep { try s.store.remove(x.id) } }
+}
+
+fn Sessions.known(s: Sessions, r: http.Request, now: time.Time) -> Option[Session]! {
+    let code = match r.cookie(cookie_of(s.rules).name) { Some(c) => c, None => return Option.None }
+    if code.len != 43 { return Option.None }
+    // Only a hash is kept, so whoever gets to see the store can't sign in with it.
+    let x = match try s.store.find(hash.sha256(code)) { Some(x) => x, None => return Option.None }
+    if not good(s.rules, x, now) {
+        try s.store.remove(x.id)
+        return Option.None
+    }
+    // Writing it down at every visit would keep the disk busy. A hundredth of the time is close enough.
+    if now.ns - x.seen.ns <= s.rules.idle / 100 { return Option.Some(x) }
+    try s.store.touch(x.id, now)
+    return Option.Some(Session { id: x.id, who: x.who, since: x.since, seen: now })
+}
+fn good(r: Rules, x: Session, now: time.Time) -> Bool = now.ns - x.seen.ns < r.idle and now.ns - x.since.ns < r.most
+// With the first name, browsers only take the cookie over an encrypted connection and from this very server, so no other one can put it there.
+fn cookie_of(r: Rules) -> http.Cookie {
+    var c = http.cookie(if r.plain { "session" } else { "__Host-session" }, "")
+    c.plain = r.plain
+    return c
+}
+
+// Keeps sessions as long as the program runs. After that, everybody has to sign in again.
+pub fn in_memory[T](rules: Rules, work: fn(Sessions) -> T!) -> T! {
+    let none: Map[Text, Session] = Map.new()
+    return tasks.share(none, fn(all) -> T! {
+        let change = fn(work: fn(Map[Text, Session]) -> Map[Text, Session]) -> ! { let done = try all.change(fn(m) -> Map[Text, Session]! = work(m)) }
+        return work(try with(rules, Store {
+            add: fn(x) = change(fn(m) {
+                var new = m
+                new.set(x.id, x)
+                return new
+            }),
+            find: fn(id) -> Option[Session]! = (try all.get()).get(id),
+            all: fn(who) -> List[Session]! = (try all.get()).values().filter(fn(x) = x.who == who),
+            remove: fn(id) = change(fn(m) {
+                var new = m
+                let was = new.remove(id)
+                return new
+            }),
+            tidy: fn(seen, since) = change(fn(m) {
+                var new = m
+                for x in m.values() { if x.seen.ns <= seen.ns or x.since.ns <= since.ns { let was = new.remove(x.id) } }
+                return new
+            }),
+            touch: fn(id, now) = change(fn(m) = match m.get(id) {
+                Some(x) => {
+                    var new = m
+                    new.set(id, Session { id: id, who: x.who, since: x.since, seen: now })
+                    new
+                }
+                None => m
+            })
+        }))
+    })
+}
+// Keeps sessions in a table `codi_sessions` in a database, so that they are still there when the program starts again.
+pub fn in_sqlite(rules: Rules, db: sqlite.Database) -> Sessions! {
+    let a = try db.run("create table if not exists codi_sessions (id text primary key, who text not null, since integer not null, seen integer not null) strict, without rowid")
+    let b = try db.run("create index if not exists codi_sessions_who on codi_sessions (who)")
+    return with(rules, Store {
+        add: fn(x) -> ! { let d = try db.run("insert into codi_sessions (id, who, since, seen) values ({x.id}, {x.who}, {x.since.ns}, {x.seen.ns})") },
+        find: fn(id) -> Option[Session]! = match try db.first("select id, who, since, seen from codi_sessions where id = {id}") { Some(r) => Option.Some(try session(r)), None => Option.None },
+        all: fn(who) -> List[Session]! {
+            var out: List[Session] = []
+            for r in try db.rows("select id, who, since, seen from codi_sessions where who = {who}") { out.push(try session(r)) }
+            return out
+        },
+        remove: fn(id) -> ! { let d = try db.run("delete from codi_sessions where id = {id}") },
+        tidy: fn(seen, since) -> ! { let d = try db.run("delete from codi_sessions where seen <= {seen.ns} or since <= {since.ns}") },
+        touch: fn(id, now) -> ! { let d = try db.run("update codi_sessions set seen = {now.ns} where id = {id} and seen < {now.ns}") }
+    })
+}
+// The same in PostgreSQL, where several programs can share them.
+pub fn in_postgres(rules: Rules, db: postgres.Database) -> Sessions! {
+    // Two programs that start together could both want to make the table.
+    try db.change(fn(t) -> ! {
+        let a = try t.run("select pg_advisory_xact_lock(7234116094)")
+        let b = try t.run("create table if not exists codi_sessions (id text primary key, who text not null, since int8 not null, seen int8 not null)")
+        let c = try t.run("create index if not exists codi_sessions_who on codi_sessions (who)")
+    })
+    return with(rules, Store {
+        add: fn(x) -> ! { let d = try db.run("insert into codi_sessions (id, who, since, seen) values ({x.id}, {x.who}, {x.since.ns}, {x.seen.ns})") },
+        find: fn(id) -> Option[Session]! = match try db.first("select id, who, since, seen from codi_sessions where id = {id}") { Some(r) => Option.Some(try session(r)), None => Option.None },
+        all: fn(who) -> List[Session]! {
+            var out: List[Session] = []
+            for r in try db.rows("select id, who, since, seen from codi_sessions where who = {who}") { out.push(try session(r)) }
+            return out
+        },
+        remove: fn(id) -> ! { let d = try db.run("delete from codi_sessions where id = {id}") },
+        tidy: fn(seen, since) -> ! { let d = try db.run("delete from codi_sessions where seen <= {seen.ns} or since <= {since.ns}") },
+        touch: fn(id, now) -> ! { let d = try db.run("update codi_sessions set seen = {now.ns} where id = {id} and seen < {now.ns}") }
+    })
+}
+fn session(r: sql.Row) -> Session! = Session { id: try r.text("id"), who: try r.text("who"), since: time.Time { ns: try r.int("since") }, seen: time.Time { ns: try r.int("seen") } }

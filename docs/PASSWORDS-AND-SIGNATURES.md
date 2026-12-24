@@ -8,14 +8,14 @@ These modules are for signing people in, and for telling who somebody is. None o
 use std.random
 
 fn main() -> ! uses io, random, secrets {
-    let session = random.code()
-    print("send this to the browser: {expose(session)}")
+    let link = random.code()
+    print("https://notes.home/invite/{expose(link)}")
     print("a die: {try random.int(1, 7)}")
     print(try random.pick(["red", "green", "blue"]))
 }
 ```
 
-`random.code()` is a secret with 256 random bits, as 43 letters, digits, `-` and `_`. Use it for sessions, links and keys to a service. `random.bytes(n)` gives bytes, `random.int(from, to)` a number up to but not including `to`, and `random.shuffled(list)` a list in another order.
+`random.code()` is a secret with 256 random bits, as 43 letters, digits, `-` and `_`. Use it for links and keys to a service. For keeping somebody signed in on a website, there is [`std.sessions`](SIGNING-IN.md). `random.bytes(n)` gives bytes, `random.int(from, to)` a number up to but not including `to`, and `random.shuffled(list)` a list in another order.
 
 It needs the permission `random`, so everybody sees which code does something else each time.
 
