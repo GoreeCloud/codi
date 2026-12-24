@@ -6,7 +6,7 @@
 
 Codi is GoreeCloud's planned default programming language: statically typed, compiled to native code and WebAssembly, with permissions and secrets checked by the compiler.
 
-> **Status: 0.0.21, stage-0 bootstrap compiler.** It runs real programs, but it is not ready for production. The language will change without notice.
+> **Status: 0.0.22, stage-0 bootstrap compiler.** It runs real programs, but it is not ready for production. The language will change without notice.
 
 ```codi
 fn load(path: Text) -> Text! uses fs.read = read_file(path)
@@ -88,4 +88,4 @@ Reading and writing files are separate permissions: `fs.read` and `fs.write`. `f
 
 ## License
 
-[Apache-2.0 WITH LLVM-exception](LICENSE). The exception means programs you compile with Codi carry no attribution duty for the embedded runtime. Codi itself is original code with no package dependencies. The compiler, and programs that hash files, also include SHA-256 from [HACL*](third_party/README.md), under the MIT license, whose notice has to be kept. Codi's icon belongs to GoreeCloud and is not covered by these licenses.
+[Apache-2.0 WITH LLVM-exception](LICENSE). The exception means programs you compile with Codi carry no attribution duty for the embedded runtime. Codi itself is original code with no package dependencies. The compiler, and programs that hash files, also include SHA-256 from [HACL*](third_party/README.md), under the MIT license, whose notice has to be kept. Libraries for Android with a database include [SQLite](third_party/README.md), which is in the public domain. Codi's icon belongs to GoreeCloud and is not covered by these licenses.

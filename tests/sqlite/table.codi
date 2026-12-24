@@ -19,7 +19,7 @@ fn read_value(kind: Text, t: Text) -> sql.Value! {
     if kind == "bytes" { return sql.bytes(try http.decode(t)) }
     return sql.Value.Null
 }
-fn step(db: sqlite.Database, line: Text) -> Text! uses fs.write {
+pub fn step(db: sqlite.Database, line: Text) -> Text! uses fs.write {
     let p = line.split(" ")
     if p[0] == "set" {
         let v = try read_value(p[2], p[3])

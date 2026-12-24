@@ -1,6 +1,11 @@
 # Changelogs
 
-## Unreleased: 0.0.21, 2026-12-24
+## Unreleased: 0.0.22, 2026-12-24
+
+- `std.sqlite` works on Android. Libraries for Android bring SQLite 3.55.0 along, hidden inside, so it can't be mixed up with another one in the same app. Elsewhere, Codi still uses the SQLite of the system.
+- The compiler is about 10 MB larger, because the source of SQLite is in it.
+
+## 0.0.21, not released, 2026-12-24
 
 - Encrypted connections work on Android, and so does signing in to PostgreSQL with a password. The library uses the encryption that Android itself brings, so nothing has to be packed into the app or updated with it. It needs the Kotlin file that `--kotlin` writes.
 - Codi refuses the same certificates there as on Linux, for the same reasons.

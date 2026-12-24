@@ -117,12 +117,23 @@ try sqlite.open("notes.db", fn(db) -> ! {
 - Everything that was answered is on the disk (`synchronous=EXTRA`), and what is deleted is written over (`secure_delete`).
 - References between tables are checked (`foreign_keys`).
 - A program can't switch these off, and can't reach other files with `ATTACH`, because its permissions would not show it.
-- SQLite is the one of the system, version 3.37 or newer. A security update of the system reaches every Codi program, without building it again.
+- SQLite is the one of the system, version 3.37 or newer. A security update of the system reaches every Codi program, without building it again. [Android is different](#on-android).
 - It keeps the classic journal instead of the faster "WAL" one. Most versions of SQLite before 3.51.3 have a [rare fault](https://sqlite.org/wal.html#walresetbug) there that can damage a file, and many systems still have such a version.
+
+## On Android
+
+Apps can't reach the phone's SQLite, except through Java, and on older phones it is too old. So a library for Android brings its own, version 3.55.0. Your code stays the same.
+
+- The app gives the path, usually in `context.filesDir`, where no other app can read it.
+- The library grows by about 1.5 MB for each kind of processor.
+- **You have to update it.** Updates of the phone don't reach this SQLite. When Codi brings a newer one, build your app again.
+- Never open the same file from two libraries, or also with Android's own database classes. Two copies of SQLite in one app don't see each other's locks, and [that can damage the file](https://sqlite.org/howtocorrupt.html#multiple_copies_of_sqlite_linked_into_the_same_application).
+- It can search in texts (FTS5) and do mathematics. FTS3, FTS4 and R-tree are left out.
+- The first build takes about a minute longer. Codi keeps the result in `~/.cache/codi`, which you can delete at any time.
 
 ## Limits
 
-- Not on Android yet, because apps can't reach an SQLite there, and not on a web page. There it fails with a message.
+- Not on a web page. There it fails with a message.
 - One task at a time uses a database, also to read. That is plenty for a family, and too little for a service with thousands at once.
 - Every change waits for the disk. That took 26 thousandths of a second on a server with an ordinary disk, so about 40 changes a second. Many rows in one change take hardly longer than one.
 - A row and an answer from `rows` are whole in memory. A single value can have up to 1 GB.

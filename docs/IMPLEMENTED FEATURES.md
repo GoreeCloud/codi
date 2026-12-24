@@ -22,7 +22,7 @@ Evidence: `tests/run.sh`, run on Linux x86-64 and 64-bit ARM on 2026-12-24. `tes
 | Several tasks at once | Same answer as one after another, whatever fails or stops; tasks are cancelled, limited in time, and never outlive the call that started them; one after another on the web | `tests/tasks/`, `tests/tasks.py`, `tests/android.py`, `tests/fail/tasks_*.codi` |
 | Encryption | TLS 1.3 and 1.2 through the system's OpenSSL 3; refuses certificates that are expired, for another name, from a stranger, forged or weak; refuses old versions and weak ciphers; notices changed and missing data | `tests/tls.py`, `tests/net/peer`, `tests/net/secure.codi`, `tests/net/openssl.c` |
 | Web pages and services | HTTP/1.1 as a server and as the one that asks; refuses requests that could be read in two ways; limited in time and size; answers only to its own names; a mistake costs one answer and no memory | `tests/web.py`, `tests/http/`, `tests/net/peer/http.go`, `tests/fail/http_*.codi` |
-| Databases in a file | SQLite from the system; values can't become commands, checked by the compiler; a change happens whole or not at all, also when the program is killed, the disk is full or the power fails | `tests/database.py`, `tests/sqlite/`, `tests/fail/sql_*.codi` |
+| Databases in a file | SQLite from the system, and on Android SQLite 3.55.0 inside the library; values can't become commands, checked by the compiler; a change happens whole or not at all, also when the program is killed, the disk is full or the power fails | `tests/database.py`, `tests/android.py`, `tests/sqlite/`, `tests/fail/sql_*.codi` |
 | PostgreSQL | The same questions as for a database in a file; encrypted; both sides prove that they know the password; several tasks at once; changes that collide are done again | `tests/postgres.py`, `tests/postgres/` |
 | Encryption on Android | The encryption that Android brings and updates, held to the same rules as on Linux; signing in to PostgreSQL with a password | `tests/safety.py`, `tests/android.py`, `tests/net/safe.codi` |
 | Connections | Calling and serving over TCP; always closed, limited in time and size; a server survives crashes, rude callers and too few open files, and ends its work when asked to stop | `tests/net/`, `tests/net.py`, `tests/android.py`, `tests/fail/net_*.codi` |
@@ -46,7 +46,7 @@ Evidence: `tests/run.sh`, run on Linux x86-64 and 64-bit ARM on 2026-12-24. `tes
 - No certificates of callers, and no check for withdrawn certificates.
 - Encryption on Android has not been tried inside an installed app yet, only in programs that run on the device. Android 7 does not end encrypted connections properly.
 - PostgreSQL has been tried with version 16 only, and not through a program in between, such as PgBouncer.
-- No SQLite on Android or on the web. One task at a time uses a database.
+- No SQLite on the web. One task at a time uses a database. On Android it has not been tried inside an installed app yet, and its repairs only come with a new build of the app.
 - HTTP answers and bodies are whole texts in memory. No HTTP/2, WebSocket, compression or sessions.
 - `net.connect` covers every computer; it can't be limited to one.
 - Looking up the name of a computer can't be cut short.

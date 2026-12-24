@@ -17,9 +17,13 @@
 - **License:** Apache-2.0.
 - **How it is used:** `runtime/codi_net.h` names the functions and numbers that it needs. `tests/net/openssl.c` compares the numbers with OpenSSL's header files.
 
-## SQLite - used from the system, not copied
+## sqlite/ - SQLite, for Android only
 
-- **What:** databases for `std.sqlite`. Programs open `libsqlite3.so.0` when they first need it. Nothing of SQLite is in this repository or in the programs that Codi builds.
+- **What:** databases for `std.sqlite`. Everywhere but on Android, programs open the system's `libsqlite3.so.0` when they first need it, and nothing of SQLite is in them. Libraries for Android are built with the copy here.
+- **Why the system's:** it is on both GoreeCloud servers, and among the best tested software there is. Its repairs come with the updates of the system, so no Codi program has to be built again.
+- **Why a copy for Android:** apps can't reach the one of the phone from C. Through Java they could, but Android 7 has version 3.9, and `std.sqlite` needs 3.37.
+- **Source:** `sqlite3.c` from [sqlite-amalgamation-3550000.zip](https://sqlite.org/2026/sqlite-amalgamation-3550000.zip), version 3.55.0 of 2026-12-07, copied on 2026-12-24. The SHA3-256 of the zip is the one on SQLite's download page, `d1ae05ff834bde94ce8d795034d3727ea12fae09711b96703539ba580b824214`. The SHA-256 of the file is `d16663a4682aed21b2e595c68d94758b94c1efba655636093cf18f12b4c1df5a`.
 - **License:** SQLite is in the public domain.
-- **Why:** it is on both GoreeCloud servers, and among the best tested software there is. Its repairs come with the updates of the system, so no Codi program has to be built again. Building it in would have made every such program about 1.5 MB larger and left the repairs to us.
-- **How it is used:** `runtime/codi_db.h` names the functions and numbers that it needs. `tests/sqlite/sqlite.c` compares the numbers with SQLite's header file. Version 3.37 or newer is needed.
+- **Changes:** none. `SQLITE_FLAGS` in `src/main.rs` says how it is built.
+- **How it is used:** `runtime/codi_db.h` names the functions and numbers that it needs. `tests/sqlite/sqlite.c` compares the numbers with SQLite's header files. `CODI_SQLITE=own` builds any program with the copy, and `tests/database.py` runs with both.
+- **Updating:** look at SQLite's [list of vulnerabilities](https://sqlite.org/cves.html) and [releases](https://sqlite.org/chronology.html). Apps don't get repairs by themselves, so a repair here means a new version of Codi, and every app with a database has to be built again. Copy the new file, change the versions and checksums here, in `docs/SQLITE.md` and in `docs/INTEGRATIONS.md`, and run `tests/run.sh`, which compares the checksum.

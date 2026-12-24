@@ -1,0 +1,31 @@
+// Databases in a library, as an Android app has them. `tests/android.py` compares it with Python's SQLite and stops it in the middle.
+use bank
+use std.sqlite
+use table
+
+/// Does what table.codi does, for many lines at once.
+export fn play(path: Text, lines: Text) -> Text! uses fs = sqlite.open(path, fn(db) -> Text! {
+    let new = try db.upgrade(["create table t (k text primary key, v)"])
+    var out = ""
+    for line in lines.split("\n") { out += (table.step(db, line) catch why { "error: {why}" }) + "\n" }
+    return out
+})
+/// One move in the bank of bank.codi. Says whether it was made.
+export fn move(path: Text, n: Int) -> Bool! uses fs = sqlite.open(path, fn(db) -> Bool! {
+    let d = db.waiting(60000)
+    try bank.set_up(d)
+    bank.move(d, n) catch why {
+        if why != "not this one" { fail why }
+        return false
+    }
+    if (try bank.sum(d)) != 1000 { fail "money is lost" }
+    return true
+})
+/// Keeps each line as a note, and finds those with a word in them. The first line of the answer says which SQLite this is.
+export fn find(path: Text, notes: Text, word: Text) -> Text! uses fs = sqlite.open(path, fn(db) -> Text! {
+    let new = try db.upgrade(["create virtual table notes using fts5(text)"])
+    for n in notes.split("\n") { let d = try db.run("insert into notes values ({n})") }
+    var out = try (try (try db.first("select sqlite_version() as v")).or_fail("no version")).text("v")
+    for r in try db.rows("select text from notes where notes match {word} order by rowid") { out += "\n" + try r.text("text") }
+    return out
+})

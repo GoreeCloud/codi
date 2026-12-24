@@ -1,5 +1,6 @@
 /* SQLite, for programs that use `std.sqlite`. It is the one that the system has, opened when it is first needed, so that its
-   repairs come with the updates of the system.
+   repairs come with the updates of the system. Android has none for programs, so there the library brings its own, and
+   CT_OWN_SQLITE is set. It is hidden inside, so it can't be mixed up with another one in the same app.
 
    A database is one connection, and one task at a time may use it. That way a change that is half done is never seen or mixed
    up by another task. Whoever has it can use it again, as in a question asked for every row of another one. */
@@ -111,9 +112,18 @@ static ct_db ct_dbs[CT_DBS]; static pthread_mutex_t ct_db_lock = PTHREAD_MUTEX_I
 static CT_LOCAL bool ct_db_own, ct_db_runs; static CT_LOCAL const char *ct_db_no;
 
 static pthread_once_t ct_sql_once = PTHREAD_ONCE_INIT; static const char *ct_sql_why = "this system has no SQLite, which `std.sqlite` needs";
+#ifdef CT_OWN_SQLITE
+#define CT_ONE(ret, name, args) extern ret sqlite3_##name args;
+CT_SQL_LIST(CT_ONE)
+#undef CT_ONE
+#endif
 static void ct_sql_load(void) {
+#ifdef CT_OWN_SQLITE
+#define CT_ONE(ret, name, args) ct_sql.name = sqlite3_##name;
+#else
   void *s = dlopen("libsqlite3.so.0", RTLD_NOW | RTLD_LOCAL); if (!s) return;
 #define CT_ONE(ret, name, args) if (!(*(void **)&ct_sql.name = dlsym(s, "sqlite3_" #name))) return;
+#endif
   CT_SQL_LIST(CT_ONE)
 #undef CT_ONE
   ct_sql_why = ct_sql.libversion_number() < CT_SQL_LEAST ? "the SQLite of this system is too old; `std.sqlite` needs 3.37 or newer" : !ct_sql.threadsafe() ? "the SQLite of this system can't be used by several tasks" : NULL;
