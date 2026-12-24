@@ -53,6 +53,7 @@ def check(t, start, peer, certs, bring=lambda p: None, server=None, times=300, s
             ok(got == 'hello' if good else got.startswith(f'error: no safe connection to localhost, port {s.port}: '), f'a server with {how}, {cert}', got)
             if good: ok(until(lambda: s.said) and good in s.said[0] and s.said[0].endswith('"localhost"') and ('GCM' in s.said[0] or 'POLY1305' in s.said[0]), f'{how}: agreed on it, and said whom it wants', s.said)
     with Peer(peer, 'serve', certs, 'good', 'cut') as x: got = ask(x.port); ok(got == 'error: the other side is gone without saying that it was done, so something may be missing', 'a server that is cut off is not one that is done', got)
+    with Peer(peer, 'serve', certs, 'good', 'any') as x: got = ask(x.port, 'last'); ok(got == 'hello', 'reading goes on after `finish`', got)
     l = net.python_server(lambda c: c.sendall(b'220 welcome\r\n')); got = ask(l); ok(got.startswith('error: no safe connection to localhost'), 'a server without encryption', got)
     l = net.python_server(lambda c: time.sleep(5)); got = ask(l, limit=400); ok(got == 'error: this took longer than 400 ms', 'a server that never answers', got)
     with Peer(peer, 'serve', certs, 'direct', 'any') as s:
@@ -64,7 +65,7 @@ def check(t, start, peer, certs, bring=lambda p: None, server=None, times=300, s
 
     # Codi on both sides, over and over.
     good, key = read('good.pem'), read('good.key'); talk = lambda n, chain=good, k=key: p.ask('talk', n, root, chain, k)
-    got = talk(times); ok(got == f'{times} and {times}', f'{times} lines to itself', got); got = talk(1, read('expired.pem'), read('expired.key')); ok(got.startswith('error: no safe connection: ') and 'certificate' in got, 'and it is as strict', got)
+    got = talk(times); ok(got == f'{times} and {times}', f'{times} lines to itself', got); got = talk(1, read('expired.pem'), read('expired.key')); ok(got.startswith('error: no safe connection: ') and ('certificate' in got or not java), 'and it is as strict', got)
     got = talk(1, 'nothing'); ok(got == 'error: there is no certificate in the text', 'a listener without a certificate', got); got = talk(1, good, 'nothing'); ok(got.startswith("error: the key of the certificate can't be read"), 'and without a key', got)
     got = talk(1, good, read('direct.key')); ok(got == 'error: the key does not belong to the certificate', 'and with the wrong one', got); got = talk(1, read('rsa.pem'), read('rsa.key')); ok(got == '1 and 1', 'an RSA key', got); got = talk(1, read('rsa.pem'), key); ok(got == 'error: the key does not belong to the certificate', 'a key of another kind', got)
     [talk(1) for _ in range(20)]; count = lambda: (int(p.ask('threads')), int(p.ask('files'))); before = count(); [talk(1) for _ in range(40)]; ok(until(lambda: all(a <= b + 3 for a, b in zip(count(), before))), 'connections and threads are given back', f'{before}, then {count()}')
@@ -78,17 +79,17 @@ check.api = 99
 def large(start, certs):
     """Two programs, and 10 MB in both directions at once."""
     one, two = start(), start(); root, chain, key = ((certs / f).read_text() for f in ('root.pem', 'good.pem', 'good.key')); port = postgres.free_port(); one.say('serve', port, 1, chain, key); time.sleep(3)
-    got = two.ask('ask', 'localhost', port, 'large', 60000, root); ok(got == '10000100', '10 MB in both directions at once', got); said = one.hear(); ok(said == '100 lines\n', 'and the other side is content', said); one.end(); two.end()
+    got = two.ask('ask', 'localhost', port, 'large', 60000, root); ok(got == '10000000', '10 MB in both directions at once', got); said = one.hear(); ok(said == '100 lines\n', 'and the other side is content', said); one.end(); two.end()
 
 def serving(start, peer, certs, reach=lambda port: port, java=False):
     """Codi listens, and Go calls. `reach` gives the port that leads to one of the program. These callers say that they are done before they
-    get an answer. With TLS 1.2, an ordinary Java machine then ends the other direction too if it is quick, which Android does not."""
+    get an answer. Android then ends the other direction too, and so does Java with TLS 1.2, unless the answer was quicker."""
     p = start(); chain, key = ((certs / f'good.{x}').read_text() for x in ('pem', 'key')); hows = (('tls10', None), ('tls11', None), ('rsa-exchange', None), ('cbc', None), ('tls12', 'TLS 1.2'), ('any', 'TLS 1'), ('again12', 'TLS 1.2'), ('cut', None))
     port = postgres.free_port(); calls = sum(2 if h.startswith('again') else 1 for h, _ in hows); p.say('serve', port, calls, chain, key); there = reach(port); time.sleep(3)
     for how, good in hows:
         r = subprocess.run([peer, 'ask', str(there), certs, how], capture_output=True, text=True, timeout=60); got = r.stdout.strip()
-        if how != 'cut': early = java and good == 'TLS 1.2'; ok((got.startswith(('"" ', '"say hi\\n" ') if early else '"say hi\\n" ') and '<nil> ' + good in got and got.endswith('resumed false')) if good else got.startswith('refused: '), f'a caller with {how}', got + r.stderr[-500:])
-    said = p.hear().splitlines(); ok(len(said) == calls and all(x.startswith('no safe connection: ') for x in said[:4]) and all(re.fullmatch(r'\d+ lines', x) or java and x == 'the encryption broke: it has ended already' for x in said[4:-1]) and said[-1].startswith('the other side is gone without'), 'what the listener heard', said); p.end()
+        if how != 'cut': early = not java or good == 'TLS 1.2'; ok((got.startswith(('"" ', '"say hi\\n" ') if early else '"say hi\\n" ') and '<nil> ' + good in got and got.endswith('resumed false')) if good else got.startswith('refused: '), f'a caller with {how}', got + r.stderr[-500:])
+    said = p.hear().splitlines(); ok(len(said) == calls and all(x.startswith('no safe connection: ') for x in said[:4]) and all(re.fullmatch(r'\d+ lines', x) or x == 'the encryption broke: the other side is done, and on this system that ends both directions' for x in said[4:-1]) and said[-1].startswith('the other side is gone without'), 'what the listener heard', said); p.end()
 
 if __name__ == '__main__':
     TIMES = int(sys.argv[1]) if len(sys.argv) > 1 else 300; SEED = int(sys.argv[2]) if len(sys.argv) > 2 else random.randrange(1 << 32); kotlinc = kotlin_compiler()

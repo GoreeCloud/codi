@@ -25,7 +25,7 @@ private class @SAFETY@ : java.lang.reflect.InvocationHandler {
         } catch (e: Refused) {
             return answer(2, bytes(e.message!!))
         } catch (e: kotlin.Throwable) {
-            return answer(2, bytes("${e.javaClass.simpleName} ${e.message ?: ""}"))
+            return answer(2, bytes("${e.javaClass.simpleName}: ${plainly(e)}"))
         } finally {
             // A password or a key is not left lying around longer than needed.
             parts?.forEach { (it as? kotlin.ByteArray)?.fill(0) }
@@ -34,6 +34,12 @@ private class @SAFETY@ : java.lang.reflect.InvocationHandler {
 
     private class Refused(why: kotlin.String) : java.lang.Exception(why)
     private fun bytes(t: kotlin.String): kotlin.ByteArray = t.toByteArray(kotlin.text.Charsets.UTF_8)
+    /** Android's messages have places in memory in them and take several lines, and only the part in capitals says something. */
+    private fun plainly(e: kotlin.Throwable): kotlin.String {
+        val t = e.message ?: return "it broke"
+        val found = kotlin.text.Regex(":([A-Z][A-Z0-9_]{5,}) ").find(t)?.groupValues?.get(1) ?: return t.lineSequence().first().replace(kotlin.text.Regex(" ?ssl=0x[0-9a-f]+:?"), "")
+        return found.lowercase(java.util.Locale.ROOT).replace('_', ' ')
+    }
     private fun number(b: kotlin.ByteArray): kotlin.Int = b.fold(0) { n, x -> (n shl 8) or (x.toInt() and 255) }
     private fun answer(status: kotlin.Int, rest: kotlin.ByteArray, out: kotlin.ByteArray = nothing): kotlin.ByteArray {
         val all = kotlin.ByteArray(5 + out.size + rest.size)
@@ -284,7 +290,7 @@ private class @SAFETY@ : java.lang.reflect.InvocationHandler {
             // What tells the other side, if there is something.
             try { while (engine.handshakeStatus == javax.net.ssl.SSLEngineResult.HandshakeStatus.NEED_WRAP && wrap(none, out).bytesProduced() > 0) { /* more */ } } catch (_: java.lang.Exception) { /* nothing to tell */ }
             val no = judge?.why ?: 0
-            return answer(2, bytes(if (no != 0) "#$no" else if (odd) "what comes back is not encrypted" else e.message ?: "it broke"), out.toByteArray())
+            return answer(2, bytes(if (no != 0) "#$no" else if (odd) "what comes back is not encrypted" else plainly(e)), out.toByteArray())
         }
 
         /** Goes on with agreeing on keys. */
@@ -323,7 +329,11 @@ private class @SAFETY@ : java.lang.reflect.InvocationHandler {
                 while (true) {
                     val r = unwrap(plain)
                     if (r.handshakeStatus == javax.net.ssl.SSLEngineResult.HandshakeStatus.NEED_TASK) work()
-                    if (r.status == javax.net.ssl.SSLEngineResult.Status.CLOSED) return answer(if (plain.size() > 0) 4 else 3, plain.toByteArray(), out.toByteArray())
+                    // Some systems also say CLOSED about everything that comes after this side is done.
+                    if (r.status == javax.net.ssl.SSLEngineResult.Status.CLOSED && (engine.isInboundDone || r.bytesConsumed() == 0)) {
+                        if (!engine.isInboundDone) throw Refused("this system reads nothing any more after `finish`")
+                        return answer(if (plain.size() > 0) 4 else 3, plain.toByteArray(), out.toByteArray())
+                    }
                     while (engine.handshakeStatus == javax.net.ssl.SSLEngineResult.HandshakeStatus.NEED_WRAP && wrap(none, out).bytesProduced() > 0) { /* more */ }
                     if (r.status == javax.net.ssl.SSLEngineResult.Status.BUFFER_UNDERFLOW || !came.hasRemaining() || r.bytesConsumed() == 0) return answer(if (plain.size() > 0) 1 else 0, plain.toByteArray(), out.toByteArray())
                 }
@@ -333,7 +343,7 @@ private class @SAFETY@ : java.lang.reflect.InvocationHandler {
             val from = java.nio.ByteBuffer.wrap(plain)
             val out = java.io.ByteArrayOutputStream()
             try {
-                while (from.hasRemaining()) if (wrap(from, out).status == javax.net.ssl.SSLEngineResult.Status.CLOSED) throw Refused("it has ended already")
+                while (from.hasRemaining()) if (wrap(from, out).status == javax.net.ssl.SSLEngineResult.Status.CLOSED) throw Refused("the other side is done, and on this system that ends both directions")
             } catch (e: java.lang.Exception) { return failed(e, out) }
             return answer(1, nothing, out.toByteArray())
         }

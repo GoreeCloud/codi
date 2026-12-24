@@ -11,11 +11,23 @@ fn act(c: net.Connection, what: Text) -> Text! {
         for i in 0..10000 { piece += "0123456789" }
         let r = try tasks.both(fn() -> Bool! {
             for i in 0..100 { try c.send(piece + "\n") }
-            try c.finish()
             return true
-        }, fn() = c.read_all(100000000))
-        for line in r.second.split("\n") { if line != piece and line != "" { fail "it was changed" } }
-        return "{r.second.len}"
+        }, fn() -> Int! {
+            var bytes = 0
+            for i in 0..100 {
+                match try c.read_line(200000) {
+                    Some(line) => if line == piece { bytes += line.len } else { fail "it was changed" }
+                    None => fail "it ended"
+                }
+            }
+            return bytes
+        })
+        return "{r.second}"
+    }
+    if what == "last" {
+        try c.send("hi\n")
+        try c.finish()
+        return try c.read_all(1000)
     }
     try c.send(what + "\n")
     return try c.read_all(100000000)
