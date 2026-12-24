@@ -68,7 +68,10 @@ with tempfile.TemporaryDirectory() as t:
         R = random.Random(api); p = database.sqlite3.connect(t / 'python.db', isolation_level=None); lines, want = database.script(R, 1500, p); (t / 'lines.txt').write_bytes('\n'.join(lines).encode()); [run(adb, 'push', x, far + '/') for x in (t / 'd/jniLibs' / abi / 'libfar.so', t / 'far', t / 'ddex.jar', t / 'lines.txt')]
         def fetch(name):
             """A database as it is on the device, with the journal of a change that was cut off."""
-            into = t / 'fetched'; shutil.rmtree(into, ignore_errors=True); into.mkdir(); [run(adb, 'pull', f'{far}/{name}{x}', into / f'{name}{x}') for x in ('', '-journal')]; return into / name
+            into = t / 'fetched'; shutil.rmtree(into, ignore_errors=True); into.mkdir(); there = sh(f'cd {far} && wc -c {name} {name}-journal 2> /dev/null').stdout
+            for x in ('', '-journal') if '-journal' in there else ('',):
+                r = run(adb, 'pull', f'{far}/{name}{x}', into / f'{name}{x}'); size = re.search(rf'(\d+) {re.escape(name + x)}\r?$', there, re.M); ok(size and (into / f'{name}{x}').exists() and (into / f'{name}{x}').stat().st_size == int(size[1]), f'{name}{x} comes over whole', f'{there} {r.stdout} {r.stderr}')
+            return into / name
         r = sh(f'cd {far} && chmod 755 far && LD_LIBRARY_PATH={far} ./far play play.db < lines.txt 2> far.err; echo "exit $?"'); got, _, end = r.stdout.replace('\r', '').rpartition('\nexit '); wrong = database.differ(lines, got.split('\n'), want); f = fetch('play.db')
         ok(not wrong and end == '0\n' and database.healthy(f) and database.look(f, 'select k, v, typeof(v) from t order by k') == p.execute('select k, v, typeof(v) from t order by k').fetchall(), f'on Android: {len(lines)} questions to a database get the answers that Python gets', f'{wrong} {end} ' + sh(f'cat {far}/far.err').stdout); p.close()
         said, first = set(), 1

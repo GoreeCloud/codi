@@ -352,7 +352,7 @@ fn make_android_library(name: &str, dir: &Path, out: &gen::Output, to: &str, che
         let at = to.join("jniLibs").join(abi); folder(&at)?; let so = at.join(format!("lib{name}.so")); let target = format!("--target={cpu}{ANDROID}"); let mut flags = vec![target.as_str()]; flags.extend(more.split_whitespace());
         let objs = objects(name, dir, out, &cc, &flags, check_memory, true)?;
         // Newer phones use memory pages of 16 KB, and refuse a library that is laid out for smaller ones.
-        let mut c = Command::new(&cc); c.args(&flags).arg("-shared").arg(format!("-Wl,-soname,lib{name}.so")).args(["-Wl,-z,max-page-size=16384", "-Wl,--no-undefined", "-Wl,-s"]).args(&objs).arg("-o").arg(&so).args(["-lm", "-llog"]); run(c, "linking the library")?; made.push(so.display().to_string());
+        let mut c = Command::new(&cc); c.args(&flags).arg("-shared").arg(format!("-Wl,-soname,lib{name}.so")).args(["-Wl,-z,max-page-size=16384", "-Wl,--no-undefined", "-Wl,--exclude-libs,ALL", "-Wl,-s"]).args(&objs).arg("-o").arg(&so).args(["-lm", "-llog"]); run(c, "linking the library")?; made.push(so.display().to_string());
     }
     let head = to.join(format!("{name}.h")); put(&head, &out.faces.c)?; let kt = put_kotlin(out, to)?; println!("built {}{} {}{kt}", made.join(", "), if kt.is_empty() { " and" } else { "," }, head.display()); Ok(())
 }
