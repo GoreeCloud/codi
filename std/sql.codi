@@ -1,7 +1,7 @@
 // Questions to a database, and what comes back. `std.sqlite` uses them.
 
-// What one field can hold. `Bytes` is for anything that is not UTF-8 text.
-pub enum Value { Null, Int(Int), Float(Float), Text(Text), Bytes(Text) }
+// What one field can hold. `Bytes` is for anything that is not UTF-8 text. SQLite has no truth values and keeps them as 0 and 1.
+pub enum Value { Null, Bool(Bool), Int(Int), Float(Float), Text(Text), Bytes(Text) }
 pub fn bytes(data: Text) -> Value = Value.Bytes(data)
 
 // Where one is expected, write text in quotes, as in `db.run("delete from notes where id = {id}")`. The database gets `{id}`
@@ -24,11 +24,19 @@ pub fn Query.add(q: Query, more: Query) -> Query {
 pub fn Query.text(q: Query) -> Text = q.pieces.join("?")
 pub fn Query.given(q: Query) -> List[Value] = q.values
 
+// The same with a number for every value, as PostgreSQL wants it: `$1`, `$2` and so on. The spaces keep them apart from what is
+// next to them.
+pub fn Query.numbered(q: Query) -> Text {
+    var out = q.pieces[0]
+    for i in 1..q.pieces.len { out += " ${i} " + q.pieces[i] }
+    return out
+}
+
 // The compiler calls these for text in quotes.
 pub fn written(pieces: List[Text], values: List[Value]) -> Query = Query { pieces: pieces, values: values }
 pub fn of_int(x: Int) -> Value = Value.Int(x)
 pub fn of_float(x: Float) -> Value = Value.Float(x)
-pub fn of_bool(x: Bool) -> Value = Value.Int(if x { 1 } else { 0 })
+pub fn of_bool(x: Bool) -> Value = Value.Bool(x)
 pub fn of_text(x: Text) -> Value = Value.Text(x)
 pub fn of_value(x: Value) -> Value = x
 pub fn of_maybe_int(x: Option[Int]) -> Value = match x { Some(v) => of_int(v), None => Value.Null }
@@ -81,12 +89,14 @@ pub fn Row.maybe_float(r: Row, name: Text) -> Option[Float]! {
 }
 const EXACT = 9007199254740992
 pub fn Row.maybe_bool(r: Row, name: Text) -> Option[Bool]! {
-    match try r.maybe_int(name) {
-        None => return Option.None
-        Some(v) => {
+    match try r.value(name) {
+        Null => return Option.None
+        Bool(v) => return Option.Some(v)
+        Int(v) => {
             if v != 0 and v != 1 { fail "`{name}` is {v}, which is neither false (0) nor true (1)" }
             return Option.Some(v == 1)
         }
+        _ => fail "`{name}` is neither true nor false"
     }
 }
 pub fn Row.maybe_text(r: Row, name: Text) -> Option[Text]! {

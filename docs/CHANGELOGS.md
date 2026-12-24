@@ -1,6 +1,14 @@
 # Changelogs
 
-## Unreleased: 0.0.18, 2026-12-23
+## Unreleased: 0.0.19, 2026-12-23
+
+- `std.postgres` works with PostgreSQL. Questions are written as for `std.sqlite`. Connections are encrypted, both sides prove that they know the password, and each task gets a connection of its own.
+- A change that collides with another one is done again, up to 20 times.
+- Changed: `sql.Value` has `Bool`. SQLite still keeps 0 and 1.
+- A connection can't be encrypted any more after something came in on it, because nobody knows who sent that.
+- `docs/POSTGRES.md` explains it.
+
+## 0.0.18, not released, 2026-12-23
 
 - `std.sqlite` keeps data in a file, through the SQLite of the system. `db.change` does all or nothing, `db.upgrade` brings tables up to date, and `db.copy_to` makes a whole copy while the database is in use.
 - Where a question to a database is expected, text in quotes becomes one, and every `{value}` in it stays apart from the command. Text from a variable, a value inside quotes, and a `Secret` are refused by the compiler.

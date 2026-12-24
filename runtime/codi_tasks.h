@@ -42,9 +42,23 @@ static void ct_close_down_to(int mark); static CT_LOCAL int ct_opened;
 #define CT_OPENED() 0
 #define ct_close_down_to(mark) ((void)(mark))
 #endif
-#if defined(CT_DB) && !defined(__wasm__)
-/* What a task has in hand of `runtime/codi_db.h`. */
-struct ct_hold; static CT_LOCAL struct ct_hold *ct_holds; static void ct_put_all(struct ct_hold *mark);
+#if defined(CT_HANDS) && !defined(__wasm__)
+/* What this thread has in hand, the latest first: databases, changes, questions, and connections that are kept for others. A task
+   that crashes puts all of it back. `back` does that, for what is at `on`, `with` and `n`. */
+typedef struct ct_hold { struct ct_hold *below; void (*back)(struct ct_hold *); void *on, *with; int64_t n; } ct_hold;
+static CT_LOCAL ct_hold *ct_holds;
+static void ct_put_all(ct_hold *mark) { while (ct_holds && ct_holds != mark) { ct_hold *h = ct_holds; ct_holds = h->below; h->back(h); free(h); } }
+static ct_hold *ct_take_hold(void (*back)(ct_hold *), void *on, void *with) { ct_hold *h = malloc(sizeof *h); if (!h) ct_trap("out of memory", 0); *h = (ct_hold){ ct_holds, back, on, with, 0 }; ct_holds = h; return h; }
+/* Puts back one thing. It is the latest one, unless a program did something odd with a value that it kept. */
+static void ct_put_back(ct_hold *h) { for (ct_hold **p = &ct_holds; *p; p = &(*p)->below) if (*p == h) { *p = h->below; h->back(h); free(h); return; } }
+/* For waits that look now and then whether they are still wanted. */
+#ifdef __APPLE__
+#define CT_BELL_CLOCK CLOCK_REALTIME
+static void ct_new_bell(pthread_cond_t *c) { pthread_cond_init(c, NULL); }
+#else
+#define CT_BELL_CLOCK CLOCK_MONOTONIC
+static void ct_new_bell(pthread_cond_t *c) { pthread_condattr_t a; pthread_condattr_init(&a); pthread_condattr_setclock(&a, CLOCK_MONOTONIC); pthread_cond_init(c, &a); pthread_condattr_destroy(&a); }
+#endif
 #define CT_HOLDS() ct_holds
 #else
 #define CT_HOLDS() NULL
@@ -73,7 +87,7 @@ static void ct_do(ct_work *w) {
     ct_jump here, *around = ct_out; ct_wait *waiting = ct_waiting; int depth = ct_depth, opened = CT_OPENED(); void *holds = CT_HOLDS();
     ct_out = &here;
     if (!_setjmp(here.back)) w->ends[i].state = w->item(w->all, i) ? CT_FAILED : CT_DONE;
-    else { w->ends[i] = (ct_end){ CT_TRAPPED, here.at, here.what }; ct_depth = depth; ct_waiting = waiting; ct_put_all(holds); ct_close_down_to(opened); }
+    else { w->ends[i] = (ct_end){ CT_TRAPPED, here.at, here.what }; ct_depth = depth; ct_waiting = waiting; ct_close_down_to(opened); ct_put_all(holds); }
     ct_out = around;
 #endif
     if (w->ends[i].state != CT_DONE) ct_end_from(&w->g, i);

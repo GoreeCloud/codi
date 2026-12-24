@@ -6,6 +6,7 @@ use std.sqlite
 
 fn shown(v: sql.Value) -> Text = match v {
     Null => "null"
+    Bool(b) => "{b}"
     Int(i) => "int {i}"
     Float(f) => "float {f}"
     Text(t) => "text {http.encode(t)}"

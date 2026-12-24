@@ -1,0 +1,221 @@
+// PostgreSQL as the language sees it. `tests/postgres.py` starts the server, and says where it is.
+use std.postgres
+use std.sql
+use std.tasks
+
+fn here() -> postgres.Server! uses env {
+    var to = postgres.at("127.0.0.1", "test", "app").with_password(secret("it's geheim"))
+    to.port = try (try env_var("CODI_PG_PORT").or_fail("tests/postgres.py runs this")).parse_int()
+    to.plain = true
+    return to
+}
+fn with[T](work: fn(postgres.Database) -> T!) -> T! uses net.connect, env = postgres.open(try here(), work)
+fn notes[T](work: fn(postgres.Database) -> T!) -> T! uses net.connect, env = with(fn(db) -> T! {
+    let gone = try db.run("drop table if exists notes")
+    let made = try db.run("create table notes (id bigint generated always as identity primary key, text text not null unique, stars double precision, done boolean)")
+    return work(db)
+})
+fn why_not[T](work: fn() -> T!) -> Text {
+    let r = work() catch why { return why }
+    return "it worked"
+}
+fn count(db: postgres.Database) -> Int! = (try (try db.first("select count(*) as n from notes")).or_fail("no row")).int("n")
+fn one(db: postgres.Database, q: sql.Query) -> sql.Row! = (try db.first(q)).or_fail("no row")
+
+test "values stay apart from the question" uses net.connect, env {
+    try notes(fn(db) -> ! {
+        let nasty = "'); drop table notes; -- \" ` ? $1 \\ :a \n ☃"
+        let stars: Option[Float] = Option.None
+        expect (try db.run("insert into notes (text, stars, done) values ({nasty}, {stars}, {1 < 2})")).changed == 1
+        let r = try one(db, "select * from notes where text = {nasty} and done = {true}")
+        expect r.columns() == ["id", "text", "stars", "done"] and (try r.text("text")) == nasty and (try r.bool("done")) and (try r.int("id")) == 1
+        expect (try r.maybe_float("stars")) == Option.None and why_not(fn() = r.float("stars")) == "`stars` is empty"
+    })
+}
+test "every kind of value comes back as it was" uses net.connect, env {
+    try with(fn(db) -> ! {
+        for n in [0, 1, -1, 9223372036854775807, -9223372036854775807 - 1] { expect (try (try one(db, "select {n} as v")).int("v")) == n }
+        for x in [0.1, -0.0, 1.0e300, 5.0e-324, 2.0, 1.0 / 0.0, -1.0 / 0.0, 1.7976931348623157e308] { expect (try (try one(db, "select {x} as v")).float("v")) == x }
+        let nan = try (try one(db, "select {0.0 / 0.0} as v")).float("v")
+        expect nan != nan
+        for t in ["", " ", "grün 🙂", "it's \"so\" \\x41", "NULL"] { expect (try (try one(db, "select {t} as v")).text("v")) == t }
+        for b in [true, false] { expect (try (try one(db, "select {b} as v")).bool("v")) == b }
+        var all: List[Int] = []
+        for i in 0..256 { all.push(i) }
+        for raw in ["", try Text.from_bytes([0, 255, 39, 0]), try Text.from_bytes(all)] { expect (try (try one(db, "select {sql.bytes(raw)} as v")).bytes("v")) == raw }
+        let some: Option[Int] = Option.Some(3)
+        let none: Option[Text] = Option.None
+        expect (try one(db, "select {some} as a, {none} as b, {sql.Value.Null} as c")).values() == [sql.Value.Int(3), sql.Value.Null, sql.Value.Null]
+        let r = try one(db, "select 1::smallint as a, 2::int as b, 0.5::real as c, 1.50::numeric as d, date '2026-12-23' as e, timestamptz '2026-12-23 12:00-06' as f, '\{\"a\": 1\}'::jsonb as g, array[1, 2] as h, '5f0c1b1e-0000-4000-8000-000000000001'::uuid as i")
+        expect r.values() == [sql.Value.Int(1), sql.Value.Int(2), sql.Value.Float(0.5), sql.Value.Text("1.50"), sql.Value.Text("2026-12-23"), sql.Value.Text("2026-12-23 18:00:00+00"), sql.Value.Text("\{\"a\": 1\}"), sql.Value.Text("\{1,2\}"), sql.Value.Text("5f0c1b1e-0000-4000-8000-000000000001")]
+        // Text fits where something else is wanted, if it can be read as that.
+        expect (try (try one(db, "select {"2026-12-24"}::date - {"2026-12-23"}::date as days")).int("days")) == 1 and why_not(fn() = one(db, "select {"soon"}::date as d")) == "invalid input syntax for type date: \"soon\" (22007)"
+        expect why_not(fn() = one(db, "select {"a\0b"} as v")).starts_with("invalid byte sequence for encoding \"UTF8\": 0x00")
+        // A number that stands right behind a value, and a name in front of it.
+        expect (try (try one(db, "select {1} + 5 as a")).int("a")) == 6 and why_not(fn() = one(db, "select {1}5 as a")).ends_with("(42601)")
+    })
+}
+test "all or nothing" uses net.connect, env {
+    try notes(fn(db) -> ! {
+        expect (try db.change(fn(t) = t.run("insert into notes (text) values ('a'), ('b')"))).changed == 2 and (try count(db)) == 2
+        expect why_not(fn() = db.change(fn(t) -> Int! {
+            let a = try t.run("delete from notes")
+            // Others don't see it.
+            expect a.changed == 2 and (try count(t)) == 0 and (try count(db)) == 2
+            fail "no, wait"
+        })) == "no, wait"
+        expect (try count(db)) == 2
+        let given_up = why_not(fn() = db.change(fn(t) -> ! {
+            let a = try t.run("insert into notes (text) values ('c')")
+            expect why_not(fn() = t.run("insert into notes (text) values ('a')")) == "duplicate key value violates unique constraint \"notes_text_key\" (23505)"
+            expect why_not(fn() = t.run("insert into notes (text) values ('d')")) == "this change was given up after an earlier error"
+        }))
+        expect given_up == "this change was given up after an earlier error" and (try count(db)) == 2
+        expect why_not(fn() = db.change(fn(t) = t.change(fn(u) = count(u)))) == "a change can't hold another one"
+        let kept = try db.change(fn(t) = t)
+        expect why_not(fn() = count(kept)) == "this change is over" and (try count(db)) == 2
+        // A rule that is only checked at the end.
+        let rule = try db.run("alter table notes add column next bigint references notes (id) deferrable initially deferred")
+        let late = "insert or update on table \"notes\" violates foreign key constraint \"notes_next_fkey\" (23503)"
+        expect why_not(fn() = db.change(fn(t) = t.run("insert into notes (text, next) values ('e', 99)"))) == late and (try count(db)) == 2
+    })
+}
+test "a command that ends the change by itself" uses net.connect, env {
+    try notes(fn(db) -> ! {
+        for q in [sql.query("begin"), " -- so\n Commit", "/* a /* b */ c */ rollback", ";; savepoint a", "start transaction", "end", "abort", "release a", "prepare transaction 'x'"] { expect why_not(fn() = db.run(q)).starts_with("a change is made with `db.change`, not with ") }
+        for q in [sql.query("copy notes to stdout"), "listen a", "discard all", "reset all"] { expect why_not(fn() = db.run(q)).starts_with("`std.postgres` can't do ") }
+        expect why_not(fn() = db.run("set timezone = 'CET'")).starts_with("only `set local` works") and why_not(fn() = db.change(fn(t) = t.run("SET /* */ Local timezone = 'CET'"))) == "it worked"
+        expect why_not(fn() = db.run("select 1; select 2")) == "cannot insert multiple commands into a prepared statement (42601)" and why_not(fn() = db.run("")) == "there is nothing to do in this question to the database"
+        // It can still hide in a function or a step.
+        let clean = try db.run("drop table if exists x1, x2, codi_upgrade")
+        expect why_not(fn() = db.upgrade(["create table x1 (a int); commit; create table x2 (a int)"])) == "step 1: a command ended the change that it was in; a change is made with `db.change`"
+        let tidy = try db.run("drop table if exists x1, x2, codi_upgrade")
+        expect (try count(db)) == 0
+    })
+}
+test "a limit on time ends long work, and undoes it" uses net.connect, env, clock {
+    try notes(fn(db) -> ! {
+        let start = clock_ms()
+        let why = why_not(fn() = tasks.within(100, fn() = db.change(fn(t) -> ! {
+            let a = try t.run("insert into notes (text) values ('a')")
+            let b = try t.rows("select pg_sleep(20)")
+        })))
+        expect why == "this took longer than 100 ms" and clock_ms() - start < 3000 and (try count(db)) == 0
+        // One question in a change is cut short. What follows must not get its answer.
+        let lost = why_not(fn() = db.change(fn(t) -> ! {
+            let a = try t.run("insert into notes (text) values ('a')")
+            expect why_not(fn() = tasks.within(50, fn() = t.rows("select 'old' as v, pg_sleep(0.3)"))) == "this took longer than 50 ms"
+            expect why_not(fn() = t.rows("select 'new' as v")) == "the connection to the database is lost"
+        }))
+        expect lost == "the connection to the database is lost" and (try count(db)) == 0
+        // PostgreSQL notices that nobody waits any more.
+        var busy = 1
+        while busy > 0 and clock_ms() - start < 10000 {
+            try tasks.sleep(50)
+            busy = try (try one(db, "select count(*) as n from pg_stat_activity where query like '%pg_sleep(20)%' and pid != pg_backend_pid()")).int("n")
+        }
+        expect busy == 0
+        let late = why_not(fn() = tasks.within(30, fn() = db.change(fn(t) -> ! {
+            let a = try t.run("insert into notes (text) values ('a')")
+            let begun = clock_ms()
+            while clock_ms() - begun < 60 {}
+        })))
+        expect late == "this took longer than 30 ms" and (try count(db)) == 0
+    })
+}
+test "several tasks at the same time" uses net.connect, env, clock {
+    try notes(fn(db) -> ! {
+        let start = clock_ms()
+        try tasks.each([1, 2, 3, 4, 5, 6, 7, 8], fn(i) -> ! { let a = try db.rows("select pg_sleep(0.3)") })
+        expect clock_ms() - start < 1500
+        // All of them count up the same number, so they get in each other's way and have to try again.
+        let made = try db.run("insert into notes (text, stars) values ('n', 0)")
+        try tasks.each([1, 2, 3, 4, 5, 6, 7, 8], fn(i) -> ! {
+            for k in 0..5 {
+                try db.waiting(60000).change(fn(t) -> ! {
+                    let now = try (try one(t, "select stars from notes where text = 'n'")).float("stars")
+                    let a = try t.run("update notes set stars = {now + 1.0} where text = 'n'")
+                })
+            }
+        })
+        expect (try (try one(db, "select stars from notes where text = 'n'")).float("stars")) == 40.0
+        // Each of two looks at both rows and changes one. PostgreSQL only finds out when the first one ends.
+        let pair = try db.run("insert into notes (text, stars) values ('left', 1), ('right', 1)")
+        try db.change(fn(t) -> ! {
+            let before = try (try one(t, "select sum(stars) as s from notes where text in ('left', 'right')")).float("s")
+            let b = try t.run("update notes set stars = {before + 1.0} where text = 'left'")
+            if before == 2.0 {
+                try db.change(fn(u) -> ! {
+                    let sum = try (try one(u, "select sum(stars) as s from notes where text in ('left', 'right')")).float("s")
+                    let a = try u.run("update notes set stars = {sum + 1.0} where text = 'right'")
+                })
+            }
+        })
+        expect (try (try one(db, "select stars from notes where text = 'right'")).float("stars")) == 3.0
+        expect (try (try one(db, "select stars from notes where text = 'left'")).float("stars")) == 5.0
+        let less = try db.run("delete from notes where text in ('left', 'right')")
+        // One change, used by several tasks.
+        let both = try db.change(fn(t) = tasks.map([1, 2, 3, 4], fn(i) -> Int! {
+            let a = try t.run("insert into notes (text) values ({"{i}"})")
+            return a.changed
+        }))
+        expect both == [1, 1, 1, 1] and (try count(db)) == 5
+    })
+    var few = try here()
+    few.most = 1
+    few.wait = 50
+    try postgres.open(few, fn(db) -> ! {
+        let why = why_not(fn() = tasks.each([1, 2], fn(i) -> ! { let a = try db.rows("select pg_sleep(0.5)") }))
+        expect why == "the database is busy: all connections to it have been in use for too long" and why_not(fn() = db.change(fn(t) = db.rows("select 1"))) == why
+        expect (try db.rows("select 1")).len == 1
+    })
+}
+test "tables brought up to date" uses net.connect, env {
+    try with(fn(db) -> ! {
+        let gone = try db.run("drop table if exists codi_upgrade, a, b")
+        let first = sql.query("create table a (x bigint); insert into a values (1);")
+        expect (try db.upgrade([first])) == 1 and (try db.upgrade([first])) == 0 and (try db.upgrade([first, "alter table a add column y text"])) == 1
+        expect why_not(fn() = db.upgrade([first, first, "create table b (x bigint)", "create table a (x bigint)"])) == "step 4: relation \"a\" already exists (42P07)"
+        expect (try db.rows("select 1 from pg_tables where tablename = 'b'")).len == 0
+        expect why_not(fn() = db.upgrade([first])) == "this database has had 2 steps, but this program only knows 1; a newer version has used it"
+        expect why_not(fn() = db.upgrade([first, first, "insert into a values ({1})"])) == "step 3 can't use values"
+        // Several programs that start together do every step once.
+        for round in 0..5 {
+            let again = try db.run("drop table if exists codi_upgrade, a, b")
+            let done = try tasks.map([1, 2, 3, 4, 5, 6], fn(i) = db.upgrade([first, "insert into a select max(x) + 1 from a", "create table b (x bigint)"]))
+            expect done.filter(fn(n) = n == 3).len == 1 and done.filter(fn(n) = n == 0).len == 5 and (try (try one(db, "select count(*) as n from a")).int("n")) == 2
+        }
+        let tidy = try db.run("drop table codi_upgrade, a, b")
+        expect tidy.changed == 0
+    })
+}
+test "one row after another" uses net.connect, env {
+    try notes(fn(db) -> ! {
+        try db.each("select x from generate_series(1, 1234) x", fn(r) -> ! { let a = try db.run("insert into notes (text) values ({"{try r.int("x")}"})") })
+        expect (try count(db)) == 1234
+        try db.change(fn(t) -> ! {
+            try t.each("select id from notes where id % 500 = 1 order by id", fn(r) -> ! {
+                try t.each("select id from notes where id between {try r.int("id")} and {(try r.int("id")) + 600}", fn(s) -> ! { let a = try t.run("update notes set stars = coalesce(stars, 0) + 1 where id = {try s.int("id")}") })
+            })
+        })
+        expect (try (try one(db, "select sum(stars) as s from notes")).float("s")) == 1436.0
+        let why = why_not(fn() = db.change(fn(t) -> ! {
+            t.each("select id from notes order by id", fn(r) -> ! { if (try r.int("id")) == 3 { fail "enough" } }) catch w { if w != "enough" { fail w } }
+            expect (try count(t)) == 1234
+        }))
+        expect why == "it worked" and (try db.first("select id from notes where id = {-1}")) == Option.None and (try db.rows("select id from notes where id = {-1}")) == []
+        expect (try db.run("update notes set done = true where id > {1000}")).changed == 234 and (try db.run("create index i on notes (done)")).changed == 0 and (try db.run("delete from notes where id = {-1}")).changed == 0
+        expect (try one(db, "insert into notes (text) values ('new') returning id")).columns() == ["id"]
+    })
+}
+test "a database that is closed, or not there" uses net.connect, env {
+    let kept = try with(fn(db) = db)
+    expect why_not(fn() = kept.rows("select 1")) == "this database is closed"
+    var to = try here()
+    to.port = 1
+    expect why_not(fn() = postgres.open(to, fn(db) = count(db))).starts_with("can't reach 127.0.0.1, port 1: ")
+    var many = try here()
+    many.most = 0
+    expect why_not(fn() = postgres.open(many, fn(db) = count(db))) == "a program can have 1 to 100 connections to a database, not 0"
+    expect why_not(fn() = postgres.open(postgres.at("127.0.0.1", "", "app"), fn(db) = count(db))).starts_with("the name of a server, a database or a user is empty")
+}

@@ -1,6 +1,6 @@
 # Databases in a file
 
-`std.sqlite` keeps data in a database that is one file. It uses [SQLite](https://sqlite.org), which most computers have already, and its language SQL.
+`std.sqlite` keeps data in a database that is one file. For a database server, there is [`std.postgres`](POSTGRES.md). It uses [SQLite](https://sqlite.org), which most computers have already, and its language SQL.
 
 ```codi
 use std.sqlite
