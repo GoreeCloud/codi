@@ -44,7 +44,7 @@ Evidence: `tests/run.sh`, run on Linux x86-64 and 64-bit ARM on 2026-12-24. `tes
 - A program that stops on an error, such as overflow, exits without releasing memory first. The system reclaims it.
 - Packages are folders on this computer. Nothing is downloaded, and there is no choosing between versions.
 - No certificates of callers, and no check for withdrawn certificates.
-- Encryption on Android has not been tried inside an installed app yet, only in programs that run on the device.
+- Encryption on Android has not been tried inside an installed app yet, only in programs that run on the device. Android 7 does not end encrypted connections properly.
 - PostgreSQL has been tried with version 16 only, and not through a program in between, such as PgBouncer.
 - No SQLite on Android or on the web. One task at a time uses a database.
 - HTTP answers and bodies are whole texts in memory. No HTTP/2, WebSocket, compression or sessions.

@@ -115,6 +115,8 @@ Apps can't reach an OpenSSL there, so Codi uses the encryption that belongs to A
 - The rules and the certificates that are refused are the same. Codi checks the name, the purpose and the strength of a certificate once more, after Android has.
 - TLS 1.3 comes with Android 10. Older ones use 1.2.
 - The key of a server has to start with `BEGIN PRIVATE KEY` (PKCS #8).
+- When the other side says that it is done, Android ends both directions, so a later `send` fails. If you call `finish` first, you can still read the answer.
+- Android 7 can't read after `finish`, and it can't say goodbye. A strict other side, such as Codi, then reports that something may be missing. Android 16 does both.
 - Calls into one library take turns, so a call that waits for the network makes the others wait. Keep it off the thread that draws the screen.
 
 ## Limits

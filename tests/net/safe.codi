@@ -12,15 +12,15 @@ fn act(c: net.Connection, what: Text) -> Text! {
         let r = try tasks.both(fn() -> Bool! {
             for i in 0..100 { try c.send(piece + "\n") }
             return true
-        }, fn() -> Int! {
-            var bytes = 0
-            for i in 0..100 {
-                match try c.read_line(200000) {
-                    Some(line) => if line == piece { bytes += line.len } else { fail "it was changed" }
-                    None => fail "it ended"
+            }, fn() -> Int! {
+                var bytes = 0
+                for i in 0..100 {
+                    match try c.read_line(200000) {
+                        Some(line) => if line == piece { bytes += line.len } else { fail "it was changed" }
+                        None => fail "it ended"
+                    }
                 }
-            }
-            return bytes
+                return bytes
         })
         return "{r.second}"
     }
@@ -53,10 +53,10 @@ fn echo(c: net.Connection) -> Int! {
 /// Gives every line back to `callers` callers, one after another, and tells how each of them ended.
 export fn serve(port: Int, callers: Int, chain: Text, key: Text) -> Text! uses net.listen =
     net.listen(net.on(port).with_certificate(chain, secret(key)), fn(l) {
-        var said = ""
-        for i in 0..callers { said += l.accept(fn(c) -> Text! = "{try echo(c)} lines\n") catch why { "{why}\n" } }
-        return said
-    })
+    var said = ""
+    for i in 0..callers { said += l.accept(fn(c) -> Text! = "{try echo(c)} lines\n") catch why { "{why}\n" } }
+    return said
+})
 /// Both sides at once.
 export fn talk(times: Int, root: Text, chain: Text, key: Text) -> Text! uses net {
     let r = try net.listen(net.on(0).with_certificate(chain, secret(key)), fn(l) = tasks.both(fn() = l.accept(echo), fn() = net.connect(net.to("127.0.0.1", l.port).trusting(root), fn(c) -> Int! {

@@ -9,6 +9,8 @@ from kotlin_here import kotlin_compiler, runtime
 from net import CODI, ROOT, ok, run, until
 from tls import CERTIFICATES, NOBODY, NAME, Peer
 
+UNSAID = 'the other side is gone without saying that it was done, so something may be missing'
+
 class Program:
     """A running copy of tests/net/Safe.kt. It answers one question after another."""
     def __init__(self, command, env=None):
@@ -62,8 +64,8 @@ def check(t, start, peer, certs, bring=lambda p: None, server=None, times=300, s
             if how == 'tls13' and got != 'hello' and not java and check.api < 29: print('      this Android has no TLS 1.3'); continue
             ok(got == 'hello' if good else got.startswith(f'error: no safe connection to localhost, port {s.port}: '), f'a server with {how}, {cert}', got)
             if good: ok(until(lambda: s.said) and good in s.said[0] and s.said[0].endswith(('"localhost"', '""') if check.api < 26 else '"localhost"') and ('GCM' in s.said[0] or 'POLY1305' in s.said[0]), f'{how}: agreed on it, and said whom it wants', s.said)
-    with Peer(peer, 'serve', certs, 'good', 'cut') as x: got = ask(x.port); ok(got == 'error: the other side is gone without saying that it was done, so something may be missing', 'a server that is cut off is not one that is done', got)
-    with Peer(peer, 'serve', certs, 'good', 'any') as x: got = ask(x.port, 'last'); ok(got == 'hello' or check.api < 28 and got == 'error: the encryption broke: this version of Android reads nothing any more after `finish`', 'reading goes on after `finish`', got)
+    with Peer(peer, 'serve', certs, 'good', 'cut') as x: got = ask(x.port); ok(got == 'error: ' + UNSAID, 'a server that is cut off is not one that is done', got)
+    with Peer(peer, 'serve', certs, 'good', 'any') as x: got = ask(x.port, 'last'); ok(got == 'hello' or mute() and got == 'error: the encryption broke: this version of Android reads nothing any more after `finish`', 'reading goes on after `finish`', got)
     l = net.python_server(lambda c: c.sendall(b'220 welcome\r\n')); got = ask(l); ok(got.startswith('error: no safe connection to localhost'), 'a server without encryption', got)
     l = net.python_server(lambda c: time.sleep(5)); got = ask(l, limit=400); ok(got == 'error: this took longer than 400 ms', 'a server that never answers', got)
     with Peer(peer, 'serve', certs, 'direct', 'any') as s:
@@ -75,9 +77,9 @@ def check(t, start, peer, certs, bring=lambda p: None, server=None, times=300, s
 
     # Codi on both sides, over and over.
     good, key = read('good.pem'), read('good.key'); talk = lambda n, chain=good, k=key: p.ask('talk', n, root, chain, k)
-    got = talk(times); ok(got == f'{times} and {times}', f'{times} lines to itself', got); got = talk(1, read('expired.pem'), read('expired.key')); ok(got.startswith('error: no safe connection: ') and ('certificate' in got or not java), 'and it is as strict', got)
+    got = talk(times); ok(got == f'{times} and {times}' or mute() and got == 'error: ' + UNSAID, f'{times} lines to itself', got); got = talk(1, read('expired.pem'), read('expired.key')); ok(got.startswith('error: no safe connection: ') and ('certificate' in got or not java), 'and it is as strict', got)
     got = talk(1, 'nothing'); ok(got == 'error: there is no certificate in the text', 'a listener without a certificate', got); got = talk(1, good, 'nothing'); ok(got.startswith("error: the key of the certificate can't be read"), 'and without a key', got)
-    got = talk(1, good, read('direct.key')); ok(got == 'error: the key does not belong to the certificate', 'and with the wrong one', got); got = talk(1, read('rsa.pem'), read('rsa.key')); ok(got == '1 and 1', 'an RSA key', got); got = talk(1, read('rsa.pem'), key); ok(got == 'error: the key does not belong to the certificate', 'a key of another kind', got)
+    got = talk(1, good, read('direct.key')); ok(got == 'error: the key does not belong to the certificate', 'and with the wrong one', got); got = talk(1, read('rsa.pem'), read('rsa.key')); ok(got == '1 and 1' or mute() and got == 'error: ' + UNSAID, 'an RSA key', got); got = talk(1, read('rsa.pem'), key); ok(got == 'error: the key does not belong to the certificate', 'a key of another kind', got)
     [talk(1) for _ in range(20)]; count = lambda: (int(p.ask('threads')), int(p.ask('files'))); before = count(); [talk(1) for _ in range(40)]; ok(until(lambda: all(a <= b + 3 for a, b in zip(count(), before))), 'connections and threads are given back', f'{before}, then {count()}')
     tidy = lambda: min(int(p.ask('tidy')) for _ in range(5)); before = tidy(); [talk(1) for _ in range(200)]; now = tidy(); ok(now - before < 400000, 'and so is what Java keeps', f'{before} bytes, then {now}')
     if server:
@@ -85,11 +87,14 @@ def check(t, start, peer, certs, bring=lambda p: None, server=None, times=300, s
         got = p.ask('total', port, user, word + 'x', root, 1); ok('password' in got and got.startswith('error: '), 'PostgreSQL, with a wrong password', got); got = p.ask('total', port, user, '', root, 1); ok('password authentication failed' in got, 'and with an empty one', got)
     code, err = p.end(); ok(code == 0 and 'WARNING' not in err and 'JNI' not in err, 'the program ends well', f'{code} {err[-3000:]}'); return went, len(places)
 check.api = 99
+def mute():
+    """Android 7 forgets a connection as soon as this side is done, so it can't say goodbye. The other side then hears the truth: it can't know if that was all."""
+    return check.api < 26
 
 def large(start, certs):
     """Two programs, and 10 MB in both directions at once."""
     one, two = start(), start(); root, chain, key = ((certs / f).read_text() for f in ('root.pem', 'good.pem', 'good.key')); port = postgres.free_port(); one.say('serve', port, 1, chain, key); time.sleep(3)
-    got = two.ask('ask', 'localhost', port, 'large', 60000, root); ok(got == '10000000', '10 MB in both directions at once', got); said = one.hear(); ok(said == '100 lines\n', 'and the other side is content', said); one.end(); two.end()
+    got = two.ask('ask', 'localhost', port, 'large', 60000, root); ok(got == '10000000', '10 MB in both directions at once', got); said = one.hear(); ok(said == '100 lines\n' or mute() and said == UNSAID + '\n', 'and the other side is content', said); one.end(); two.end()
 
 def serving(start, peer, certs, reach=lambda port: port, java=False):
     """Codi listens, and Go calls. `reach` gives the port that leads to one of the program. These callers say that they are done before they
