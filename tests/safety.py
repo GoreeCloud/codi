@@ -99,7 +99,9 @@ if __name__ == '__main__':
         certs = certificates(t, peer); o = t / 'o'; r = run(CODI, 'build', 'tests/net/safe.codi', '--library', '--kotlin', 'com.example.safe', '--check-memory', '-o', o, env={'CODI_CFLAGS': '-DCT_JAVA_TLS'}); ok(r.returncode == 0, 'the library builds', r.stderr)
         r = run(*kotlinc, '-no-reflect', '-Werror', '-Xexplicit-api=strict', '-jvm-target', '1.8', '-d', t / 'strict.jar', o / 'Safe.kt', env=quiet); ok(r.returncode == 0, 'its Kotlin file compiles without warnings', r.stderr)
         r = run(*kotlinc, '-include-runtime' if len(kotlinc) == 1 else '-no-reflect', '-d', t / 'use.jar', o / 'Safe.kt', 'tests/net/Safe.kt', env=quiet); ok(r.returncode == 0, 'and so does the program', r.stderr)
-        java = lambda *more: Program(['java', '-Xcheck:jni', *more, f'-Djava.library.path={o}', '-cp', os.pathsep.join([str(t / 'use.jar'), *runtime(kotlinc)]), 'SafeKt'])
+        # Java refuses old and weak things by itself. Here it has to leave that to Codi's own checks.
+        (t / 'lenient').write_text('jdk.tls.disabledAlgorithms=\njdk.certpath.disabledAlgorithms=\njdk.tls.legacyAlgorithms=\n')
+        java = lambda *more: Program(['java', '-Xcheck:jni', f'-Djava.security.properties={t}/lenient', *more, f'-Djava.library.path={o}', '-cp', os.pathsep.join([str(t / 'use.jar'), *runtime(kotlinc)]), 'SafeKt'])
         bins = postgres.programs(); server = postgres.Postgres(bins, t / 'pg', certs) if bins else print('skip  PostgreSQL: not here')
         try: went, places = check(t, java, peer, certs, server=(server.port, 'app', postgres.WORD) if server else None, times=TIMES, seed=SEED, java=True)
         finally:

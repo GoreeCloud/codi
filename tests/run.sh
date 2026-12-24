@@ -34,6 +34,7 @@ python3 tests/tasks.py "${CODI_TASKS:-1000}" > "$T/k" 2>&1; ok $? "$(tail -1 "$T
 python3 tests/service.py "${CODI_SERVICE:-100}" > "$T/v" 2>&1; ok $? "$(tail -1 "$T/v")"; grep -A6 -E 'FAIL|Error' "$T/v"
 python3 tests/net.py "${CODI_NET:-600}" > "$T/n" 2>&1; ok $? "$(tail -1 "$T/n")"; grep -A6 -E 'FAIL|skip' "$T/n"
 python3 tests/tls.py "${CODI_NET:-1500}" > "$T/s" 2>&1; ok $? "$(tail -1 "$T/s")"; grep -A6 -E 'FAIL|skip' "$T/s"
+python3 tests/safety.py > "$T/a" 2>&1; ok $? "$(tail -1 "$T/a")"; grep -A6 -E '^FAIL|^skip|Error' "$T/a"
 python3 tests/web.py "${CODI_NET:-3000}" > "$T/h" 2>&1; ok $? "$(grep requests "$T/h" | tail -1)"; grep -A6 -E '^FAIL|^skip|Error' "$T/h"
 python3 tests/database.py "${CODI_DATABASE:-100}" > "$T/d" 2>&1; ok $? "$(grep '^databases next' "$T/d")"; grep -A6 -E '^FAIL|^skip|Error' "$T/d"
 python3 tests/postgres.py "${CODI_DATABASE:-100}" > "$T/g" 2>&1; ok $? "$(grep '^PostgreSQL' "$T/g")"; grep -A6 -E '^FAIL|^skip|Error' "$T/g"

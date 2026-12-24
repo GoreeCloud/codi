@@ -24,8 +24,11 @@ private class @SAFETY@ : java.lang.reflect.InvocationHandler {
             }
         } catch (e: Refused) {
             return answer(2, bytes(e.message!!))
-        } catch (e: java.lang.Exception) {
-            return answer(2, bytes(e.message ?: e.javaClass.simpleName))
+        } catch (e: kotlin.Throwable) {
+            return answer(2, bytes("${e.javaClass.simpleName} ${e.message ?: ""}"))
+        } finally {
+            // A password or a key is not left lying around longer than needed.
+            parts?.forEach { (it as? kotlin.ByteArray)?.fill(0) }
         }
     }
 
@@ -99,7 +102,7 @@ private class @SAFETY@ : java.lang.reflect.InvocationHandler {
     /** Prepares a call to the server with this name, or this address. Without `trust`, the system's own list counts. */
     private fun open(name: kotlin.String, address: kotlin.ByteArray, trust: kotlin.ByteArray?): kotlin.Any {
         val known = if (trust == null) system else managers(store().also { s -> certificates(trust, "there is no certificate in the text to trust", "the certificates to trust can't be read: they are damaged").forEachIndexed { i, c -> s.setCertificateEntry("c$i", c) } })
-        val judge = Judge(known, name, address)
+        val judge = Judge(known, name, address.copyOf())
         val e = prepared(context(null, arrayOf(judge)).createSSLEngine(name, 443))
         e.useClientMode = true
         val p = e.sslParameters

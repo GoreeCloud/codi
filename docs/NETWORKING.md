@@ -107,9 +107,19 @@ Codi doesn't write its own cryptography. It uses the OpenSSL 3 that the system h
 - Nothing is kept from one connection for the next, so visits can't be linked that way.
 - It is tested against Go's implementation, which shares no code with OpenSSL.
 
+### On Android
+
+Apps can't reach an OpenSSL there, so Codi uses the encryption that belongs to Android, which the phone's updates keep safe. Only Java and Kotlin can reach that, so build the library with `--kotlin`. Your code stays the same, and the Kotlin file does the rest.
+
+- The app needs the permission `android.permission.INTERNET`, also without encryption.
+- The rules and the certificates that are refused are the same. Codi checks the name, the purpose and the strength of a certificate once more, after Android has.
+- TLS 1.3 comes with Android 10. Older ones use 1.2.
+- The key of a server has to start with `BEGIN PRIVATE KEY` (PKCS #8).
+- Calls into one library take turns, so a call that waits for the network makes the others wait. Keep it off the thread that draws the screen.
+
 ## Limits
 
-- No encryption on Android yet, because apps can't reach an OpenSSL there. Such a call fails with a message; `net.plain` works.
+- On Android, encryption has been tested in programs that run on the device, not yet inside an installed app. A library built without `--kotlin` can't encrypt there, and says so.
 - It is not checked whether an authority has withdrawn a certificate. Most programs outside browsers don't do that either.
 - A server can't ask callers for a certificate, and a caller can't show one.
 - On a system without OpenSSL 3, encrypted connections fail with a message.
