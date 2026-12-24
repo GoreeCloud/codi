@@ -89,7 +89,7 @@ Text also goes the other way: `{day}` with the text `2026-12-24` fits into a col
 
 ## Limits
 
-- PostgreSQL 15 and newer are supported. Tested with 16.
+- Only tried with PostgreSQL 16. Others from 15 on should work, but have not been tried.
 - A row, and an answer from `rows`, are whole in memory. `each` gets 500 rows at a time.
 - Passwords with unusual characters can fail, because Unicode has several ways to write some of them. Letters, digits, spaces, signs and common accents work.
 - Not in a web page. On Android it can't sign in with a password yet, because apps can't reach an OpenSSL there.
