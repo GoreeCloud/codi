@@ -42,6 +42,18 @@ test "random values" uses random {
     let s = try random.shuffled(l)
     expect s != l and s.sorted() == l and l.contains(try random.pick(l)) and why_not(fn() = random.pick(l.filter(fn(x) = false))) == "an empty list has nothing to pick"
 }
+test "nothing comes up more often than the rest" uses random {
+    // With so many numbers, taking a remainder would make the first third come up in half of all cases.
+    var first = 0
+    for i in 0..3000 { if (try random.int(0, 6917529027641081856)) < 2305843009213693952 { first += 1 } }
+    expect first > 850 and first < 1150
+    var orders: Map[Text, Int] = Map.new()
+    for i in 0..6000 {
+        let o = (try random.shuffled(["a", "b", "c"])).join("")
+        orders.set(o, orders.get(o).otherwise(0) + 1)
+    }
+    expect orders.len == 6 and orders.keys().all(fn(o) = orders.get(o).otherwise(0) > 800)
+}
 test "passwords" uses random {
     let p = secret("correct horse battery staple")
     let h = try passwords.hash(p)
