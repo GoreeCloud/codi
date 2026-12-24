@@ -113,7 +113,10 @@ if __name__ == '__main__':
             if flags and (not shutil.which('gcc') or run('gcc', *flags.split(), t / 'probe.c', '-o', t / 'probe').returncode or run(t / 'probe').returncode): print(f'skip  {name}: not possible here'); continue
             s = Service(build(name, 'gcc' if flags else 'cc', flags)); wrong = conversations(s, 20, SEED); time.sleep(.2); files, threads = s.files(), s.threads()
             wrong += conversations(s, n, SEED + 1); ok(not wrong, f'{name}: {len(wrong)} of {n} conversations went wrong, seed {SEED}', wrong[:3]); ok(not s.trouble(), f'{name}: no trouble with polite callers', s.trouble()[:3])
-            wrong = conversations(s, n, SEED + 2, .5); ok(not wrong, f'{name}: {len(wrong)} of {n} conversations next to rude callers went wrong, seed {SEED}', wrong[:3]); ok(any('division by zero' in x and 'service.codi, line' in x for x in s.trouble()), f'{name}: a crash is told, with its line', s.trouble()[:5])
+            wrong = conversations(s, n, SEED + 2, .5); ok(not wrong, f'{name}: {len(wrong)} of {n} conversations next to rude callers went wrong, seed {SEED}', wrong[:3])
+            # One for certain, because with few callers chance can leave it out.
+            with s.call() as c: c.sendall(b'crash\n'); everything(c)
+            ok(until(lambda: any('division by zero' in x and 'service.codi, line' in x for x in s.trouble()), 5), f'{name}: a crash is told, with its line', s.trouble()[:5])
             ok(until(lambda: s.files() <= files and s.threads() <= threads), f'{name}: every connection and thread is given back', f'{files} files and {threads} threads, now {s.files()} and {s.threads()}')
             code, err = s.end(); ok(code == 0 and s.said[-1:] == ['ended'] and not err, f'{name}: ends when asked to', f'{code} {s.said[-3:]} {err[-2000:]}')
         # Memory, with callers that make it fail but not crash.
