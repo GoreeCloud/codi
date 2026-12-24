@@ -25,10 +25,11 @@ Evidence: `tests/run.sh`, run on Linux x86-64 and 64-bit ARM on 2026-12-23. `tes
 | Databases in a file | SQLite from the system; values can't become commands, checked by the compiler; a change happens whole or not at all, also when the program is killed, the disk is full or the power fails | `tests/database.py`, `tests/sqlite/`, `tests/fail/sql_*.codi` |
 | PostgreSQL | The same questions as for a database in a file; encrypted; both sides prove that they know the password; several tasks at once; changes that collide are done again | `tests/postgres.py`, `tests/postgres/` |
 | Connections | Calling and serving over TCP; always closed, limited in time and size; a server survives crashes, rude callers and too few open files, and ends its work when asked to stop | `tests/net/`, `tests/net.py`, `tests/android.py`, `tests/fail/net_*.codi` |
+| Parts for services | Values that tasks share without losing changes; going on after a crash without losing memory; files that are replaced whole, also when killed or out of room; locks; time; hashes; files built into the program | `tests/service.py`, `tests/service/`, `tests/fail/embed_*.codi` |
 | Formatter | One layout for all code; checks its own result before writing | `tests/format/`, `tests/fuzz.py` |
 | Command line | Arguments, typed input, error output, exit codes | `tests/run.sh`, `examples/ucli-file` |
 | A real parser | The GoreeMark parser in Codi gives the same pages as the Rust version, on Linux, the web and Android | `tests/goreemark.py`, `tests/android.py` |
-| Standard modules | `std.files`, `std.json`, `std.tasks`, `std.net`, `std.http`, `std.sql`, `std.sqlite` and `std.postgres` | `tests/files.codi`, `tests/json.codi`, `tests/ucli.py`, `tests/tasks.py`, `tests/net.py`, `tests/tls.py`, `tests/web.py`, `tests/database.py`, `tests/postgres.py` |
+| Standard modules | `std.files`, `std.json`, `std.time`, `std.hash`, `std.tasks`, `std.net`, `std.http`, `std.sql`, `std.sqlite` and `std.postgres` | `tests/files.codi`, `tests/json.codi`, `tests/ucli.py`, `tests/tasks.py`, `tests/net.py`, `tests/tls.py`, `tests/web.py`, `tests/database.py`, `tests/postgres.py` |
 | Damaged input | Random damage to real files is refused with a message, without a crash or a hang | `tests/broken.py` |
 | Memory | Released automatically on every path, including early returns and errors; `--check-memory` proves it for a run | `tests/memory.codi`, `tests/fuzz.py`, `tests/run.sh` |
 | Targets | Native and web builds print identical output for the suite | "native and web agree" |
@@ -36,7 +37,8 @@ Evidence: `tests/run.sh`, run on Linux x86-64 and 64-bit ARM on 2026-12-23. `tes
 ## Known limitations
 
 - Cancelling a task is a request. A calculation that never looks can't be ended, and `within` waits for it.
-- Nothing can be sent between tasks while they run. They get values at the start and give one back at the end.
+- Tasks can share values, but they can't wait for each other to change one.
+- `embed` holds text only, and packages can't use it.
 - Calls into a library take turns, also when each of them runs tasks.
 - A program that stops on an error, such as overflow, exits without releasing memory first. The system reclaims it.
 - Packages are folders on this computer. Nothing is downloaded, and there is no choosing between versions.

@@ -1,0 +1,91 @@
+// Moments in time, in UTC.
+
+// Nanoseconds since the start of 1970. Moments are compared and moved with it: `a.ns - b.ns > 5 * time.MINUTE`.
+pub struct Time { pub ns: Int }
+pub const SECOND = 1000000000
+pub const MINUTE = 60000000000
+pub const HOUR = 3600000000000
+pub const DAY = 86400000000000
+
+pub fn now() -> Time uses clock = Time { ns: rt_time() }
+pub fn of_seconds(seconds: Int) -> Time! {
+    if seconds > MOST or seconds < -MOST { fail "this time is too far away" }
+    return Time { ns: seconds * SECOND }
+}
+// The moment that is this many nanoseconds later.
+pub fn Time.plus(t: Time, ns: Int) -> Time = Time { ns: t.ns + ns }
+
+// As most programs write it (RFC 3339), such as "2026-12-24T03:53:08Z" or "2026-12-24T03:53:08.25Z".
+pub fn Time.text(t: Time) -> Text {
+    let seconds = down(t.ns, SECOND)
+    let part = t.ns - seconds * SECOND
+    let days = down(seconds, 86400)
+    let left = seconds - days * 86400
+    // Counted from March 1st of the year 0, so that the day that is there only every fourth year comes last.
+    let z = days + 719468
+    let era = down(z, 146097)
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let month = if mp < 10 { mp + 3 } else { mp - 9 }
+    let year = yoe + era * 400 + if month <= 2 { 1 } else { 0 }
+    var more = ""
+    if part > 0 {
+        more = "." + padded(part, 9)
+        while more.ends_with("0") { more = more.slice(0, more.len - 1) }
+    }
+    return "{padded(year, 4)}-{padded(month, 2)}-{padded(doy - (153 * mp + 2) / 5 + 1, 2)}T{padded(left / 3600, 2)}:{padded(left % 3600 / 60, 2)}:{padded(left % 60, 2)}{more}Z"
+}
+// Reads the same, with any distance from UTC. Fails for days and hours that don't exist.
+pub fn parse(t: Text) -> Time! {
+    let r = read(t) catch _ { fail "'{t}' is not a time like 2026-12-24T03:53:08Z" }
+    return if r.len == 1 { Time { ns: r[0] } } else { fail "'{t}' is too far away" }
+}
+
+// About 290 years on both sides of 1970, which is what fits.
+const MOST = 9223372035
+fn read(t: Text) -> List[Int]! {
+    if t.len < 20 or t.slice(4, 5) != "-" or t.slice(7, 8) != "-" or t.slice(10, 11) != "T" or t.slice(13, 14) != ":" or t.slice(16, 17) != ":" { fail "" }
+    let year = try digits(t.slice(0, 4))
+    let month = try within(t.slice(5, 7), 1, 12)
+    let leap = year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
+    let day = try within(t.slice(8, 10), 1, if month == 2 { if leap { 29 } else { 28 } } else { if month == 4 or month == 6 or month == 9 or month == 11 { 30 } else { 31 } })
+    let clock = (try within(t.slice(11, 13), 0, 23)) * 3600 + (try within(t.slice(14, 16), 0, 59)) * 60 + (try within(t.slice(17, 19), 0, 59))
+    var at = 19
+    var part = 0
+    if t.slice(19, 20) == "." {
+        at = 20
+        while at < t.len and t.byte(at) >= 48 and t.byte(at) <= 57 { at += 1 }
+        if at == 20 { fail "" }
+        part = try digits((t.slice(20, at) + "000000000").slice(0, 9))
+    }
+    var away = 0
+    let end = t.slice(at, t.len)
+    if end != "Z" {
+        if end.len != 6 or end.slice(3, 4) != ":" or not (end.starts_with("+") or end.starts_with("-")) { fail "" }
+        away = (try within(end.slice(1, 3), 0, 23)) * 3600 + (try within(end.slice(4, 6), 0, 59)) * 60
+        if end.starts_with("-") { away = -away }
+    }
+    let y = if month <= 2 { year - 1 } else { year }
+    let era = down(y, 400)
+    let yoe = y - era * 400
+    let doy = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1
+    let seconds = (era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468) * 86400 + clock - away
+    return if seconds > MOST or seconds < -MOST { [] } else { [seconds * SECOND + part] }
+}
+fn digits(t: Text) -> Int! {
+    for i in 0..t.len { if t.byte(i) < 48 or t.byte(i) > 57 { fail "" } }
+    return t.parse_int()
+}
+fn within(t: Text, least: Int, most: Int) -> Int! {
+    let n = try digits(t)
+    if n < least or n > most { fail "" }
+    return n
+}
+// Division that always goes down, also below zero.
+fn down(a: Int, b: Int) -> Int = if a % b < 0 { a / b - 1 } else { a / b }
+fn padded(n: Int, width: Int) -> Text {
+    let t = "{n}"
+    return if t.len < width { "000000000".slice(0, width - t.len) + t } else { t }
+}

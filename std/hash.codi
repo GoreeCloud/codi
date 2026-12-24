@@ -1,0 +1,4 @@
+// Short names for data. The same data always has the same hash, and nobody can make other data with the same one.
+
+// SHA-256 of a text, or of any bytes in one, as 64 small letters and digits. `files.sha256` does it for a file.
+pub fn sha256(data: Text) -> Text = rt_digest(data)

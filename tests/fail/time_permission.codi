@@ -1,0 +1,3 @@
+// expect: clock
+use std.time
+fn main() uses io { print(time.now().text()) }

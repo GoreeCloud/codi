@@ -21,7 +21,7 @@ fn scan(src: &str) -> Vec<T> {
             '"' => {
                 i += 1; let (mut depth, mut inner) = (0, false);
                 while i < c.len() {
-                    match c[i] { '\\' if depth == 0 || inner => i += 1, '"' if depth == 0 => break, '"' => inner = !inner, '{' if !inner => depth += 1, '}' if !inner => depth -= 1, _ => {} }
+                    match c[i] { '\\' if depth == 0 || inner => i += 1, '"' if depth == 0 => break, '"' => inner = !inner, '{' if !inner => depth += 1, '}' if !inner && depth > 0 => depth -= 1, _ => {} }
                     i += 1;
                 }
                 i += 1; K::Lit

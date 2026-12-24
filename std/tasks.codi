@@ -33,6 +33,36 @@ pub fn both[A, B](first: fn() -> A!, second: fn() -> B!) -> Both[A, B]! {
     }
 }
 
+// A value that tasks can read and replace while they run. It is there while `work` runs. Here the order of things matters: what
+// a task reads depends on how far the others are.
+pub struct Shared[T] { id: Int, none: List[T] }
+pub fn share[T, U](start: T, work: fn(Shared[T]) -> U!) -> U! {
+    let id = try rt_cell_new(start)
+    let result = work(Shared { id: id, none: [] }) catch why {
+        let over = rt_cell_end(id)
+        fail why
+    }
+    let over = rt_cell_end(id)
+    return result
+}
+// What it is now. Whoever has read it keeps what it read, whatever the others do.
+pub fn Shared.get[T](s: Shared[T]) -> T! = rt_cell_get(s.id, s.none)
+pub fn Shared.set[T](s: Shared[T], value: T) -> ! { let done = try rt_cell_set(s.id, value, 0) }
+// Makes the next value from the one before, and gives it. If another task was faster, `work` is done again with what is there then,
+// so nothing is ever lost, and `work` should do nothing that can't be repeated, such as printing. If it fails, nothing changes.
+pub fn Shared.change[T](s: Shared[T], work: fn(T) -> T!) -> T! {
+    while true {
+        let seen = try rt_cell_seen(s.id)
+        let next = try work(try s.get())
+        if try rt_cell_set(s.id, next, seen) { return next }
+        try check()
+    }
+}
+
+// Does the work, and gives a mistake that would stop the program, such as an overflow, as an error. What the work had in hand is
+// given back. On the web, the program still stops.
+pub fn alone[T](work: fn() -> T!) -> T! = rt_alone(work)
+
 // Gives up on work that takes longer than this many thousandths of a second. Work ends at the next `sleep`, use of a file or
 // look at `wanted()`, so a long calculation should look now and then.
 pub fn within[T](ms: Int, work: fn() -> T!) -> T! uses clock {

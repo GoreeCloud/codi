@@ -1,0 +1,137 @@
+// What a program needs to be a service: values that tasks share, going on after a crash, time, safe files, and files built into it.
+use std.files
+use std.hash
+use std.tasks
+use std.time
+
+const PAGE = embed("page.html")
+const WHERE = "/tmp/codi-service-test"
+
+enum Tree { Leaf(Text), Pair(Tree, Tree), Many(List[Tree]), Empty }
+struct State { count: Int, names: List[Text], tree: Tree, map: Map[Text, List[Int]], password: Secret[Text], maybe: Option[Text] }
+fn leaves(t: Tree) -> Int = match t { Leaf(x) => 1, Pair(a, b) => leaves(a) + leaves(b), Many(l) => l.fold(0, fn(sum, x) = sum + leaves(x)), Empty => 0 }
+fn why_not[T](work: fn() -> T!) -> Text {
+    let result = work() catch why { return why }
+    return "it worked"
+}
+
+test "nothing is lost when many tasks change one value" {
+    let total = try tasks.share(0, fn(n) -> Int! {
+        try tasks.each([1, 2, 3, 4, 5, 6, 7, 8], fn(i) -> ! { for k in 0..500 { let now = try n.change(fn(x) = x + i) } })
+        return n.get()
+    })
+    expect total == 18000
+}
+test "what was read stays as it was" {
+    try tasks.share(["a"], fn(s) -> ! {
+        let before = try s.get()
+        try s.set(["b", "c"])
+        expect before == ["a"] and (try s.get()) == ["b", "c"]
+        expect why_not(fn() = s.change(fn(l) -> List[Text]! { fail "no" })) == "no" and (try s.get()).len == 2
+        expect (try s.change(fn(l) = l.map(fn(x) = x + "!"))) == ["b!", "c!"]
+    })
+}
+test "a change that was overtaken is done again" {
+    try tasks.share([0], fn(tries) -> ! {
+        try tasks.share("", fn(s) -> ! {
+            let end = try s.change(fn(t) -> Text! {
+                let n = try tries.change(fn(l) = [l[0] + 1])
+                if n[0] == 1 { try s.set("somebody else") }
+                return t + "!"
+            })
+            expect end == "somebody else!" and (try tries.get()) == [2]
+        })
+    })
+}
+test "a shared value ends with its work" {
+    let kept = try tasks.share(5, fn(s) -> tasks.Shared[Int]! = s)
+    let other = try tasks.share(6, fn(s) -> Text! {
+        expect (try s.get()) == 6
+        return why_not(fn() = kept.get()) + ", " + why_not(fn() = kept.set(1)) + ", " + why_not(fn() = kept.change(fn(n) = n))
+    })
+    expect other == "this shared value is over, this shared value is over, this shared value is over"
+    expect why_not(fn() = tasks.share(1, fn(s) -> Int! { fail "early" })) == "early"
+    // Also when the work crashes. The memory check at the end would find what is left.
+    for i in 0..3 { expect why_not(fn() = tasks.alone(fn() = tasks.share(["{i}"], fn(s) -> Int! = 1 / (i - i)))).ends_with("division by zero") }
+}
+test "everything a value can hold, with crashes in between" {
+    let first = State { count: 0, names: [], tree: Tree.Empty, map: Map.new(), password: secret("s"), maybe: Option.None }
+    try tasks.share(first, fn(s) -> ! {
+        try tasks.each([1, 2, 3, 4], fn(i) -> ! {
+            for k in 0..60 {
+                let why = why_not(fn() = tasks.alone(fn() -> ! {
+                    let now = try s.change(fn(old) -> State! {
+                        var new = old
+                        new.count += 1
+                        new.names.push("{i}/{k}")
+                        new.tree = if k % 20 == 0 { Tree.Leaf("{k}") } else { Tree.Pair(new.tree, Tree.Many([Tree.Leaf("{i}"), Tree.Empty])) }
+                        var l = new.map.get("{i}").otherwise([])
+                        l.push(k)
+                        new.map.set("{i}", l)
+                        new.password = secret("secret {k}")
+                        new.maybe = if k % 2 == 0 { Option.Some("{k}") } else { Option.None }
+                        return new
+                    })
+                    if k % 3 == 0 { expect now.names[now.count] == "" }
+                }))
+                expect if k % 3 == 0 { why.contains("index outside the list") } else { why == "it worked" }
+            }
+        })
+        let end = try s.get()
+        expect end.count == 240 and end.names.len == 240 and end.map.get("3").otherwise([]).len == 60 and leaves(end.tree) > 0
+    })
+}
+test "a mistake becomes an error" {
+    expect why_not(fn() = tasks.alone(fn() -> Int! = 1 / (PAGE.len - PAGE.len))).ends_with("division by zero")
+    expect (try tasks.alone(fn() -> List[Text]! = ["fine"])) == ["fine"] and why_not(fn() = tasks.alone(fn() -> ! { fail "said" })) == "said"
+}
+
+test "a file built into the program" { expect PAGE == "<p class=\"a\">\n  “\{name}” \\n \\ ??=\n</p>\n" }
+
+test "hashing text" {
+    expect hash.sha256("") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" and hash.sha256("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+}
+
+test "times" uses clock {
+    expect (try time.parse("1970-01-01T00:00:00Z")).ns == 0 and (try time.parse("2026-12-24T03:53:08.5+01:30")).text() == "2026-12-24T02:23:08.5Z"
+    expect (try time.parse("1969-12-31T23:59:59.999999999Z")).ns == -1 and time.Time { ns: -1 }.text() == "1969-12-31T23:59:59.999999999Z"
+    expect (try time.of_seconds(1000000000)).text() == "2001-09-09T01:46:40Z" and why_not(fn() = time.of_seconds(1 << 40)) == "this time is too far away"
+    // The end of the range, on both sides.
+    expect (try time.parse("2262-04-11T23:47:15Z")).text() == "2262-04-11T23:47:15Z" and (try time.parse("1677-09-21T00:12:45Z")).text() == "1677-09-21T00:12:45Z"
+    expect why_not(fn() = time.parse("2262-04-11T23:47:16Z")).ends_with("is too far away") and why_not(fn() = time.parse("0001-01-01T00:00:00Z")).ends_with("is too far away")
+    for t in ["", "2026-12-24", "2026-12-24 03:53:08Z", "2026-02-29T00:00:00Z", "1900-02-29T00:00:00Z", "2026-13-01T00:00:00Z", "2026-00-01T00:00:00Z", "2026-04-31T00:00:00Z", "2026-12-24T24:00:00Z", "2026-12-24T00:60:00Z", "2026-12-24T00:00:60Z", "2026-12-24T00:00:00", "2026-12-24T00:00:00.Z", "2026-12-24T00:00:00z", "2026-12-24T00:00:00+0100", "2026-12-24T00:00:00+24:00", "2026-12-24T00:00:00Z ", "+026-12-24T00:00:00Z", "2026-12-24T00:00:0０Z"] {
+        expect why_not(fn() = time.parse(t)).contains("is not a time like")
+    }
+    let now = time.now()
+    expect now.ns > 1700000000 * time.SECOND and time.now().ns >= now.ns and now.plus(time.DAY).ns - now.ns == 24 * time.HOUR
+}
+
+test "files that are replaced in one step" uses fs {
+    let new = try files.make_folder(WHERE)
+    let path = WHERE + "/a"
+    let gone = try files.remove(path)
+    expect not try files.make_folder(WHERE)
+    expect not try files.exists(path) and not try files.exists(path + "/b") and (try files.exists(WHERE))
+    try files.replace(path, "one")
+    try write_file(WHERE + "/b", "open")
+    try files.replace(path, "two\0\nx")
+    let c = try files.read(path, 6)
+    expect c.data == "two\0\nx" and c.info.kind == files.Kind.File and c.info.size == 6 and c.info.mode == 384 and c.info == try files.info(path)
+    expect (try files.list(WHERE)).filter(fn(n) = n == "a" or n == "b") == ["a", "b"] and (try files.target_info(WHERE)).mode == 448
+    expect why_not(fn() = files.read(path, 5)).ends_with("larger than the limit") and why_not(fn() = files.read(WHERE, 5)).ends_with("not a link or special file")
+    expect why_not(fn() = files.read(WHERE + "/none", 5)).ends_with("No such file or directory") and why_not(fn() = files.replace(WHERE + "/none/x", "")).ends_with("No such file or directory")
+    expect why_not(fn() = files.make_folder(path)).ends_with("File exists") and why_not(fn() = files.remove(WHERE)) != "it worked"
+    // A folder can't be replaced by a file, and nothing is left behind.
+    let inner = try files.make_folder(WHERE + "/c")
+    expect why_not(fn() = files.replace(WHERE + "/c", "x")) != "it worked" and not (try files.list(WHERE)).any(fn(n) = n.starts_with(".new-"))
+    expect (try files.remove(path)) and not (try files.remove(path)) and (try files.remove(WHERE + "/b"))
+}
+test "one at a time" uses fs.write {
+    let new = try files.make_folder(WHERE)
+    let lock = WHERE + "/lock"
+    expect (try files.lock(lock, fn() -> Text! = why_not(fn() = files.lock(lock, fn() -> ! {})))) == "{lock} is in use by another program"
+    expect why_not(fn() = files.lock(lock, fn() -> ! { fail "inside" })) == "inside"
+    // It is free again after an error, and after a crash.
+    expect why_not(fn() = tasks.alone(fn() -> ! { try files.lock(lock, fn() -> ! { expect PAGE.slice(0, 1 << 40) == "" }) })) != "it worked"
+    try files.lock(lock, fn() -> ! {})
+}

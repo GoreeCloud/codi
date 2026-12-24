@@ -21,3 +21,34 @@ pub fn sha256(path: Text, limit: Int) -> Digest! uses fs.read {
     let r = try rt_sha256(path, limit)
     return Digest { sha256: r[0], size: try r[1].parse_int() }
 }
+
+pub fn exists(path: Text) -> Bool! uses fs.read = rt_there(path)
+// What a file held, and what it was like at that moment. Both come from the same opened file, so nobody can swap it in between.
+pub struct Contents { pub info: Info, pub data: Text }
+// Reads a regular file of at most `limit` bytes.
+pub fn read(path: Text, limit: Int) -> Contents! uses fs.read = loaded(try rt_load(path, false, limit))
+// Follows links to what they point at.
+pub fn read_target(path: Text, limit: Int) -> Contents! uses fs.read = loaded(try rt_load(path, true, limit))
+fn loaded(l: List[Text]) -> Contents! {
+    var parts: List[Int] = []
+    for i in 1..l.len { parts.push(try l[i].parse_int()) }
+    return Contents { info: from_parts(parts), data: l[0] }
+}
+
+// Puts a file there, or a new one in place of an old one, in one step. A crash or a power cut leaves the old or the new one, never
+// half of it. Only this user can read the new file. While it is written, there is a file next to it whose name starts with ".new-".
+pub fn replace(path: Text, data: Text) -> ! uses fs.write = rt_replace(path, data)
+// Says whether there was one. Never removes a folder.
+pub fn remove(path: Text) -> Bool! uses fs.write = rt_remove(path)
+// Makes a folder that only this user can open. Says whether it is new.
+pub fn make_folder(path: Text) -> Bool! uses fs.write = rt_folder(path)
+// Does the work while no other program can hold the same lock. Fails at once if one does. The file stays there, empty.
+pub fn lock[T](path: Text, work: fn() -> T!) -> T! uses fs.write {
+    let id = try rt_lock(path)
+    let result = work() catch why {
+        let over = rt_unlock(id)
+        fail why
+    }
+    let over = rt_unlock(id)
+    return result
+}

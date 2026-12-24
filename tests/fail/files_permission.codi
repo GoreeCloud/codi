@@ -1,0 +1,5 @@
+// expect: fs.write
+use std.files
+fn main() -> ! uses io, fs.read {
+    try files.replace("a", "b")
+}

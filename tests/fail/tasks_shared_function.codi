@@ -1,0 +1,6 @@
+// expect: tasks can't share
+use std.tasks
+struct Job { name: Text, work: fn() -> Int }
+fn main() -> ! uses io {
+    try tasks.share(Job { name: "a", work: fn() = 1 }, fn(s) -> ! { print("x") })
+}

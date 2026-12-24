@@ -1,0 +1,2 @@
+// expect: `embed` can only be the whole value of a constant
+fn main() uses io { print(embed("ok.txt")) }

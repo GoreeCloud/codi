@@ -22,8 +22,11 @@ fn system(n: &str) -> Option<(&'static str, Vec<Type>, Type, &'static str)> {
         "rt_args" => ("rt_args", vec![], l(Text), "env"), "rt_env" => ("rt_env", vec![Text], l(Text), "env"),
         "rt_read_line" => ("rt_read_line", vec![], l(Text), "io"), "rt_read_input" => ("rt_read_input", vec![], f(Text), "io"),
         "rt_info" => ("rt_info", vec![Text, Bool], f(l(Int)), "fs.read"), "rt_list" => ("rt_list", vec![Text], f(l(Text)), "fs.read"),
+        "rt_cell_seen" => ("rt_cell_seen", vec![Int], f(Int), ""), "rt_cell_end" => ("rt_cell_end", vec![Int], Bool, ""),
         "rt_sha256" => ("rt_sha256", vec![Text, Int], f(l(Text)), "fs.read"), "rt_bytes" => ("rt_bytes", vec![l(Int)], Text, ""),
-        "rt_char" => ("rt_char", vec![Text, Int], Int, ""), "rt_unix" => ("rt_unix", vec![], Int, "clock"),
+        "rt_char" => ("rt_char", vec![Text, Int], Int, ""), "rt_unix" => ("rt_unix", vec![], Int, "clock"), "rt_time" => ("rt_time", vec![], Int, "clock"), "rt_digest" => ("rt_digest", vec![Text], Text, ""),
+        "rt_there" => ("rt_there", vec![Text], f(Bool), "fs.read"), "rt_load" => ("rt_load", vec![Text, Bool, Int], f(l(Text)), "fs.read"), "rt_replace" => ("rt_replace", vec![Text, Text], f(Nothing), "fs.write"), "rt_remove" => ("rt_remove", vec![Text], f(Bool), "fs.write"),
+        "rt_folder" => ("rt_folder", vec![Text], f(Bool), "fs.write"), "rt_lock" => ("rt_lock", vec![Text], f(Int), "fs.write"), "rt_unlock" => ("rt_unlock", vec![Int], Bool, ""),
         "rt_limit" => ("rt_limit", vec![Int], Int, "clock"), "rt_unlimit" => ("rt_unlimit", vec![], Bool, "clock"), "rt_sleep" => ("rt_sleep", vec![Int], f(Nothing), "clock"), "rt_wanted" => ("rt_wanted", vec![], Bool, ""),
         "rt_connect" => ("rt_connect", vec![Text, Int], f(Int), "net.connect"), "rt_listen" => ("rt_listen", vec![Text, Int], f(Int), "net.listen"), "rt_accept" => ("rt_accept", vec![Int, Bool], f(Int), "net.listen"),
         "rt_watch" => ("rt_watch", vec![Bool], Bool, "net.listen"), "rt_port" => ("rt_port", vec![Int], Int, ""), "rt_address" => ("rt_address", vec![Int], Text, ""), "rt_close" => ("rt_close", vec![Int, Bool], Bool, ""),
@@ -140,9 +143,9 @@ pub fn compile(mods: &[Module], tests: bool, library: Option<&crate::library::Li
             if f.is_test { let _ = writeln!(test_calls, "  failed += ct_test({}, {cname}());", cstr(&f.name)); }
             // A generic function is checked here with its types open; code is made later, for the types in use.
             let keys = if f.is_test { vec![] } else { g.funcs[&full].keys.clone() };
-            let saved = if keys.is_empty() { None } else { Some((g.types.clone(), g.ops.clone(), g.made.clone(), g.queue.len(), g.lambdas.len())) };
+            let saved = if keys.is_empty() { None } else { Some((g.types.clone(), g.ops.clone(), g.sys.clone(), g.made.clone(), g.queue.len(), g.lambdas.len())) };
             match g.func(f, &cname, &m.name, keys.iter().map(|k| Type::Param(k.clone())).collect()) { Ok(x) => if keys.is_empty() { add(x) }, Err(e) => errs.push(e) }
-            if let Some((t, o, m, q, l)) = saved { g.types = t; g.ops = o; g.made = m; g.queue.truncate(q); g.lambdas.truncate(l); }
+            if let Some((t, o, s, m, q, l)) = saved { g.types = t; g.ops = o; g.sys = s; g.made = m; g.queue.truncate(q); g.lambdas.truncate(l); }
         }
     }
     let mut at = 0; let warned = g.warnings.len();
@@ -166,11 +169,11 @@ pub fn compile(mods: &[Module], tests: bool, library: Option<&crate::library::Li
         format!("static int ct_run(void) {{\n  int64_t code = 0;\n{run}  ct_memory_report(); return (int)(code & 255);\n}}\n#ifdef __wasm__\n__attribute__((export_name(\"codi_main\"))) int ct_entry(void) {{ return ct_run(); }}\n#else\nint main(int argc, char **argv) {{ ct_argc = argc; ct_argv = argv; ct_host_exit(ct_run()); }}\n#endif\n")
     };
     g.types.insert(Type::Fallible(Box::new(Type::Nothing)));
-    let net = g.sys.iter().any(|s| NET.contains(s)); let db = g.sys.iter().any(|s| s.starts_with("rt_db_")); let stock = g.sys.iter().any(|s| s.starts_with("rt_stock_")); let tasks = net || db || g.sys.iter().any(|s| ["rt_tasks", "rt_limit", "rt_sleep", "rt_wanted"].contains(s));
-    let sys = if g.sys.is_empty() { String::new() } else { g.sys.iter().filter(|s| !["rt_limit", "rt_unlimit", "rt_wanted"].contains(s)).map(|s| format!("#define CT_USE_{s}\n")).collect::<String>() + include_str!("../runtime/codi_sys.h") + if net { include_str!("../runtime/codi_net.h") } else { "" } + if stock { include_str!("../runtime/codi_stock.h") } else { "" } + if db { include_str!("../runtime/codi_db.h") } else { "" } };
+    let net = g.sys.iter().any(|s| NET.contains(s)); let db = g.sys.iter().any(|s| s.starts_with("rt_db_")); let stock = g.sys.iter().any(|s| s.starts_with("rt_stock_")); let share = g.sys.contains("rt_cell"); let lock = g.sys.contains("rt_lock"); let tasks = net || db || share || lock || g.sys.iter().any(|s| ["rt_tasks", "rt_limit", "rt_sleep", "rt_wanted"].contains(s));
+    let sys = if g.sys.is_empty() { String::new() } else { g.sys.iter().filter(|s| !["rt_limit", "rt_unlimit", "rt_wanted"].contains(s)).map(|s| format!("#define CT_USE_{s}\n")).collect::<String>() + include_str!("../runtime/codi_sys.h") + if net { include_str!("../runtime/codi_net.h") } else { "" } + if share { include_str!("../runtime/codi_share.h") } else { "" } + if stock { include_str!("../runtime/codi_stock.h") } else { "" } + if db { include_str!("../runtime/codi_db.h") } else { "" } };
     let types = match g.emit_types() { Ok(t) => t, Err(e) => return Err(vec![e]) };
     let files: Vec<String> = mods.iter().map(|m| cstr(&m.file)).collect();
-    Ok(Output { faces, c: format!("{}{}#define CT_FILES {}\n{}\n{}{types}\n{sys}\n{protos}\n{bodies}\n{entry}", library.map_or(String::new(), |l| format!("#define CT_LIBRARY \"{}\"\n", l.name)), if tasks { format!("#define CT_TASKS\n{}{}{}{}", if net { "#define CT_NET\n" } else { "" }, if db || stock { "#define CT_HANDS\n" } else { "" }, if g.sys.contains("rt_alone") { "#ifndef __wasm__\n#define CT_POOLS\n#endif\n" } else { "" }, ["rt_limit", "rt_unlimit", "rt_wanted"].iter().filter(|s| g.sys.contains(**s)).map(|s| format!("#define CT_USE_{s}\n")).collect::<String>()) } else { String::new() }, files.join(", "), include_str!("../runtime/codi_rt.h"), if tasks { include_str!("../runtime/codi_tasks.h") } else { "" }), tasks, sha: g.sys.contains("rt_sha256"), gen: g, tests: ntests })
+    Ok(Output { faces, c: format!("{}{}#define CT_FILES {}\n{}\n{}{types}\n{sys}\n{protos}\n{bodies}\n{entry}", library.map_or(String::new(), |l| format!("#define CT_LIBRARY \"{}\"\n", l.name)), if tasks { format!("#define CT_TASKS\n{}{}{}{}", if net { "#define CT_NET\n" } else { "" }, if db || stock || share || lock { "#define CT_HANDS\n" } else { "" }, if g.sys.contains("rt_alone") { "#ifndef __wasm__\n#define CT_POOLS\n#endif\n" } else { "" }, ["rt_limit", "rt_unlimit", "rt_wanted"].iter().filter(|s| g.sys.contains(**s)).map(|s| format!("#define CT_USE_{s}\n")).collect::<String>()) } else { String::new() }, files.join(", "), include_str!("../runtime/codi_rt.h"), if tasks { include_str!("../runtime/codi_tasks.h") } else { "" }), tasks, sha: g.sys.contains("rt_sha256") || g.sys.contains("rt_digest"), gen: g, tests: ntests })
 }
 
 pub const BUILTINS: &[&str] = &["print", "print_error", "clock_ms", "read_file", "write_file", "sqrt", "to_float", "to_int", "text", "secret", "expose", "wrap_add", "wrap_mul"];
@@ -276,6 +279,7 @@ impl Gen {
             fns.push_str("static ty_LT ct_split(ct_text t, ct_text s, int l) { ty_LT r = { 0 }; if (!s.len) ct_trap(\"cannot split on empty text\", l); int64_t a = 0; for (int64_t i = 0; i + s.len <= t.len;) { if (memcmp(t.p + i, s.p, (size_t)s.len) == 0) { push_LT(&r, dup_T((ct_text){ t.p + a, i - a, t.o })); i += s.len; a = i; } else i++; } push_LT(&r, dup_T((ct_text){ t.p + a, t.len - a, t.o })); return r; }\n");
             fns.push_str("static ct_text ct_join(ty_LT v, ct_text s) { int64_t n = 0, k = 0; for (int64_t i = 0; i < v.len; i++) n += v.d[i].len + (i ? s.len : 0); ct_text r = ct_new_text(n, n); char *p = r.o->d; for (int64_t i = 0; i < v.len; i++) { if (i) { memcpy(p + k, s.p, (size_t)s.len); k += s.len; } memcpy(p + k, v.d[i].p, (size_t)v.d[i].len); k += v.d[i].len; } return r; }\n");
         }
+        if self.sys.contains("rt_cell") { self.emit_copies(&all, &mut fns); }
         fns += &self.emit_ops();
         Ok(format!("{fwd}{defs}{fns}"))
     }
@@ -870,6 +874,57 @@ static {cr} alone_{id}({cf} f) {{
 ")));
         let a = [self.look(&f)]; let (code, _) = self.seq(&a, |x| format!("alone_{id}({})", x.join(", "))); Ok(vfx(code, ret))
     }
+    /// Values that tasks share: `rt_cell_new(value)`, `rt_cell_get(id, [])` with an empty list of the same type, and `rt_cell_set(id, value,
+    /// seen)`, which does nothing and says so if the value has been changed since `seen`, unless that is 0.
+    fn cell(&mut self, n: &str, args: &[Expr], pos: Pos) -> Res<V> {
+        let int = Some(&Type::Int); self.sys.insert("rt_cell"); self.n += 1; let id = self.n; let fail = |t: Type| Type::Fallible(Box::new(t));
+        let (a, t, ret) = match (n, args) {
+            ("rt_cell_new", [x]) => { let x = self.value(x, None)?; (vec![self.give(&x)], x.ty.clone(), fail(Type::Int)) }
+            ("rt_cell_get", [c, none]) => { let (c, l) = (self.value(c, int)?, self.value(none, None)?); let Type::List(t) = l.ty.clone() else { return err(pos, "`rt_cell_get` takes a number and a list") }; (vec![self.look(&c), self.look(&l)], (*t).clone(), fail(*t)) }
+            ("rt_cell_set", [c, x, seen]) => { let (c, x, s) = (self.value(c, int)?, self.value(x, None)?, self.value(seen, int)?); (vec![self.look(&c), self.give(&x), self.look(&s)], x.ty.clone(), fail(Type::Bool)) }
+            _ => return err(pos, format!("there is no `{n}` like this")),
+        };
+        if self.holds_func(&t, &mut BTreeSet::new()) { return hint(pos, format!("tasks can't share {t}, because it holds a function"), "share the values that the function needs instead"); }
+        self.know(&t); self.know(&ret); let (c, m, cr, deep) = (ctype(&t), mangle(&t), ctype(&ret), self.managed(&t));
+        // Where the program goes on after a crash, a task works with copies of its own, because nobody could tell what it had a count on.
+        let (drop, dup, inside, apart) = if deep { (format!("drop_{m}(v); "), format!("dup_{m}(*(({c} *)x->value))"),
+            format!("#ifdef CT_POOLS\n  if (there && ct_pool_now) {{ {c} mine = copy_{m}(r.v); drop_{m}(&r.v); r.v = mine; }}\n#endif\n"), format!("#ifdef CT_POOLS\n  if (ct_pool_now) {{ ct_pool *in = ct_pool_now; ct_pool_now = NULL; {c} mine = copy_{m}(v); ct_pool_now = in; drop_{m}(&v); v = mine; }}\n#endif\n")) }
+            else { (String::new(), format!("*(({c} *)x->value)"), String::new(), String::new()) };
+        let head = match n { "rt_cell_new" => format!("static {cr} cell_{id}({c} v)"), "rt_cell_get" => format!("static {cr} cell_{id}(int64_t id, ty_L{m} none)"), _ => format!("static {cr} cell_{id}(int64_t id, {c} v, int64_t seen)") };
+        let kill = format!("static void killcell_{id}(void *p) {{ {c} *v = p; {drop}(void)v; ct_raw_free(p); }}\n"); let fresh = format!("{apart}  {c} *p = ct_apart(NULL, sizeof *p); if (!p) ct_trap(\"out of memory\", 0); *p = v;");
+        let body = match n {
+            "rt_cell_new" => format!("{kill}{head} {{\n  {cr} r = {{ 0 }};\n{fresh} r.v = ct_cell_new(p, killcell_{id}); if (!r.v) {{ killcell_{id}(p); r.e = ct_fail(CT_T(\"there are too many shared values\")); }} return r;\n}}\n"),
+            "rt_cell_get" => format!("{head} {{\n  {cr} r = {{ 0 }}; bool there = false; (void)none; CT_CELLS(ct_cell *x = ct_cell_of(id); if (x) {{ there = true; r.v = {dup}; }});\n{inside}  if (!there) r.e = ct_fail(CT_OVER); return r;\n}}\n"),
+            _ => format!("{kill}{head} {{\n  {cr} r = {{ 0 }}; bool there = false;\n{fresh} void *old = p; void (*kill)(void *) = killcell_{id}; CT_CELLS(ct_cell *x = ct_cell_of(id); if (x) {{ there = true; if (!seen || x->seen == seen) {{ old = x->value; kill = x->kill; x->value = p; x->kill = killcell_{id}; x->seen++; r.v = true; }} }}); kill(old); if (!there) r.e = ct_fail(CT_OVER); return r;\n}}\n"),
+        };
+        self.lambdas.push((format!("{head};\n"), body)); if let Type::User(_) | Type::Int | Type::Float | Type::Bool | Type::Text | Type::List(_) | Type::Secret(_) = t { self.know(&Type::List(Box::new(t))); }
+        let (code, _) = self.seq(&a, |x| format!("cell_{id}({})", x.join(", "))); Ok(vfx(code, ret))
+    }
+    fn holds_func(&self, t: &Type, seen: &mut BTreeSet<String>) -> bool {
+        match t { Type::Func(..) => true, Type::List(t) | Type::Secret(t) | Type::Fallible(t) => self.holds_func(t, seen),
+            Type::User(n) => seen.insert(n.clone()) && (self.structs.get(n).map_or(false, |f| f.iter().any(|(_, t)| self.holds_func(t, seen))) || self.enums.get(n).map_or(false, |vs| vs.iter().any(|(_, ts)| ts.iter().any(|t| self.holds_func(t, seen))))), _ => false }
+    }
+    /// Functions that copy a value with everything it holds.
+    fn emit_copies(&self, all: &[Type], fns: &mut String) {
+        fns.push_str("#ifdef CT_POOLS\nstatic inline ct_text copy_T(ct_text v) { return v.o ? ct_copy_text(v.p, v.len) : v; }\n");
+        let all: Vec<&Type> = all.iter().filter(|t| matches!(t, Type::List(_) | Type::User(_)) && self.managed(t) && !self.holds_func(t, &mut BTreeSet::new())).collect();
+        for t in &all { let _ = writeln!(fns, "static {0} copy_{1}({0} v);", ctype(t), mangle(t)); }
+        for t in &all {
+            let (c, m, mut s) = (ctype(t), mangle(t), String::new());
+            match t {
+                Type::List(e) => { let one = if self.managed(e) { format!("copy_{}(v.d[i])", mangle(e)) } else { "v.d[i]".into() }; let _ = write!(s, " {c} r = new_{m}(v.len, 0); for (int64_t i = 0; i < v.len; i++) r.d[i] = {one}; r.len = v.len; v = r;"); }
+                Type::User(n) => if let Some(f) = self.structs.get(n) { for (f, ft) in f { if self.managed(ft) { let _ = write!(s, " v.f_{f} = copy_{}(v.f_{f});", mangle(ft)); } } } else {
+                    for (i, (_, ts)) in self.enums[n].iter().enumerate() { for (k, ft) in ts.iter().enumerate() {
+                        let (fm, at) = (mangle(ft), format!("v.u.v{i}.a{k}")); let deep = |x: String| if self.managed(ft) { format!("copy_{fm}({x})") } else { x };
+                        if self.boxed(ft, n) { let _ = write!(s, " if (v.tag == {i} && {at}) {at} = mk_{fm}({});", deep(format!("{at}->v"))); } else if self.managed(ft) { let _ = write!(s, " if (v.tag == {i}) {at} = {};", deep(at.clone())); }
+                    } }
+                },
+                _ => {}
+            }
+            let _ = writeln!(fns, "static {c} copy_{m}({c} v) {{{s} return v; }}");
+        }
+        fns.push_str("#endif\n");
+    }
     /// `rt_tasks(values, most, work)`: does the work for every value, several at once. The engine is in `runtime/codi_tasks.h`.
     fn tasks(&mut self, args: &[Expr], pos: Pos) -> Res<V> {
         let [l, most, f] = args else { return err(pos, "`rt_tasks` takes 3 values") }; let (l, most, f) = (self.value(l, None)?, self.value(most, Some(&Type::Int))?, self.value(f, None)?);
@@ -958,6 +1013,7 @@ static int one_{id}(void *all, int64_t i) {{ struct all_{id} *x = all; {cr} r = 
         }
         if n == "rt_tasks" && self.cur.starts_with("std.") { return self.tasks(args, pos); }
         if n == "rt_alone" && self.cur.starts_with("std.") { return self.alone(args, pos); }
+        if n.starts_with("rt_cell_") && system(n).is_none() && self.cur.starts_with("std.") { return self.cell(n, args, pos); }
         if let (Some((c, ps, ret, eff)), true) = (system(n), self.cur.starts_with("std.")) {
             if args.len() != ps.len() { return err(pos, format!("`{n}` takes {} value(s)", ps.len())); }
             if !eff.is_empty() { self.need(eff, n, pos)?; for one in parts(eff) { self.reach.entry(me.clone()).or_default().push((one.into(), n.into(), line)); } }
@@ -988,7 +1044,7 @@ static int one_{id}(void *all, int64_t i) {{ struct all_{id} *x = all; {cr} r = 
                 _ => { let op = if n == "wrap_add" { "+" } else { "*" }; let l = [self.look(&a[0]), self.look(&a[1])]; let (code, fx) = self.seq(&l, |x| format!("((int64_t)((uint64_t){} {op} (uint64_t){}))", x[0], x[1])); V { code, ty: Type::Int, place: None, fx } }
             });
         }
-        let Some(f) = self.resolve(n, pos, |g, f| g.funcs.contains_key(f))? else { return err(pos, format!("there is no function named `{n}`")) };
+        let Some(f) = self.resolve(n, pos, |g, f| g.funcs.contains_key(f))? else { if n == "embed" { return hint(pos, "`embed` can only be the whole value of a constant", "write `const PAGE = embed(\"page.html\")` outside functions, and use `PAGE` here"); } return err(pos, format!("there is no function named `{n}`")) };
         self.call_fn(&f, None, args, want, pos)
     }
 }

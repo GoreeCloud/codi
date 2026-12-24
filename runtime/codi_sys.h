@@ -192,3 +192,150 @@ static ty_FN rt_sleep(int64_t ms) {
   ty_FN r = { 0 }; if (!wanted) r.e = ct_fail(CT_UNWANTED); return r;
 }
 #endif
+#ifdef CT_USE_rt_time
+/* Nanoseconds since 1970. */
+static int64_t rt_time(void) {
+#ifdef __wasm__
+  return 0;
+#else
+  struct timespec t; clock_gettime(CLOCK_REALTIME, &t); return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec;
+#endif
+}
+#endif
+#ifdef CT_USE_rt_digest
+#ifndef __wasm__
+#include "Hacl_Hash_SHA2.h"
+#endif
+static ct_text rt_digest(ct_text t) {
+#ifdef __wasm__
+  (void)t; ct_trap("hashing is not available on the web target", 0); return CT_T("");
+#else
+  Hacl_Streaming_MD_state_32 *h = Hacl_Hash_SHA2_malloc_256(); if (!h) ct_trap("out of memory", 0);
+  for (int64_t at = 0; at < t.len;) { int64_t n = t.len - at < 1 << 30 ? t.len - at : 1 << 30; Hacl_Hash_SHA2_update_256(h, (uint8_t *)t.p + at, (uint32_t)n); at += n; }
+  unsigned char out[32]; char hex[64]; Hacl_Hash_SHA2_digest_256(h, out); Hacl_Hash_SHA2_free_256(h);
+  for (int i = 0; i < 32; i++) { hex[2 * i] = "0123456789abcdef"[out[i] >> 4]; hex[2 * i + 1] = "0123456789abcdef"[out[i] & 15]; }
+  return ct_copy_text(hex, 64);
+#endif
+}
+#endif
+#ifdef __wasm__
+#define CT_NO_FILES(type, name, ...) static type name(__VA_ARGS__) { type r = { 0 }; r.e = ct_fail(CT_T("files are not available on the web target")); return r; }
+#endif
+#ifdef CT_USE_rt_there
+#ifdef __wasm__
+CT_NO_FILES(ty_FB, rt_there, ct_text path)
+#else
+static ty_FB rt_there(ct_text path) {
+  ty_FB r = { 0 }; struct stat s; char *n = ct_cpath(path); int bad = lstat(n, &s); ct_free(n);
+  if (!bad) r.v = true; else if (errno != ENOENT && errno != ENOTDIR) r.e = ct_os_fail(path); return r;
+}
+#endif
+#endif
+#ifdef CT_USE_rt_load
+/* What is in a regular file, and then what `rt_info` says about that same file. */
+#ifdef __wasm__
+CT_NO_FILES(ty_FLT, rt_load, ct_text path, bool follow, int64_t limit)
+#else
+static ty_FLT rt_load(ct_text path, bool follow, int64_t limit) {
+  ty_FLT r = { 0 }; struct stat s; if (!CT_GOES_ON()) { r.e = ct_fail(CT_T("stopped, because the result is no longer needed")); return r; }
+  char *n = ct_cpath(path); int fd = open(n, O_RDONLY | O_NONBLOCK | O_CLOEXEC | (follow ? 0 : O_NOFOLLOW)); ct_free(n);
+#define CT_NO_LOAD(m) do { ct_text parts[2] = { path, CT_T(m) }; r.e = ct_fail(ct_cat(2, parts)); close(fd); return r; } while (0)
+  if (fd < 0) { if (errno == ELOOP && !follow) { ct_text parts[2] = { path, CT_T(": expected a regular file, not a link or special file") }; r.e = ct_fail(ct_cat(2, parts)); } else r.e = ct_os_fail(path); return r; }
+  if (fstat(fd, &s)) { r.e = ct_os_fail(path); close(fd); return r; }
+  if (!S_ISREG(s.st_mode)) CT_NO_LOAD(": expected a regular file, not a link or special file");
+  if (limit < 0 || s.st_size > limit) CT_NO_LOAD(": the file is larger than the limit");
+  ct_text t = ct_new_text(0, s.st_size + 1); char b[16384]; ssize_t k;
+  while ((k = read(fd, b, sizeof b)) != 0) {
+    if (k < 0) { if (errno == EINTR) continue; r.e = ct_os_fail(path); drop_T(&t); close(fd); return r; }
+    ct_append(&t, (ct_text){ b, k, 0 }); if (t.len > limit) { drop_T(&t); CT_NO_LOAD(": the file is larger than the limit"); }
+  }
+  close(fd); push_LT(&r.v, t);
+  int64_t v[7] = { 0, t.len, s.st_mode & 07777, (int64_t)s.st_dev, (int64_t)s.st_ino,
+#ifdef __APPLE__
+    s.st_mtimespec.tv_sec * 1000000000LL + s.st_mtimespec.tv_nsec, s.st_ctimespec.tv_sec * 1000000000LL + s.st_ctimespec.tv_nsec };
+#else
+    s.st_mtim.tv_sec * 1000000000LL + s.st_mtim.tv_nsec, s.st_ctim.tv_sec * 1000000000LL + s.st_ctim.tv_nsec };
+#endif
+  for (int i = 0; i < 7; i++) push_LT(&r.v, ct_int_text(v[i]));
+  return r;
+}
+#endif
+#endif
+#if (defined(CT_USE_rt_replace) || defined(CT_USE_rt_remove) || defined(CT_USE_rt_folder)) && !defined(__wasm__)
+/* Makes a new, moved or removed name in this folder survive a power cut. `path` is what is in the folder. */
+static bool ct_sync_folder(ct_text path) {
+  int64_t n = path.len; while (n > 1 && path.p[n - 1] == '/') n--;
+  while (n && path.p[n - 1] != '/') n--;
+  char *d = ct_cpath(n ? (ct_text){ path.p, n, 0 } : CT_T(".")); int fd = open(d, O_RDONLY | O_DIRECTORY | O_CLOEXEC); ct_free(d); if (fd < 0) return false;
+  /* Some file systems can't do this for a folder, and say EINVAL. */
+  bool ok = !fsync(fd) || errno == EINVAL; int e = errno; close(fd); errno = e; return ok;
+}
+#endif
+#ifdef CT_USE_rt_replace
+#ifdef __wasm__
+CT_NO_FILES(ty_FN, rt_replace, ct_text path, ct_text data)
+#else
+static ty_FN rt_replace(ct_text path, ct_text data) {
+  static int64_t count; ty_FN r = { 0 }; if (!CT_GOES_ON()) { r.e = ct_fail(CT_T("stopped, because the result is no longer needed")); return r; }
+  int64_t at = path.len; while (at && path.p[at - 1] != '/') at--;
+  char *to = ct_cpath(path), *from = NULL; int fd = -1;
+  for (int i = 0; i < 100 && fd < 0; i++) {
+    struct timespec now; clock_gettime(CLOCK_REALTIME, &now); char name[80]; int k = snprintf(name, sizeof name, ".new-%lx-%lx-%llx", (long)getpid(), (long)now.tv_nsec, (long long)__atomic_add_fetch(&count, 1, __ATOMIC_RELAXED));
+    ct_text parts[2] = { { path.p, at, 0 }, { name, k, 0 } }; ct_text t = ct_cat(2, parts); ct_free(from); from = ct_cpath(t); drop_T(&t);
+    fd = open(from, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600); if (fd < 0 && errno != EEXIST) break;
+  }
+  if (fd < 0) { r.e = ct_os_fail(path); ct_free(to); ct_free(from); return r; }
+  bool ok = true;
+  for (int64_t done = 0; ok && done < data.len;) { ssize_t k = write(fd, data.p + done, (size_t)(data.len - done)); if (k >= 0) done += k; else ok = errno == EINTR; }
+  ok = ok && !fsync(fd); int e = errno; if (close(fd) && ok) { ok = false; e = errno; } errno = e;
+  if (ok) ok = !rename(from, to); if (!ok) { e = errno; unlink(from); errno = e; }
+  ok = ok && ct_sync_folder(path); if (!ok) r.e = ct_os_fail(path);
+  ct_free(to); ct_free(from); return r;
+}
+#endif
+#endif
+#ifdef CT_USE_rt_remove
+#ifdef __wasm__
+CT_NO_FILES(ty_FB, rt_remove, ct_text path)
+#else
+static ty_FB rt_remove(ct_text path) {
+  ty_FB r = { 0 }; if (!CT_GOES_ON()) { r.e = ct_fail(CT_T("stopped, because the result is no longer needed")); return r; }
+  char *n = ct_cpath(path); int bad = unlink(n); ct_free(n);
+  if (bad && errno == ENOENT) return r; if (bad || !ct_sync_folder(path)) r.e = ct_os_fail(path); else r.v = true; return r;
+}
+#endif
+#endif
+#ifdef CT_USE_rt_folder
+#ifdef __wasm__
+CT_NO_FILES(ty_FB, rt_folder, ct_text path)
+#else
+static ty_FB rt_folder(ct_text path) {
+  ty_FB r = { 0 }; struct stat s; char *n = ct_cpath(path); int bad = mkdir(n, 0700), e = errno;
+  if (bad && e == EEXIST && !stat(n, &s) && S_ISDIR(s.st_mode)) { ct_free(n); return r; }
+  ct_free(n); errno = e; if (bad || !ct_sync_folder(path)) r.e = ct_os_fail(path); else r.v = true; return r;
+}
+#endif
+#endif
+#ifdef CT_USE_rt_lock
+#ifdef __wasm__
+CT_NO_FILES(ty_FI, rt_lock, ct_text path)
+#else
+#include <sys/file.h>
+static void ct_lock_back(ct_hold *h) { close((int)h->n); }
+/* The system gives the lock back when the program ends, even after a crash. */
+static ty_FI rt_lock(ct_text path) {
+  ty_FI r = { 0 }; char *n = ct_cpath(path); int fd = open(n, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600); ct_free(n);
+  if (fd < 0) { r.e = ct_os_fail(path); return r; } int bad; do bad = flock(fd, LOCK_EX | LOCK_NB); while (bad && errno == EINTR);
+  if (bad) { if (errno == EWOULDBLOCK) { ct_text parts[2] = { path, CT_T(" is in use by another program") }; r.e = ct_fail(ct_cat(2, parts)); } else r.e = ct_os_fail(path); close(fd); return r; }
+  ct_take_hold(ct_lock_back, NULL, NULL)->n = fd; r.v = fd; return r;
+}
+#endif
+#endif
+#ifdef CT_USE_rt_unlock
+static bool rt_unlock(int64_t id) {
+#ifndef __wasm__
+  for (ct_hold *h = ct_holds; h; h = h->below) if (h->back == ct_lock_back && h->n == id) { ct_put_back(h); return true; }
+#endif
+  return false;
+}
+#endif

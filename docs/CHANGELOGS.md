@@ -1,6 +1,16 @@
 # Changelogs
 
-## Unreleased: 0.0.19, 2026-12-23
+## Unreleased: 0.0.20, 2026-12-23
+
+- `tasks.share` holds a value that running tasks can read and change. No change is lost, and no task can get stuck.
+- `tasks.alone` keeps a mistake such as an overflow to one piece of work.
+- `std.files` replaces files in one step that survives power cuts, reads a file together with what kind it is, makes private folders, removes files, and locks.
+- `std.time` and `std.hash` are new.
+- `embed` builds a text file into the program.
+- Fixed: the formatter refused a file with a text such as `"{a}}"`.
+- `docs/SERVICES.md` explains all of it.
+
+## 0.0.19, not released, 2026-12-23
 
 - `std.postgres` works with PostgreSQL. Questions are written as for `std.sqlite`. Connections are encrypted, both sides prove that they know the password, and each task gets a connection of its own.
 - A change that collides with another one is done again, up to 20 times.

@@ -24,7 +24,7 @@ Three things make that possible:
 - A task that fails cancels only those after it in the list. Those before it go on, because one of them may fail as well.
 - No task goes on after the call that started it. When `map` returns, everything it started has ended.
 
-What tasks do to the outside world is not part of the promise. Lines that they print come in any order, but each line stays whole. If task 2 fails, task 5 may already have written its file.
+What tasks do to the outside world, or to a [value that they share](SERVICES.md#a-value-that-tasks-share), is not part of the promise. Lines that they print come in any order, but each line stays whole. If task 2 fails, task 5 may already have written its file.
 
 ## What there is
 
@@ -36,6 +36,8 @@ What tasks do to the outside world is not part of the promise. Lines that they p
 | `tasks.both(first, second)` | Two different things. The result has `first` and `second` |
 | `tasks.within(500, work)` | Gives up after 500 thousandths of a second, with an error |
 | `tasks.sleep(100)` | Waits, and fails at once when the task is cancelled |
+| `tasks.share(start, work)` | A value that tasks can read and change while they run. See [Building a service](SERVICES.md) |
+| `tasks.alone(work)` | Gives a mistake that would stop the program as an error |
 | `tasks.wanted()` | Says whether the result is still needed |
 | `tasks.check()` | Fails if the result is no longer needed |
 
