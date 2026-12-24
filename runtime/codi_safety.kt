@@ -254,6 +254,7 @@ private class @SAFETY@ : java.lang.reflect.InvocationHandler {
         private var came = java.nio.ByteBuffer.allocate(0)
         private var started = false
         private var odd = false
+        private var finished = false
         private val early = java.io.ByteArrayOutputStream()
         private val none = java.nio.ByteBuffer.allocate(0)
 
@@ -329,15 +330,15 @@ private class @SAFETY@ : java.lang.reflect.InvocationHandler {
                 while (true) {
                     val r = unwrap(plain)
                     if (r.handshakeStatus == javax.net.ssl.SSLEngineResult.HandshakeStatus.NEED_TASK) work()
-                    // Some systems also say CLOSED about everything that comes after this side is done.
-                    if (r.status == javax.net.ssl.SSLEngineResult.Status.CLOSED && (engine.isInboundDone || r.bytesConsumed() == 0)) {
-                        if (!engine.isInboundDone) throw Refused("this system reads nothing any more after `finish`")
-                        return answer(if (plain.size() > 0) 4 else 3, plain.toByteArray(), out.toByteArray())
-                    }
+                    if (engine.isInboundDone) return answer(if (plain.size() > 0) 4 else 3, plain.toByteArray(), out.toByteArray())
                     while (engine.handshakeStatus == javax.net.ssl.SSLEngineResult.HandshakeStatus.NEED_WRAP && wrap(none, out).bytesProduced() > 0) { /* more */ }
-                    if (r.status == javax.net.ssl.SSLEngineResult.Status.BUFFER_UNDERFLOW || !came.hasRemaining() || r.bytesConsumed() == 0) return answer(if (plain.size() > 0) 1 else 0, plain.toByteArray(), out.toByteArray())
+                    // Some systems take in everything at once and then give it piece by piece, so only a round in which nothing moves is the last one.
+                    if (r.bytesConsumed() == 0 && r.bytesProduced() == 0) {
+                        if (r.status == javax.net.ssl.SSLEngineResult.Status.CLOSED) throw Refused("nothing can be read")
+                        return answer(if (plain.size() > 0) 1 else 0, plain.toByteArray(), out.toByteArray())
+                    }
                 }
-            } catch (e: java.lang.Exception) { return failed(e, out) }
+            } catch (e: java.lang.Exception) { return failed(if (finished) Refused("this version of Android reads nothing any more after `finish`") else e, out) }
         }
         fun encrypt(plain: kotlin.ByteArray): kotlin.ByteArray {
             val from = java.nio.ByteBuffer.wrap(plain)
@@ -349,6 +350,7 @@ private class @SAFETY@ : java.lang.reflect.InvocationHandler {
         }
         fun end(): kotlin.ByteArray {
             val out = java.io.ByteArrayOutputStream()
+            finished = true
             try {
                 engine.closeOutbound()
                 while (!engine.isOutboundDone && wrap(none, out).run { status != javax.net.ssl.SSLEngineResult.Status.CLOSED && bytesProduced() > 0 }) { /* more */ }

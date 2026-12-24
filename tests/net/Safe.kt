@@ -15,7 +15,7 @@ fun main() {
                 "total" -> Safe.total(a[1].toLong(), a[2], a[3], a[4], a[5].toLong())
                 "threads" -> java.io.File("/proc/self/task").list()!!.size.toString()
                 "files" -> java.io.File("/proc/self/fd").list()!!.size.toString()
-                "tidy" -> { System.gc(); Runtime.getRuntime().let { it.totalMemory() - it.freeMemory() }.toString() }
+                "tidy" -> { repeat(3) { System.gc(); System.runFinalization() }; Runtime.getRuntime().let { it.totalMemory() - it.freeMemory() }.toString() }
                 else -> "?"
             }.toByteArray())
         } catch (e: CodiException) { "no " + hex(e.message!!.toByteArray()) }

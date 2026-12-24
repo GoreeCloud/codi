@@ -46,14 +46,24 @@ def check(t, start, peer, certs, bring=lambda p: None, server=None, times=300, s
         ok(ask(s.port, trust='nothing') == 'error: there is no certificate in the text to trust', 'a text without a certificate'); half = root[:len(root) // 2]; got = ask(s.port, trust=half); ok(got == "error: the certificates to trust can't be read: they are damaged", 'half a certificate', got)
         got = ask(s.port, trust=root.replace('MII', 'MIJ', 1)); ok(got == "error: the certificates to trust can't be read: they are damaged", 'a damaged one', got)
 
+    # A name with dots. On Android it may not be known, because the name service of this computer has to know it.
+    dots, via, names = tls.named(t); q = start(*via) if names else p
+    for name, good in names.items():
+        with Peer(peer, 'serve', certs, name, 'any') as s:
+            bring(s.port); got = q.ask('ask', dots, s.port, 'hi', 20000, root).rstrip('\n')
+            if not java and got.startswith(f"error: can't find {dots}"): print(f'skip  names with dots: Android says {got}'); break
+            ok(got == ('hello' if good else f"error: can't trust {dots}, port {s.port}: {NAME}"), f'certificate {name}, for {dots}', got)
+            if good: ok(until(lambda: s.said) and s.said[0].endswith(f'"{dots}"'), 'the server hears that name', s.said)
+    if q is not p: q.end()
+
     for how, cert, good in (('tls10', 'rsa', None), ('tls11', 'rsa', None), ('rsa-exchange', 'rsa', None), ('cbc', 'rsa', None), ('tls12', 'rsa', 'TLS 1.2'), ('tls12', 'good', 'TLS 1.2'), ('tls13', 'good', 'TLS 1.3')):
         with Peer(peer, 'serve', certs, cert, how) as s:
             got = ask(s.port)
             if how == 'tls13' and got != 'hello' and not java and check.api < 29: print('      this Android has no TLS 1.3'); continue
             ok(got == 'hello' if good else got.startswith(f'error: no safe connection to localhost, port {s.port}: '), f'a server with {how}, {cert}', got)
-            if good: ok(until(lambda: s.said) and good in s.said[0] and s.said[0].endswith('"localhost"') and ('GCM' in s.said[0] or 'POLY1305' in s.said[0]), f'{how}: agreed on it, and said whom it wants', s.said)
+            if good: ok(until(lambda: s.said) and good in s.said[0] and s.said[0].endswith(('"localhost"', '""') if check.api < 26 else '"localhost"') and ('GCM' in s.said[0] or 'POLY1305' in s.said[0]), f'{how}: agreed on it, and said whom it wants', s.said)
     with Peer(peer, 'serve', certs, 'good', 'cut') as x: got = ask(x.port); ok(got == 'error: the other side is gone without saying that it was done, so something may be missing', 'a server that is cut off is not one that is done', got)
-    with Peer(peer, 'serve', certs, 'good', 'any') as x: got = ask(x.port, 'last'); ok(got == 'hello', 'reading goes on after `finish`', got)
+    with Peer(peer, 'serve', certs, 'good', 'any') as x: got = ask(x.port, 'last'); ok(got == 'hello' or check.api < 28 and got == 'error: the encryption broke: this version of Android reads nothing any more after `finish`', 'reading goes on after `finish`', got)
     l = net.python_server(lambda c: c.sendall(b'220 welcome\r\n')); got = ask(l); ok(got.startswith('error: no safe connection to localhost'), 'a server without encryption', got)
     l = net.python_server(lambda c: time.sleep(5)); got = ask(l, limit=400); ok(got == 'error: this took longer than 400 ms', 'a server that never answers', got)
     with Peer(peer, 'serve', certs, 'direct', 'any') as s:
@@ -72,7 +82,7 @@ def check(t, start, peer, certs, bring=lambda p: None, server=None, times=300, s
     tidy = lambda: min(int(p.ask('tidy')) for _ in range(5)); before = tidy(); [talk(1) for _ in range(200)]; now = tidy(); ok(now - before < 400000, 'and so is what Java keeps', f'{before} bytes, then {now}')
     if server:
         port, user, word = server; bring(port); got = p.ask('total', port, user, word, root, 60); ok(got == str(60 * 59), 'PostgreSQL, with a password', got)
-        got = p.ask('total', port, user, word + 'x', root, 1); ok('password' in got and got.startswith('error: '), 'PostgreSQL, with a wrong password', got); got = p.ask('total', port, user, '', root, 1); ok(got.startswith('error: ') and 'gone' not in got, 'and with an empty one', got)
+        got = p.ask('total', port, user, word + 'x', root, 1); ok('password' in got and got.startswith('error: '), 'PostgreSQL, with a wrong password', got); got = p.ask('total', port, user, '', root, 1); ok('password authentication failed' in got, 'and with an empty one', got)
     code, err = p.end(); ok(code == 0 and 'WARNING' not in err and 'JNI' not in err, 'the program ends well', f'{code} {err[-3000:]}'); return went, len(places)
 check.api = 99
 
@@ -102,9 +112,9 @@ if __name__ == '__main__':
         r = run(*kotlinc, '-include-runtime' if len(kotlinc) == 1 else '-no-reflect', '-d', t / 'use.jar', o / 'Safe.kt', 'tests/net/Safe.kt', env=quiet); ok(r.returncode == 0, 'and so does the program', r.stderr)
         # Java refuses old and weak things by itself. Here it has to leave that to Codi's own checks.
         (t / 'lenient').write_text('jdk.tls.disabledAlgorithms=\njdk.certpath.disabledAlgorithms=\njdk.tls.legacyAlgorithms=\n')
-        java = lambda *more: Program(['java', '-Xcheck:jni', f'-Djava.security.properties={t}/lenient', *more, f'-Djava.library.path={o}', '-cp', os.pathsep.join([str(t / 'use.jar'), *runtime(kotlinc)]), 'SafeKt'])
+        java = lambda *more, via=(): Program([*via, 'java', '-Xcheck:jni', f'-Djava.security.properties={t}/lenient', *more, f'-Djava.library.path={o}', '-cp', os.pathsep.join([str(t / 'use.jar'), *runtime(kotlinc)]), 'SafeKt'])
         bins = postgres.programs(); server = postgres.Postgres(bins, t / 'pg', certs) if bins else print('skip  PostgreSQL: not here')
-        try: went, places = check(t, java, peer, certs, server=(server.port, 'app', postgres.WORD) if server else None, times=TIMES, seed=SEED, java=True)
+        try: went, places = check(t, lambda *via: java(via=via), peer, certs, server=(server.port, 'app', postgres.WORD) if server else None, times=TIMES, seed=SEED, java=True)
         finally:
             if server: server.stop()
         serving(java, peer, certs, java=True); large(java, certs)

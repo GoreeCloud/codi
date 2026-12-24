@@ -65,7 +65,7 @@ with tempfile.TemporaryDirectory() as t:
             needs = set(re.findall(r'NEEDED.*?(lib\S+\.so)', run(llvm / 'llvm-readelf', '-d', t / 's/jniLibs' / abi / 'libsafe.so').stdout)); ok(needs <= {'libc.so', 'libm.so', 'liblog.so', 'libdl.so'}, 'it needs no other libraries than one without encryption', needs)
             r = run(*kotlinc, '-include-runtime' if len(kotlinc) == 1 else '-no-reflect', '-jvm-target', '1.8', '-d', t / 's.jar', t / 's/Safe.kt', 'tests/net/Safe.kt'); ok(r.returncode == 0, 'its Kotlin program compiles', r)
             r = run(tools / 'd8', '--release', '--min-api', '24', '--output', t / 'sdex.jar', t / 's.jar', *runtime(kotlinc)); ok(r.returncode == 0, 'and becomes Android code', r); [run(adb, 'push', p, far + '/') for p in (t / 's/jniLibs' / abi / 'libsafe.so', t / 'sdex.jar')]
-            start = lambda: safety.Program([adb, 'shell', '-T', f'cd {far} && CLASSPATH={far}/sdex.jar LD_LIBRARY_PATH={far} exec app_process -Xcheck:jni -Djava.library.path={far}:/system/lib64 {far} SafeKt'])
+            start = lambda *via: safety.Program([adb, 'shell', '-T', f'cd {far} && CLASSPATH={far}/sdex.jar LD_LIBRARY_PATH={far} exec app_process -Xcheck:jni -Djava.library.path={far}:/system/lib64 {far} SafeKt'])
             def bring(port): run(adb, 'reverse', f'tcp:{port}', f'tcp:{port}')
             reach = lambda port: int(run(adb, 'forward', 'tcp:0', f'tcp:{port}').stdout)
             bins = postgres.programs(); server = postgres.Postgres(bins, q / 'pg', certs) if bins else print('skip  PostgreSQL: not here'); safety.check.api = api
