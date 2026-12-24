@@ -71,6 +71,12 @@ test "signatures" uses random {
         expect (try signatures.public_key(open.pem().split("\n").join("\r\n"))).pem() == open.pem()
     }
     for t in ["", "hello", "-----BEGIN PUBLIC KEY-----\n-----END PUBLIC KEY-----", "-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----", "-----END PUBLIC KEY-----\n-----BEGIN PUBLIC KEY-----"] { expect why_not(fn() = signatures.public_key(t)) != "it worked" and why_not(fn() = signatures.private_key(secret(t))) != "it worked" }
+    // About one signature in a hundred has a number that starts with zeros.
+    let k = try signatures.new_key(signatures.Kind.Es256)
+    for i in 0..1500 { expect k.public().check("{i}", try k.sign("{i}")) }
+    // Nothing may come after a key.
+    let whole = k.public().pem().split("\n").filter(fn(l) = not l.starts_with("-----")).join("")
+    for extra in ["\0", "x", try base64.decode(whole)] { expect why_not(fn() = signatures.public_key("-----BEGIN PUBLIC KEY-----{base64.encode((try base64.decode(whole)) + extra)}-----END PUBLIC KEY-----")) == "this is not a public key" }
     let zero = many("\0", 32)
     expect why_not(fn() = signatures.es256(zero, zero)) != "it worked" and why_not(fn() = signatures.es256("x", zero)) != "it worked" and why_not(fn() = signatures.ed25519("x")) != "it worked"
     expect why_not(fn() = signatures.rs256(many("x", 100), "\0")) != "it worked" and why_not(fn() = signatures.rs256(try random.bytes(128), "ooo")) != "it worked"

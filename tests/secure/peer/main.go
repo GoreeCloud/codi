@@ -109,7 +109,8 @@ func main() {
 		case "list":
 			u := func(b []byte) string { return url.EncodeToString(b) }
 			fmt.Println(string(must(json.Marshal(map[string]any{"keys": []map[string]any{
-				{"kid": "enc", "kty": "RSA", "use": "enc", "alg": "RSA-OAEP", "n": u(rs.N.Bytes()), "e": "AQAB"},
+				{"kid": "enc", "kty": "RSA", "use": "enc", "n": u(rs.N.Bytes()), "e": "AQAB"},
+				{"kid": "oaep", "kty": "RSA", "alg": "RSA-OAEP", "n": u(rs.N.Bytes()), "e": "AQAB"},
 				{"kid": "es256", "kty": "EC", "crv": "P-256", "use": "sig", "x": u(ec.X.FillBytes(make([]byte, 32))), "y": u(ec.Y.FillBytes(make([]byte, 32)))},
 				{"kid": "rs256", "kty": "RSA", "alg": "RS256", "use": "sig", "x5c": []string{"x"}, "n": u(rs.N.Bytes()), "e": "AQAB"},
 				{"kid": "ed25519", "kty": "OKP", "crv": "Ed25519", "x": u(ed.Public().(ed25519.PublicKey))},

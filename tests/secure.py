@@ -63,6 +63,7 @@ if __name__ == '__main__':
                     if other != k: got = codi.ask('token', keys, hexed(go.ask('token', k, other, hexed(json.dumps(good))))); ok(got == 'error: this token is signed with a key that is not known here', f'{k} in the name of {other}', got)
                 for i in range(AMOUNT):
                     b = list(tok); at = R.randrange(len(b)); b[at] = R.choice([x for x in 'ABCabc019-_.=+/ é"' if x != b[at]]); got = codi.ask('token', keys, hexed(''.join(b))); ok(got.startswith('error: '), 'a token with another letter', got)
+            for other in ('enc', 'oaep'): got = codi.ask('token', keys, hexed(go.ask('token', 'rs256', other, hexed(json.dumps(good))))); ok(got == 'error: this token is signed with a key that is not known here', 'a key that is not for signing', got)
             r = run(CODI, 'build', 'tests/secure/maker.codi', '-o', t / 'maker'); ok(r.returncode == 0, 'the program that makes tokens builds', r.stderr)
             for k in kinds:
                 r = run(t / 'maker', input=plain(private[k])); tok = r.stdout.decode().strip(); got = go.ask('open', public[k], tok).split('\t'); ok(json.loads(got[0]) == {'alg': {'es256': 'ES256', 'rs256': 'RS256', 'ed25519': 'EdDSA'}[k], 'typ': 'JWT', 'kid': 'k1'} and json.loads(got[1]) == {'iss': 'me', 'n': 5, 'name': 'grün "x"'}, f'{k}: Go opens a token from Codi', f'{got} {r.stderr}')
