@@ -94,6 +94,8 @@ static int ct_net_wait(int fd, short what, int also, int64_t until) {
   X(int, BIO_meth_set_ctrl, (void *, long (*)(void *, int, long, void *))) X(void *, BIO_new, (const void *)) X(void, BIO_set_data, (void *, void *)) X(void *, BIO_get_data, (void *)) X(void, BIO_set_init, (void *, int)) \
   X(void, BIO_set_flags, (void *, int)) X(void, BIO_clear_flags, (void *, int)) X(void *, BIO_new_mem_buf, (const void *, int)) X(int, BIO_free, (void *)) \
   X(void *, PEM_read_bio_X509, (void *, void **, int (*)(char *, int, int, void *), void *)) X(void *, PEM_read_bio_PrivateKey, (void *, void **, int (*)(char *, int, int, void *), void *)) \
+  X(int, RAND_bytes, (unsigned char *, int)) X(const void *, EVP_sha256, (void)) X(int, EVP_Digest, (const void *, size_t, unsigned char *, unsigned *, const void *, void *)) \
+  X(unsigned char *, HMAC, (const void *, const void *, int, const unsigned char *, size_t, unsigned char *, unsigned *)) X(int, PKCS5_PBKDF2_HMAC, (const char *, int, const unsigned char *, int, int, const void *, int, unsigned char *)) X(void, OPENSSL_cleanse, (void *, size_t)) \
   X(void, X509_free, (void *)) X(void, EVP_PKEY_free, (void *)) X(int, X509_STORE_add_cert, (void *, void *)) X(int, X509_STORE_set_flags, (void *, unsigned long)) X(int, X509_VERIFY_PARAM_set1_ip_asc, (void *, const char *)) \
   X(const char *, X509_verify_cert_error_string, (long)) X(void, ERR_clear_error, (void)) X(unsigned long, ERR_get_error, (void)) X(const char *, ERR_reason_error_string, (unsigned long))
 #define CT_ONE(ret, name, args) ret (*name) args;
@@ -361,7 +363,7 @@ static ty_FT rt_read(int64_t id, int64_t most) {
   return r;
 }
 #endif
-#ifdef CT_USE_rt_line
+#if defined(CT_USE_rt_line) || defined(CT_USE_rt_message)
 /* What came in too early belongs to the connection, and not to whoever reads from it at the moment. */
 static void *ct_alloc_apart(int64_t n) {
 #ifdef CT_POOLS
@@ -370,6 +372,38 @@ static void *ct_alloc_apart(int64_t n) {
   return ct_alloc(n);
 #endif
 }
+/* Room for at least `n` more bytes behind what is held. */
+#ifndef __wasm__
+static void ct_make_room(ct_sock *s, int64_t n) {
+  if (s->at) { memmove(s->held, s->held + s->at, (size_t)s->len); s->at = 0; }
+  if (s->cap - s->len < n) { int64_t cap = s->cap ? s->cap * 2 : 8192; while (cap - s->len < n) cap *= 2; char *b = ct_alloc_apart(cap); if (s->len) memcpy(b, s->held, (size_t)s->len); ct_free(s->held); s->held = b; s->cap = cap; }
+}
+#endif
+#endif
+#ifdef CT_USE_rt_message
+/* One whole message of PostgreSQL: a letter, a length of four bytes that counts itself, and the rest. */
+static ty_FT rt_message(int64_t id, int64_t most) {
+  ty_FT r = { 0 };
+#ifdef __wasm__
+  (void)id; (void)most; r.e = ct_fail(CT_NO_NET);
+#else
+  ct_sock *s = ct_sock_of(id); if (!s) { r.e = ct_fail(CT_CLOSED); return r; } if (!ct_take(s, 1)) { r.e = ct_fail(CT_READ_TWICE); return r; }
+  for (int64_t whole = 5;;) {
+    if (s->len >= 5) {
+      const unsigned char *p = (const unsigned char *)s->held + s->at; int64_t n = (int64_t)p[1] << 24 | p[2] << 16 | p[3] << 8 | p[4]; if (n < 4 || n >= most) { r.e = ct_fail(n < 4 ? CT_T("this is not a message from PostgreSQL") : CT_T("a message from the database is too large")); break; } whole = n + 1;
+      if (s->len >= whole) { r.v = ct_copy_text((const char *)p, whole); s->at += whole; s->len -= whole; if (!s->len) { s->at = 0; if (s->cap > 1 << 20) { ct_free(s->held); s->held = NULL; s->cap = 0; } } break; }
+    }
+    ct_make_room(s, whole - s->len < 4096 ? 4096 : whole - s->len); int64_t n = ct_fetch((int)(id % CT_SOCKS), s->held + s->len, s->cap - s->len);
+    if (n < 0) { r.e = ct_net_error(n); break; }
+    if (!n) { r.e = ct_fail(CT_T("the other side ended the connection")); break; }
+    s->len += n;
+  }
+  ct_give(s, 1);
+#endif
+  return r;
+}
+#endif
+#ifdef CT_USE_rt_line
 /* One line without its end, or an empty list when there are no more. */
 static ty_FLT rt_line(int64_t id, int64_t most, bool strict) {
   ty_FLT r = { 0 };
@@ -386,9 +420,7 @@ static ty_FLT rt_line(int64_t id, int64_t most, bool strict) {
     }
     /* Room for the two characters at the end. */
     seen = s->len; if (seen > most + 1 || seen - 1 > most) { large:; ct_text m = ct_number(most), w[3] = { CT_T("a line is longer than "), m, CT_T(" bytes") }; r.e = ct_fail(ct_cat(3, w)); drop_T(&m); break; }
-    if (s->at) { memmove(s->held, s->held + s->at, (size_t)s->len); s->at = 0; }
-    if (s->cap - s->len < 4096) { int64_t cap = s->cap ? s->cap * 2 : 8192; char *b = ct_alloc_apart(cap); if (s->len) memcpy(b, s->held, (size_t)s->len); ct_free(s->held); s->held = b; s->cap = cap; }
-    int64_t n = ct_fetch((int)(id % CT_SOCKS), s->held + s->len, s->cap - s->len);
+    ct_make_room(s, 4096); int64_t n = ct_fetch((int)(id % CT_SOCKS), s->held + s->len, s->cap - s->len);
     if (n < 0) { r.e = ct_net_error(n); break; }
     if (!n) { if (s->len) r.e = ct_fail(CT_T("the connection ended in the middle of a line")); break; }
     s->len += n;
@@ -427,6 +459,8 @@ static ty_FN rt_protect(int64_t id, ct_text host, int64_t port, ty_LT trust) {
   (void)id; (void)host; (void)port; (void)trust; r.e = ct_fail(CT_NO_NET);
 #else
   ct_sock *s = ct_sock_of(id); if (!s) { r.e = ct_fail(CT_CLOSED); return r; } if ((r.e = ct_ssl_ready())) return r;
+  /* What came in before the encryption could be from anybody, and must not be taken for something that came through it. */
+  if (s->tls || s->len) { r.e = ct_fail(CT_T("this connection can't be encrypted any more")); return r; }
   void *ctx = ct_ssl_system, *own = NULL; char name[256]; unsigned char address[16]; int64_t n = host.len; memcpy(name, host.p, (size_t)n); if (n > 1 && name[n - 1] == '.') n--; name[n] = 0;
   bool number = inet_pton(AF_INET, name, address) == 1 || inet_pton(AF_INET6, name, address) == 1;
   if (trust.len) {

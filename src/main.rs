@@ -23,7 +23,7 @@ const HELP: &str = concat!("Codi ", env!("CARGO_PKG_VERSION"), " (stage-0 bootst
 Set CODI_CC to choose the C compiler (default: cc; web needs clang). Android needs Google's NDK.");
 
 /// Standard modules, brought in with `use`.
-const STD: &[(&str, &str)] = &[("std.files", include_str!("../std/files.codi")), ("std.json", include_str!("../std/json.codi")), ("std.tasks", include_str!("../std/tasks.codi")), ("std.net", include_str!("../std/net.codi")), ("std.http", include_str!("../std/http.codi")), ("std.sql", include_str!("../std/sql.codi")), ("std.sqlite", include_str!("../std/sqlite.codi"))];
+const STD: &[(&str, &str)] = &[("std.files", include_str!("../std/files.codi")), ("std.json", include_str!("../std/json.codi")), ("std.tasks", include_str!("../std/tasks.codi")), ("std.net", include_str!("../std/net.codi")), ("std.http", include_str!("../std/http.codi")), ("std.sql", include_str!("../std/sql.codi")), ("std.sqlite", include_str!("../std/sqlite.codi")), ("std.postgres", include_str!("../std/postgres.codi"))];
 /// SHA-256 from HACL*, unmodified. See third_party/README.md.
 macro_rules! hacl { ($($f:literal),*) => { &[$(($f, include_str!(concat!("../third_party/hacl/", $f)))),*] } }
 const HACL: &[(&str, &str)] = hacl!("Hacl_Hash_SHA2.c", "Hacl_Hash_SHA2.h", "Hacl_Streaming_Types.h", "python_hacl_namespaces.h", "internal/Hacl_Hash_SHA2.h", "internal/Hacl_Streaming_Types.h",

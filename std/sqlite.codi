@@ -61,6 +61,7 @@ fn answer[T](st: Int, values: List[sql.Value], work: fn(Int) -> T!) -> T! {
     for i in 0..values.len {
         match values[i] {
             Null => try rt_db_give(st, i, 0, 0, 0.0, "")
+            Bool(v) => try rt_db_give(st, i, 1, if v { 1 } else { 0 }, 0.0, "")
             Int(v) => try rt_db_give(st, i, 1, v, 0.0, "")
             Float(v) => try rt_db_give(st, i, 2, 0, v, "")
             Text(v) => try rt_db_give(st, i, 3, 0, 0.0, v)

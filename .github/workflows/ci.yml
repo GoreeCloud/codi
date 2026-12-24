@@ -17,7 +17,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y clang lld
+      - run: sudo apt-get update && sudo apt-get install -y clang lld postgresql
       - run: cargo build --release --locked
       # The Python version that the Codi file tool is compared with, at a fixed revision.
       - uses: actions/checkout@v4

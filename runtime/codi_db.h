@@ -106,16 +106,9 @@ enum { CT_SQL_PRAGMA = 19, CT_SQL_TRANSACTION = 22, CT_SQL_ATTACH = 24, CT_SQL_D
 #define CT_DBS 256
 typedef struct { void *h; int64_t id, change, wait, since; pthread_mutex_t lock; pthread_cond_t free; pthread_t owner; int depth, wrote; int64_t came, left, took; } ct_db;
 static ct_db ct_dbs[CT_DBS]; static pthread_mutex_t ct_db_lock = PTHREAD_MUTEX_INITIALIZER; static int64_t ct_db_count, ct_db_changes;
-/* What this thread has in hand, the latest first: databases, changes and questions. A task that crashes puts all of it back. */
-typedef struct ct_hold { struct ct_hold *below; void (*back)(struct ct_hold *); ct_db *db; void *s; int64_t before; } ct_hold;
-static CT_LOCAL ct_hold *ct_holds;
 /* `ct_db_own` is set while the runtime itself speaks to SQLite, which may do more than a program, and `ct_db_runs` while a
    question is answered, because VACUUM begins and ends a change of its own. `ct_db_no` says what a program may not. */
 static CT_LOCAL bool ct_db_own, ct_db_runs; static CT_LOCAL const char *ct_db_no;
-static void ct_put_all(ct_hold *mark) { while (ct_holds && ct_holds != mark) { ct_hold *h = ct_holds; ct_holds = h->below; h->back(h); free(h); } }
-static ct_hold *ct_take_hold(void (*back)(ct_hold *), ct_db *db, void *s) { ct_hold *h = malloc(sizeof *h); if (!h) ct_trap("out of memory", 0); *h = (ct_hold){ ct_holds, back, db, s, 0 }; ct_holds = h; return h; }
-/* Puts back one thing. It is the latest one, unless a program did something odd with a value that it kept. */
-static void ct_put_back(ct_hold *h) { for (ct_hold **p = &ct_holds; *p; p = &(*p)->below) if (*p == h) { *p = h->below; h->back(h); free(h); return; } }
 
 static pthread_once_t ct_sql_once = PTHREAD_ONCE_INIT; static const char *ct_sql_why = "this system has no SQLite, which `std.sqlite` needs";
 static void ct_sql_load(void) {
@@ -155,13 +148,6 @@ static ct_text *ct_sql_says(ct_db *db, int code, const char *sql, int64_t len) {
   ct_text p[5] = { why, CT_T(", in `"), { sql, n, 0 }, cut ? CT_T("...") : CT_T(""), CT_T("`") }; return ct_fail(ct_cat(5, p));
 }
 
-#ifdef __APPLE__
-#define CT_DB_CLOCK CLOCK_REALTIME
-static void ct_db_bell(pthread_cond_t *c) { pthread_cond_init(c, NULL); }
-#else
-#define CT_DB_CLOCK CLOCK_MONOTONIC
-static void ct_db_bell(pthread_cond_t *c) { pthread_condattr_t a; pthread_condattr_init(&a); pthread_condattr_setclock(&a, CLOCK_MONOTONIC); pthread_cond_init(c, &a); pthread_condattr_destroy(&a); }
-#endif
 static ct_db *ct_db_of(int64_t id) { ct_db *db = &ct_dbs[(uint64_t)id % CT_DBS]; return id > 0 && __atomic_load_n(&db->id, __ATOMIC_ACQUIRE) == id ? db : NULL; }
 static int64_t ct_now_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * INT64_C(1000000000) + t.tv_nsec; }
 static void ct_db_leave(ct_db *db) {
@@ -183,7 +169,7 @@ static ct_db *ct_db_enter(int64_t id, int64_t change, int64_t wait, bool *took, 
     int64_t start = ct_clock(); pthread_mutex_lock(&db->lock);
     while (db->depth && !pthread_equal(db->owner, pthread_self())) {
       bool wanted = ct_wanted(); if (!wanted || ct_clock() - start >= wait) { pthread_mutex_unlock(&db->lock); *e = ct_fail(wanted ? CT_T("the database is busy: another task has used it for too long") : CT_UNWANTED); return NULL; }
-      struct timespec t; clock_gettime(CT_DB_CLOCK, &t); t.tv_nsec += 10000000; if (t.tv_nsec >= 1000000000) { t.tv_nsec -= 1000000000; t.tv_sec++; }
+      struct timespec t; clock_gettime(CT_BELL_CLOCK, &t); t.tv_nsec += 10000000; if (t.tv_nsec >= 1000000000) { t.tv_nsec -= 1000000000; t.tv_sec++; }
       pthread_cond_timedwait(&db->free, &db->lock, &t);
     }
     db->owner = pthread_self(); bool first = !db->depth++; *took = true; pthread_mutex_unlock(&db->lock); if (first) ct_db_courtesy(db);
@@ -198,11 +184,11 @@ static int ct_db_tell(ct_db *db, const char *sql) {
   ct_db_own = own; return r;
 }
 
-static void ct_db_back(ct_hold *h) { ct_db *db = h->db; void *s = db->h; __atomic_store_n(&db->id, 0, __ATOMIC_RELEASE); ct_sql.close_v2(s); pthread_mutex_lock(&ct_db_lock); db->h = NULL; pthread_mutex_unlock(&ct_db_lock); }
+static void ct_db_back(ct_hold *h) { ct_db *db = h->on; void *s = db->h; __atomic_store_n(&db->id, 0, __ATOMIC_RELEASE); ct_sql.close_v2(s); pthread_mutex_lock(&ct_db_lock); db->h = NULL; pthread_mutex_unlock(&ct_db_lock); }
 static ct_db *ct_db_room(void) {
   ct_db *db = NULL; pthread_mutex_lock(&ct_db_lock);
   for (int i = 0; i < CT_DBS && !db; i++) if (!ct_dbs[i].h) {
-    db = &ct_dbs[i]; if (!db->since) { pthread_mutex_init(&db->lock, NULL); ct_db_bell(&db->free); }
+    db = &ct_dbs[i]; if (!db->since) { pthread_mutex_init(&db->lock, NULL); ct_new_bell(&db->free); }
     db->h = (void *)1; db->since = 1; db->depth = 0; db->change = 0; db->wait = 5000; db->took = 0;
   }
   pthread_mutex_unlock(&ct_db_lock); return db;
@@ -244,11 +230,11 @@ static ty_FI rt_db_read(ct_text path) { return ct_db_open(path, 0); }
 static ty_FI rt_db_memory(void) { return ct_db_open(CT_T(""), 2); }
 #endif
 #ifdef CT_USE_rt_db_close
-static bool rt_db_close(int64_t id) { ct_db *db = ct_db_of(id); for (ct_hold *h = ct_holds; db && h; h = h->below) if (h->db == db && h->back == ct_db_back) { ct_put_back(h); return true; } return false; }
+static bool rt_db_close(int64_t id) { ct_db *db = ct_db_of(id); for (ct_hold *h = ct_holds; db && h; h = h->below) if (h->on == db && h->back == ct_db_back) { ct_put_back(h); return true; } return false; }
 #endif
 
 /* ---- questions ---- */
-static void ct_ask_back(ct_hold *h) { ct_sql.finalize(h->s); if (h->before >= 0) ct_db_leave(h->db); }
+static void ct_ask_back(ct_hold *h) { ct_sql.finalize(h->with); if (h->n >= 0) ct_db_leave(h->on); }
 /* What is left after the first statement: only space and comments, or something more. */
 static bool ct_more(const char *p, const char *end) {
   for (; p < end; p++) {
@@ -270,7 +256,7 @@ static ty_FI rt_db_start(int64_t id, int64_t change, int64_t wait, ct_text sql, 
   if (!r.e && ct_more(rest, end)) r.e = ct_fail(CT_T("only one statement at a time; put several that belong together into `db.change`"));
   if (!r.e && ct_sql.bind_parameter_count(s) != values) r.e = ct_fail(CT_T("write values as `{value}`, without quotes around them, and not as `?` or `:name`"));
   if (r.e) { ct_sql.finalize(s); if (took) ct_db_leave(db); return r; }
-  ct_hold *h = ct_take_hold(ct_ask_back, db, s); h->before = took ? (int64_t)(uint32_t)ct_sql.total_changes(db->h) : -1 - (int64_t)(uint32_t)ct_sql.total_changes(db->h); r.v = (int64_t)(intptr_t)h; return r;
+  ct_hold *h = ct_take_hold(ct_ask_back, db, s); h->n = took ? (int64_t)(uint32_t)ct_sql.total_changes(db->h) : -1 - (int64_t)(uint32_t)ct_sql.total_changes(db->h); r.v = (int64_t)(intptr_t)h; return r;
 }
 #endif
 #define CT_ASKED(st) ((ct_hold *)(intptr_t)(st))
@@ -293,39 +279,39 @@ static ty_FN rt_db_give(int64_t st, int64_t at, int64_t kind, int64_t i, double 
   if (kind == 3 && !ct_is_utf8(t.p, t.len)) { r.e = ct_fail(CT_T("this text is not UTF-8, or has a zero byte in it; hand it over with `sql.bytes`")); return r; }
   /* Not a number has no place in a database, which would quietly make it into nothing. */
   if (kind == 2 && f != f) { r.e = ct_fail(CT_T("a database can't hold NaN")); return r; }
-  switch (kind) { case 1: code = ct_sql.bind_int64(h->s, n, i); break; case 2: code = ct_sql.bind_double(h->s, n, f); break; case 3: code = ct_sql.bind_text(h->s, n, t.len ? t.p : "", (int)t.len, CT_SQL_COPY); break; case 4: code = ct_sql.bind_blob(h->s, n, t.len ? t.p : "", (int)t.len, CT_SQL_COPY); break; default: code = ct_sql.bind_null(h->s, n); }
-  if (code) r.e = ct_sql_says(h->db, code, NULL, 0); return r;
+  switch (kind) { case 1: code = ct_sql.bind_int64(h->with, n, i); break; case 2: code = ct_sql.bind_double(h->with, n, f); break; case 3: code = ct_sql.bind_text(h->with, n, t.len ? t.p : "", (int)t.len, CT_SQL_COPY); break; case 4: code = ct_sql.bind_blob(h->with, n, t.len ? t.p : "", (int)t.len, CT_SQL_COPY); break; default: code = ct_sql.bind_null(h->with, n); }
+  if (code) r.e = ct_sql_says(h->on, code, NULL, 0); return r;
 }
 #endif
 #ifdef CT_USE_rt_db_step
 static ty_FB rt_db_step(int64_t st) {
   ty_FB r = { 0 }; ct_hold *h = CT_ASKED(st); if (!ct_wanted()) { r.e = ct_fail(CT_UNWANTED); return r; }
-  void *m = ct_sql.db_mutex(h->db->h); ct_db_no = NULL; ct_sql.mutex_enter(m); ct_db_runs = true; int code = ct_sql.step(h->s); ct_db_runs = false; if (code == CT_SQL_ROW) r.v = true; else if (code != CT_SQL_DONE) r.e = ct_sql_says(h->db, code, NULL, 0); ct_sql.mutex_leave(m); return r;
+  void *m = ct_sql.db_mutex(((ct_db *)h->on)->h); ct_db_no = NULL; ct_sql.mutex_enter(m); ct_db_runs = true; int code = ct_sql.step(h->with); ct_db_runs = false; if (code == CT_SQL_ROW) r.v = true; else if (code != CT_SQL_DONE) r.e = ct_sql_says(h->on, code, NULL, 0); ct_sql.mutex_leave(m); return r;
 }
 #endif
 #ifdef CT_USE_rt_db_names
-static ty_LT rt_db_names(int64_t st) { ty_LT r = { 0 }; void *s = CT_ASKED(st)->s; int n = ct_sql.column_count(s); for (int i = 0; i < n; i++) { const char *c = ct_sql.column_name(s, i); if (!c) ct_trap("out of memory", 0); push_LT(&r, ct_copy_text(c, (int64_t)strlen(c))); } return r; }
+static ty_LT rt_db_names(int64_t st) { ty_LT r = { 0 }; void *s = CT_ASKED(st)->with; int n = ct_sql.column_count(s); for (int i = 0; i < n; i++) { const char *c = ct_sql.column_name(s, i); if (!c) ct_trap("out of memory", 0); push_LT(&r, ct_copy_text(c, (int64_t)strlen(c))); } return r; }
 #endif
 #ifdef CT_USE_rt_db_kind
-static int64_t rt_db_kind(int64_t st, int64_t at) { static const int kinds[] = { 0, 1, 2, 3, 4, 0 }; return kinds[ct_sql.column_type(CT_ASKED(st)->s, (int)at)]; }
+static int64_t rt_db_kind(int64_t st, int64_t at) { static const int kinds[] = { 0, 1, 2, 3, 4, 0 }; return kinds[ct_sql.column_type(CT_ASKED(st)->with, (int)at)]; }
 #endif
 #ifdef CT_USE_rt_db_int
-static int64_t rt_db_int(int64_t st, int64_t at) { return ct_sql.column_int64(CT_ASKED(st)->s, (int)at); }
+static int64_t rt_db_int(int64_t st, int64_t at) { return ct_sql.column_int64(CT_ASKED(st)->with, (int)at); }
 #endif
 #ifdef CT_USE_rt_db_float
-static double rt_db_float(int64_t st, int64_t at) { return ct_sql.column_double(CT_ASKED(st)->s, (int)at); }
+static double rt_db_float(int64_t st, int64_t at) { return ct_sql.column_double(CT_ASKED(st)->with, (int)at); }
 #endif
 #ifdef CT_USE_rt_db_text
 static ct_text rt_db_text(int64_t st, int64_t at) {
-  void *s = CT_ASKED(st)->s; const void *p = ct_sql.column_type(s, (int)at) == 3 ? (const void *)ct_sql.column_text(s, (int)at) : ct_sql.column_blob(s, (int)at); int n = ct_sql.column_bytes(s, (int)at);
+  void *s = CT_ASKED(st)->with; const void *p = ct_sql.column_type(s, (int)at) == 3 ? (const void *)ct_sql.column_text(s, (int)at) : ct_sql.column_blob(s, (int)at); int n = ct_sql.column_bytes(s, (int)at);
   if (!p && n) ct_trap("out of memory", 0); return n ? ct_copy_text(p, n) : CT_T("");
 }
 #endif
 #ifdef CT_USE_rt_db_done
 /* How many rows it changed, or with `last` the number of the row that was added last. */
 static int64_t rt_db_done(int64_t st, bool last) {
-  ct_hold *h = CT_ASKED(st); uint32_t before = (uint32_t)(h->before >= 0 ? h->before : -1 - h->before);
-  return last ? ct_sql.last_insert_rowid(h->db->h) : (uint32_t)ct_sql.total_changes(h->db->h) == before ? 0 : ct_sql.changes(h->db->h);
+  ct_hold *h = CT_ASKED(st); uint32_t before = (uint32_t)(h->n >= 0 ? h->n : -1 - h->n);
+  return last ? ct_sql.last_insert_rowid(((ct_db *)h->on)->h) : (uint32_t)ct_sql.total_changes(((ct_db *)h->on)->h) == before ? 0 : ct_sql.changes(((ct_db *)h->on)->h);
 }
 #endif
 #ifdef CT_USE_rt_db_end
@@ -348,7 +334,7 @@ static ty_FN rt_db_script(int64_t id, int64_t change, int64_t wait, ct_text sql)
 /* ---- changes ---- */
 #ifdef CT_USE_rt_db_begin
 static void ct_change_back(ct_hold *h) {
-  ct_db *db = h->db; __atomic_store_n(&db->change, 0, __ATOMIC_RELEASE);
+  ct_db *db = h->on; __atomic_store_n(&db->change, 0, __ATOMIC_RELEASE);
   /* Nobody may cut this short, and it can't be: undoing needs nothing that could be missing. */
   if (!ct_sql.get_autocommit(db->h)) { ct_sql.progress_handler(db->h, 0, NULL, NULL); ct_db_tell(db, "ROLLBACK"); ct_sql.progress_handler(db->h, 2000, ct_db_go_on, db); }
   ct_db_leave(db);
@@ -359,11 +345,11 @@ static ty_FI rt_db_begin(int64_t id, int64_t change, int64_t wait) {
   ct_db_no = NULL; int code = ct_db_tell(db, "BEGIN IMMEDIATE"); if (code) { r.e = ct_sql_says(db, code, NULL, 0); ct_db_leave(db); return r; }
   r.v = __atomic_add_fetch(&ct_db_changes, 1, __ATOMIC_RELAXED); __atomic_store_n(&db->change, r.v, __ATOMIC_RELEASE); ct_take_hold(ct_change_back, db, NULL); return r;
 }
-static ct_hold *ct_change_of(int64_t id, int64_t change) { ct_db *db = ct_db_of(id); if (db && db->change == change) for (ct_hold *h = ct_holds; h; h = h->below) if (h->db == db && h->back == ct_change_back) return h; return NULL; }
+static ct_hold *ct_change_of(int64_t id, int64_t change) { ct_db *db = ct_db_of(id); if (db && db->change == change) for (ct_hold *h = ct_holds; h; h = h->below) if (h->on == db && h->back == ct_change_back) return h; return NULL; }
 #endif
 #ifdef CT_USE_rt_db_commit
 static ty_FN rt_db_commit(int64_t id, int64_t change) {
-  ty_FN r = { 0 }; ct_hold *h = ct_change_of(id, change); if (!h) { r.e = ct_fail(CT_T("this change is over")); return r; } ct_db *db = h->db;
+  ty_FN r = { 0 }; ct_hold *h = ct_change_of(id, change); if (!h) { r.e = ct_fail(CT_T("this change is over")); return r; } ct_db *db = h->on;
   if (ct_sql.get_autocommit(db->h)) r.e = ct_fail(CT_T("this change was given up after an earlier error"));
   else if (!ct_wanted()) r.e = ct_fail(CT_UNWANTED);
   else { int code = ct_db_tell(db, "COMMIT"); if (code) r.e = ct_sql_says(db, code, NULL, 0); }

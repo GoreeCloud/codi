@@ -1,0 +1,39 @@
+// A web server with a database, for `tests/postgres.py`. Some requests crash in the middle of a change.
+// Arguments: port of the database, the name of its server, a file with certificates to trust or "", and how many connections.
+use std.http
+use std.net
+use std.postgres
+use std.tasks
+
+fn answer(db: postgres.Database, r: http.Request) -> http.Response! uses clock {
+    let n = try r.param("n").otherwise("0").parse_int()
+    if r.path == "/buy" or r.path == "/crash" or r.path == "/fail" {
+        let id = try db.change(fn(t) -> Int! {
+            let a = try t.run("update stock set count = count - 1")
+            // Another task of the same change, and a question that is not finished when the crash comes.
+            let b = try tasks.both(fn() = t.first("insert into orders (who) values ({r.body}) returning id"), fn() = t.rows("select count from stock"))
+            try t.each("select id from orders order by id desc limit 3", fn(row) -> ! { if r.path == "/crash" { let c = 1 / n } })
+            if r.path == "/fail" { fail "changed my mind" }
+            return try (try b.first.or_fail("no order")).int("id")
+        })
+        return http.plain("{id}")
+    }
+    if r.path == "/sleep" { let a = try tasks.within(50, fn() = db.rows("select pg_sleep(5)")) }
+    let all = try (try db.first("select (select count(*) from orders) as orders, (select count from stock) as stock")).or_fail("empty")
+    return http.plain("{try all.int("orders")} {try all.int("stock")}")
+}
+fn main() -> ! uses io, fs.read, net, clock, env {
+    let a = args()
+    var to = postgres.at(a[1], "test", "app").with_password(secret("it's geheim"))
+    to.port = try a[0].parse_int()
+    to.most = try a[3].parse_int()
+    to.wait = 60000
+    if a[2] == "" { to.plain = true } else { to = to.trusting(try read_file(a[2])) }
+    try postgres.open(to, fn(db) -> ! {
+        let how = http.on(0)
+        try net.listen(how.place, fn(l) -> ! {
+            print("port {l.port}")
+            try http.serve_at(l, how, fn(r) = answer(db, r), fn(why) { print_error(why) })
+        })
+    })
+}

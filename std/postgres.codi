@@ -1,0 +1,568 @@
+// A PostgreSQL database, on this computer or another one. See docs/POSTGRES.md.
+use std.sql
+
+// Which database, and who asks. `plain` allows a connection without encryption. `most` is how many connections there are at the same
+// time, `wait` how many thousandths of a second a task waits for one, and `limit` how long it may take to make one.
+pub struct Server { pub host: Text, pub port: Int, pub database: Text, pub user: Text, pub plain: Bool, pub most: Int, pub wait: Int, pub limit: Int, password: List[Secret[Text]], trust: List[Text] }
+pub fn at(host: Text, database: Text, user: Text) -> Server = Server { host: host, port: 5432, database: database, user: user, plain: false, most: 8, wait: 5000, limit: 10000, password: [], trust: [] }
+// The password itself is never sent. Both sides prove to each other that they know it.
+pub fn Server.with_password(s: Server, password: Secret[Text]) -> Server {
+    var new = s
+    new.password = [password]
+    return new
+}
+// Trusts only these certificates, as with `net.to(...).trusting(...)`.
+pub fn Server.trusting(s: Server, certificates: Text) -> Server {
+    var new = s
+    new.trust = [certificates]
+    return new
+}
+
+// Several tasks can use a database at the same time, and each gets a connection of its own from the stock. In a change, `place` is
+// where its connection is, and `change` its number.
+pub struct Database { to: Server, stock: Int, place: Int, change: Int }
+// What a command did: how many rows it changed.
+pub struct Done { pub changed: Int }
+
+// Opens a database. It is there until `work` ends, and all connections are closed after that.
+pub fn open[T](to: Server, work: fn(Database) -> T!) -> T! uses net.connect {
+    if to.most < 1 or to.most > 100 { fail "a program can have 1 to 100 connections to a database, not {to.most}" }
+    if to.plain and to.trust.len > 0 { fail "a connection without encryption has no certificates to trust" }
+    for t in [to.host, to.database, to.user] { if t == "" or t.contains("\0") { fail "the name of a server, a database or a user is empty, or has a zero byte in it" } }
+    // The first connection is made now, so that a wrong password is noticed at the start.
+    let line = try ready_line(to, fn() = rt_connect(to.host, to.port))
+    let stock = rt_stock_new(to.most) catch why {
+        let closed = rt_close(line, false)
+        fail why
+    }
+    let place = try rt_stock_take(stock, 0)
+    let kept = rt_place_keep(place, line)
+    let given = rt_place_give(place, true)
+    let r = work(Database { to: to, stock: stock, place: 0, change: 0 }) catch why {
+        leave(stock)
+        fail why
+    }
+    leave(stock)
+    return r
+}
+fn leave(stock: Int) {
+    while true {
+        let line = rt_stock_idle(stock)
+        if line == 0 {
+            let ended = rt_stock_end(stock)
+            return
+        }
+        rt_send(line, message("X", "")) catch _ {}
+        let closed = rt_close(line, true)
+    }
+}
+// The same database, but tasks wait this many thousandths of a second for a connection.
+pub fn Database.waiting(db: Database, ms: Int) -> Database {
+    var new = db
+    new.to.wait = ms
+    return new
+}
+
+// Does one thing, and says how many rows it changed.
+pub fn Database.run(db: Database, q: sql.Query) -> Done! = Done { changed: changed_by((try db.ask(q, 0)).tag) }
+// All rows of an answer.
+pub fn Database.rows(db: Database, q: sql.Query) -> List[sql.Row]! = rows_of(try db.ask(q, 0))
+// The first row, if there is one.
+pub fn Database.first(db: Database, q: sql.Query) -> Option[sql.Row]! {
+    let rows = try rows_of(try db.ask(q, 1))
+    return if rows.len == 0 { Option.None } else { Option.Some(rows[0]) }
+}
+// Hands over one row after another, for answers that are too large to keep.
+pub fn Database.each(db: Database, q: sql.Query, work: fn(sql.Row) -> !) -> ! {
+    if db.change == 0 {
+        try db.attempts("begin isolation level repeatable read", 1, fn(t) = t.each(q, work))
+        return
+    }
+    // The answer stays on the server under a name and comes in parts. Between them, `work` can ask other questions.
+    let name = "codi_{rt_place_next()}\0"
+    var a = try db.inside(try question(q, name, PART))
+    let columns = a.columns
+    let through = fn() -> ! {
+        var part = try rows_of(a)
+        var more = a.more
+        while true {
+            for r in part { try work(r) }
+            if not more { return }
+            var next = try db.inside(message("E", name + rt_pack(PART, 4)) + message("S", ""))
+            next.columns = columns
+            part = try rows_of(next)
+            more = next.more
+        }
+    }
+    through() catch why {
+        let closed = db.inside(message("C", "P" + name) + message("S", "")) catch _ { fail why }
+        fail why
+    }
+    let closed = try db.inside(message("C", "P" + name) + message("S", ""))
+}
+const PART = 500
+
+// Everything in `work` happens, or nothing of it. It is undone if `work` fails or crashes, if the program is stopped, or if a connection
+// is lost. Use the database that `work` gets. If somebody else changed the same things at the same time, `work` is done again from the
+// start, so it should not do anything outside of the database.
+pub fn Database.change[T](db: Database, work: fn(Database) -> T!) -> T! = db.attempts("begin isolation level serializable", TRIES, work)
+const TRIES = 20
+// Brings the tables up to date. Each step is done once in the life of a database, in this order, and a table named `codi_upgrade`
+// remembers how many there were. New steps go at the end, and old ones are never changed. A step may hold several commands with `;`
+// between them. Either all missing steps happen, or none. Gives back how many there were.
+pub fn Database.upgrade(db: Database, steps: List[sql.Query]) -> Int! = db.attempts("begin isolation level read committed", 1, fn(t) -> Int! {
+    // Only one program at a time.
+    let turn = try t.run("select pg_advisory_xact_lock({TURN})")
+    let made = try t.run("create table if not exists codi_upgrade (done bigint not null)")
+    let had = try t.first("select done from codi_upgrade")
+    let done = match had { Some(r) => try r.int("done"), None => 0 }
+    if done > steps.len or done < 0 { fail "this database has had {done} steps, but this program only knows {steps.len}; a newer version has used it" }
+    for i in done..steps.len {
+        if steps[i].given().len > 0 { fail "step {i + 1} can't use values" }
+        let a = t.inside(try script(steps[i].text())) catch why { fail "step {i + 1}: {why}" }
+    }
+    let set = try t.run(if had == Option.None { sql.query("insert into codi_upgrade values ({steps.len})") } else { sql.query("update codi_upgrade set done = {steps.len}") })
+    return steps.len - done
+})
+const TURN = 4859191231
+
+// ---- how questions are asked ----
+
+// What came back. `columns` holds a name and a type for each, `raw` the rows as they came. `more`: there are more rows than were asked
+// for. `state` is "I" outside of a change, "T" inside of one, and "E" after an error in one. `trouble` is the error, if there was one.
+struct Answer { columns: List[Column], raw: List[Text], tag: Text, more: Bool, state: Text, trouble: Text, code: Text }
+struct Column { name: Text, kind: Int }
+// What is noted at a place: it is of no use any more, its change was given up, and it is worth another try.
+const BROKEN = 1
+const GIVEN_UP = 2
+const AGAIN = 4
+
+fn Database.ask(db: Database, q: sql.Query, most: Int) -> Answer! {
+    try allowed(q.text())
+    let out = try question(q, "\0", most)
+    if db.change != 0 { return db.inside(out) }
+    let place = try db.taken()
+    let a = answered(place, 0, db.to.wait, out) catch why {
+        let given = rt_place_give(place, false)
+        fail why
+    }
+    let given = rt_place_give(place, a.state == "I")
+    if a.trouble != "" { fail a.trouble }
+    return a
+}
+// In the middle of a change. After an error, PostgreSQL does nothing more in it.
+fn Database.inside(db: Database, out: Text) -> Answer! {
+    let a = try answered(db.place, db.change, db.to.wait, out)
+    if a.trouble != "" {
+        let noted = rt_place_mark(db.place, GIVEN_UP + (if worth_a_try(a.code) { AGAIN } else { 0 }))
+        fail a.trouble
+    }
+    if a.state != "T" {
+        let noted = rt_place_mark(db.place, BROKEN)
+        fail "a command ended the change that it was in; a change is made with `db.change`"
+    }
+    return a
+}
+// Somebody else changed the same at the same time, or waits for what this one has while having what this one waits for.
+fn worth_a_try(code: Text) -> Bool = code == "40001" or code == "40P01"
+fn Database.taken(db: Database) -> Int! {
+    let place = try rt_stock_take(db.stock, db.to.wait)
+    if rt_place_line(place) == 0 {
+        let line = ready_line(db.to, fn() = rt_dial(db.to.host, db.to.port)) catch why {
+            let given = rt_place_give(place, false)
+            fail why
+        }
+        let kept = rt_place_keep(place, line)
+    }
+    return place
+}
+fn answered(place: Int, change: Int, wait: Int, out: Text) -> Answer! {
+    try rt_place_enter(place, change, wait)
+    let noted = rt_place_mark(place, 0)
+    if noted & (BROKEN | GIVEN_UP) != 0 {
+        let left = rt_place_leave(place, true)
+        fail if noted & BROKEN != 0 { "the connection to the database is lost" } else { "this change was given up after an earlier error" }
+    }
+    let a = exchange(rt_place_line(place), out) catch why {
+        let left = rt_place_leave(place, false)
+        fail why
+    }
+    let left = rt_place_leave(place, true)
+    return a
+}
+fn exchange(line: Int, out: Text) -> Answer! {
+    try rt_send(line, out)
+    var a = Answer { columns: [], raw: [], tag: "", more: false, state: "", trouble: "", code: "" }
+    while true {
+        let m = try rt_message(line, MOST)
+        let kind = m.slice(0, 1)
+        if kind == "D" { a.raw.push(m) } else {
+            if kind == "Z" {
+                a.state = m.slice(5, m.len)
+                return a
+            }
+            if kind == "T" { a.columns = try columns_of(m) }
+            if kind == "C" and m.len > 5 { a.tag = m.slice(5, m.len - 1) }
+            if kind == "s" { a.more = true }
+            if kind == "I" and a.trouble == "" { a.trouble = "there is nothing to do in this question to the database" }
+            if kind == "E" and a.trouble == "" {
+                a.trouble = trouble_in(m)
+                a.code = field(m, "C")
+            }
+            // Files are copied in and out in another way, which is not here.
+            if kind == "G" { try rt_send(line, message("f", "`std.postgres` can't copy\0") + message("S", "")) }
+            if kind == "H" or kind == "W" { fail "`std.postgres` can't copy" }
+        }
+    }
+}
+const MOST = 1073741824
+
+fn Database.attempts[T](db: Database, begin: Text, tries: Int, work: fn(Database) -> T!) -> T! {
+    if db.change != 0 { fail "a change can't hold another one" }
+    var left = tries
+    while true {
+        let place = try db.taken()
+        let r = attempt(db, place, begin, work) catch why {
+            let noted = rt_place_mark(place, 0)
+            let given = rt_place_give(place, true)
+            left -= 1
+            if noted & AGAIN == 0 or left < 1 or not rt_wanted() { fail why }
+            // Not all at the same moment again.
+            try rt_dial_pause((try rt_nonce(1)).byte(0) % (4 * (tries - left)))
+            continue
+        }
+        let given = rt_place_give(place, true)
+        return r
+    }
+}
+fn attempt[T](db: Database, place: Int, begin: Text, work: fn(Database) -> T!) -> T! {
+    let b = try answered(place, 0, db.to.wait, try script(begin))
+    if b.trouble != "" { fail b.trouble }
+    let n = rt_place_begin(place)
+    let r = work(Database { to: db.to, stock: db.stock, place: place, change: n }) catch why {
+        undo(place, db.to.wait)
+        fail why
+    }
+    let noted = rt_place_mark(place, 0)
+    if noted & (BROKEN | GIVEN_UP) != 0 or not rt_wanted() {
+        undo(place, db.to.wait)
+        fail if not rt_wanted() { UNWANTED } else { if noted & BROKEN != 0 { "the connection to the database is lost" } else { "this change was given up after an earlier error" } }
+    }
+    let over = rt_place_begin(place)
+    let c = answered(place, 0, db.to.wait, try script("commit")) catch why { fail "{why}; it is not known whether this change was made" }
+    if c.trouble != "" {
+        if worth_a_try(c.code) { let again = rt_place_mark(place, AGAIN) }
+        fail c.trouble
+    }
+    if c.tag != "COMMIT" { fail "this change was given up after an earlier error" }
+    return r
+}
+const UNWANTED = "stopped, because the result is no longer needed"
+// If this can't be said any more, the connection is closed, and then PostgreSQL undoes it by itself.
+fn undo(place: Int, wait: Int) {
+    let over = rt_place_begin(place)
+    if rt_place_mark(place, 0) & BROKEN != 0 { return }
+    let marks = rt_place_clear(place)
+    let a = said_undo(place, wait) catch _ { "?" }
+    let noted = rt_place_mark(place, marks | (if a == "I" { 0 } else { BROKEN }))
+}
+fn said_undo(place: Int, wait: Int) -> Text! = (try answered(place, 0, wait, try script("rollback"))).state
+
+// These would end a change behind the back of `db.change`, or stay behind for whoever uses the connection next.
+fn allowed(text: Text) -> ! {
+    let word = first_word(text)
+    if ["begin", "start", "commit", "end", "rollback", "abort", "savepoint", "release", "prepare"].contains(word) { fail "a change is made with `db.change`, not with {word}" }
+    if ["reset", "discard", "listen", "unlisten", "deallocate", "declare", "copy"].contains(word) { fail "`std.postgres` can't do {word}" }
+    if word == "set" and not ["local", "constraints"].contains(first_word(after_word(text))) { fail "only `set local` works, inside a change, because others use the same connection later" }
+}
+fn after_word(text: Text) -> Text {
+    let t = without_comments(text)
+    return t.slice(first_word(t).len, t.len)
+}
+fn first_word(text: Text) -> Text {
+    let t = without_comments(text)
+    var n = 0
+    while n < t.len and is_letter(t.byte(n)) { n += 1 }
+    var out: List[Int] = []
+    for i in 0..n { out.push(t.byte(i) | 32) }
+    return rt_bytes(out)
+}
+fn is_letter(b: Int) -> Bool = (b >= 65 and b <= 90) or (b >= 97 and b <= 122)
+// Comments in front. In PostgreSQL, one can hold another.
+fn without_comments(text: Text) -> Text {
+    var at = 0
+    while at < text.len {
+        let b = text.byte(at)
+        let two = if at + 2 <= text.len { text.slice(at, at + 2) } else { "" }
+        if two == "--" {
+            while at < text.len and text.byte(at) != 10 { at += 1 }
+        } else {
+            if two == "/*" {
+                var deep = 1
+                at += 2
+                while at < text.len and deep > 0 {
+                    let next = if at + 2 <= text.len { text.slice(at, at + 2) } else { "" }
+                    if next == "/*" { deep += 1 }
+                    if next == "*/" { deep -= 1 }
+                    at += if next == "/*" or next == "*/" { 2 } else { 1 }
+                }
+            } else {
+                if b != 32 and (b < 9 or b > 13) and b != 59 and b != 40 { break }
+                at += 1
+            }
+        }
+    }
+    return text.slice(at, text.len)
+}
+
+// ---- messages ----
+
+fn message(kind: Text, body: Text) -> Text = kind + rt_pack(body.len + 4, 4) + body
+fn script(text: Text) -> Text! {
+    if text.contains("\0") { fail "a question to a database can't have a zero byte in it" }
+    return message("Q", text + "\0")
+}
+// Everything for one question, so that it takes only one way there and back.
+fn question(q: sql.Query, name: Text, most: Int) -> Text! {
+    let text = q.numbered()
+    let values = q.given()
+    if text.contains("\0") { fail "a question to a database can't have a zero byte in it" }
+    if values.len > 65535 { fail "a question to a database can have 65535 values at most, not {values.len}" }
+    var kinds: List[Text] = []
+    var forms: List[Text] = []
+    var given: List[Text] = []
+    for v in values {
+        let t = match v {
+            Null => ""
+            Bool(b) => if b { "t" } else { "f" }
+            Int(i) => "{i}"
+            Float(f) => float_text(f)
+            Text(t) => t
+            Bytes(b) => b
+        }
+        if t.len > 1000000000 { fail "this is too large for one value in a database" }
+        // Text goes without a type, so that it also fits where a date or something else is wanted. PostgreSQL checks it there.
+        kinds.push(rt_pack(match v { Bool(_) => 16, Bytes(_) => 17, Int(_) => 20, Float(_) => 701, _ => 0 }, 4))
+        forms.push(rt_pack(match v { Bytes(_) => 1, _ => 0 }, 2))
+        given.push(match v { Null => rt_pack(-1, 4), _ => rt_pack(t.len, 4) + t })
+    }
+    let count = rt_pack(values.len, 2)
+    return message("P", "\0" + text + "\0" + count + kinds.join("")) + message("B", name + "\0" + count + forms.join("") + count + given.join("") + rt_pack(0, 2)) + message("D", "P" + name) + message("E", name + rt_pack(most, 4)) + message("S", "")
+}
+fn float_text(f: Float) -> Text = if f != f { "NaN" } else { if f > LARGEST { "Infinity" } else { if f < 0.0 - LARGEST { "-Infinity" } else { "{f}" } } }
+const LARGEST = 1.7976931348623157e308
+
+// Messages may be damaged, or come from somebody who means harm. Whatever is in them gives an error at most.
+const DAMAGED = "the database sent something that can't be read"
+fn number_at(m: Text, at: Int, bytes: Int) -> Int! {
+    if at + bytes > m.len { fail DAMAGED }
+    var n = 0
+    for i in at..at + bytes { n = n * 256 + m.byte(i) }
+    return n
+}
+// Where the text that starts at `at` ends, at a zero byte.
+fn end_of(m: Text, at: Int) -> Int! {
+    var i = at
+    while i < m.len and m.byte(i) != 0 { i += 1 }
+    if i >= m.len { fail DAMAGED }
+    return i
+}
+fn columns_of(m: Text) -> List[Column]! {
+    var out: List[Column] = []
+    var at = 7
+    for i in 0..try number_at(m, 5, 2) {
+        let end = try end_of(m, at)
+        out.push(Column { name: m.slice(at, end), kind: try number_at(m, end + 7, 4) })
+        at = end + 19
+    }
+    return out
+}
+fn rows_of(a: Answer) -> List[sql.Row]! {
+    let names = a.columns.map(fn(c) = c.name)
+    var out: List[sql.Row] = []
+    for m in a.raw {
+        if (try number_at(m, 5, 2)) != a.columns.len { fail DAMAGED }
+        var values: List[sql.Value] = []
+        var at = 7
+        for c in a.columns {
+            let n = try number_at(m, at, 4)
+            at += 4
+            if n == NOTHING { values.push(sql.Value.Null) } else {
+                if at + n > m.len { fail DAMAGED }
+                values.push(value_of(c.kind, m.slice(at, at + n)))
+                at += n
+            }
+        }
+        out.push(sql.row(names, values))
+    }
+    return out
+}
+const NOTHING = 4294967295
+fn value_of(kind: Int, t: Text) -> sql.Value {
+    if kind == 16 { return sql.Value.Bool(t == "t") }
+    if kind == 17 { return from_hex(t) }
+    if [20, 21, 23, 26].contains(kind) { return sql.Value.Int(t.parse_int() catch _ { return sql.Value.Text(t) }) }
+    if kind == 700 or kind == 701 {
+        if t == "NaN" { return sql.Value.Float(0.0 / 0.0) }
+        if t == "Infinity" { return sql.Value.Float(1.0 / 0.0) }
+        if t == "-Infinity" { return sql.Value.Float(-1.0 / 0.0) }
+        return sql.Value.Float(t.parse_float() catch _ { return sql.Value.Text(t) })
+    }
+    return sql.Value.Text(t)
+}
+// `\x00ff` as PostgreSQL writes bytes.
+fn from_hex(t: Text) -> sql.Value {
+    if not t.starts_with("\\x") or t.len % 2 != 0 { return sql.Value.Text(t) }
+    var out: List[Int] = []
+    for i in 1..t.len / 2 {
+        let high = digit(t.byte(2 * i))
+        let low = digit(t.byte(2 * i + 1))
+        if high < 0 or low < 0 { return sql.Value.Text(t) }
+        out.push(high * 16 + low)
+    }
+    return sql.bytes(rt_bytes(out))
+}
+fn digit(b: Int) -> Int = if b >= 48 and b < 58 { b - 48 } else { if b >= 97 and b < 103 { b - 87 } else { -1 } }
+// "INSERT 0 3", "UPDATE 3" and so on. Others, such as "SELECT 3", change nothing.
+fn changed_by(tag: Text) -> Int {
+    let p = tag.split(" ")
+    return if ["INSERT", "UPDATE", "DELETE", "MERGE"].contains(p[0]) { p[p.len - 1].parse_int() catch 0 } else { 0 }
+}
+fn field(m: Text, name: Text) -> Text {
+    var at = 5
+    while at < m.len and m.byte(at) != 0 {
+        let end = end_of(m, at) catch _ { return "" }
+        if m.slice(at, at + 1) == name { return m.slice(at + 1, end) }
+        at = end + 1
+    }
+    return ""
+}
+// The details are left out, because they often repeat what is stored, and errors end up in logs.
+fn trouble_in(m: Text) -> Text {
+    let help = field(m, "H")
+    return "{field(m, "M")}{if help == "" { "" } else { "; {help}" }} ({field(m, "C")})"
+}
+
+// ---- signing in ----
+
+// A connection that is ready for questions.
+fn ready_line(to: Server, connect: fn() -> Int!) -> Int! {
+    let limit = rt_dial_limit(to.limit)
+    let line = signed_in(to, connect) catch why {
+        let late = rt_dial_done()
+        if late and why == UNWANTED { fail "{to.host}, port {to.port} took longer than {to.limit} ms to let this program in" }
+        fail why
+    }
+    let late = rt_dial_done()
+    return line
+}
+fn signed_in(to: Server, connect: fn() -> Int!) -> Int! {
+    let line = try connect()
+    sign_in(to, line) catch why {
+        let closed = rt_close(line, false)
+        fail why
+    }
+    return line
+}
+fn sign_in(to: Server, line: Int) -> ! {
+    if not to.plain {
+        try rt_send(line, rt_pack(8, 4) + rt_pack(80877103, 4))
+        // Only this one byte may come before the encryption.
+        let says = try rt_read(line, 1)
+        if says != "S" { fail if says == "N" { "the database at {to.host}, port {to.port} does not offer encryption; set `plain` to true if the network is safe" } else { "{to.host}, port {to.port} does not answer like PostgreSQL" } }
+        try rt_dial_safe(line, to.host, to.port, to.trust)
+    }
+    var hello = rt_pack(196608, 4)
+    // The server looks ten times a second whether this program is still there, and stops work that nobody waits for.
+    for p in ["user", to.user, "database", to.database, "application_name", "codi", "client_encoding", "UTF8", "DateStyle", "ISO", "TimeZone", "UTC", "bytea_output", "hex", "extra_float_digits", "1", "client_connection_check_interval", "100"] { hello += p + "\0" }
+    try rt_send(line, rt_pack(hello.len + 5, 4) + hello + "\0")
+    // Only once both are true may the server be believed: it knows the password, and has let this program in.
+    var known = to.password.len == 0
+    var inside = false
+    while true {
+        let m = try rt_message(line, 1000000)
+        let kind = m.slice(0, 1)
+        if kind == "E" { fail "the database did not let this program in: {trouble_in(m)}" }
+        if kind == "Z" {
+            if not known or not inside { fail STEP }
+            return
+        }
+        if kind == "R" {
+            let asks = try number_at(m, 5, 4)
+            if asks == 0 {
+                if not known { fail "the database let this program in without asking for the password, so it may not be the right one; leave the password out if that is meant to be" }
+                inside = true
+            } else {
+                if asks != 10 or not m.slice(9, m.len).split("\0").contains("SCRAM-SHA-256") { fail if asks == 3 or asks == 5 { "the database wants the password in an old and unsafe way; use scram-sha-256 there" } else { "the database wants this program to sign in in a way that `std.postgres` does not know" } }
+                if to.password.len == 0 { fail "the database asks for a password" }
+                try prove(line, to.password[0])
+                known = true
+            }
+        }
+    }
+}
+// SCRAM-SHA-256, as RFC 5802 and RFC 7677 describe it. The other side has to prove that it knows the password as well.
+fn prove(line: Int, password: Secret[Text]) -> ! {
+    let mine = to_base64(try rt_nonce(18))
+    let first = "n=,r={mine}"
+    let start = "n,,{first}"
+    try rt_send(line, message("p", "SCRAM-SHA-256\0" + rt_pack(start.len, 4) + start))
+    let server_first = try sasl(line, 11)
+    let r = part(server_first, "r")
+    let rounds = part(server_first, "i").parse_int() catch 0
+    if not r.starts_with(mine) or r.len == mine.len { fail "the database answered another question than the one it was asked" }
+    if rounds < 4096 or rounds > 10000000 { fail "the database stores the password in a way that is not safe, with {rounds} rounds" }
+    let last = "c=biws,r={r}"
+    let proof = try rt_scram(password, try from_base64(part(server_first, "s")), rounds, "{first},{server_first},{last}")
+    try rt_send(line, message("p", "{last},p={to_base64(proof[0])}"))
+    if part(try sasl(line, 12), "v") != to_base64(proof[1]) { fail "the database could not prove that it knows the password, so it is not the right one" }
+}
+const STEP = "the database left out a step while this program signed in"
+fn sasl(line: Int, want: Int) -> Text! {
+    while true {
+        let m = try rt_message(line, 10000)
+        let kind = m.slice(0, 1)
+        if kind == "E" { fail "the database did not let this program in: {trouble_in(m)}" }
+        if kind != "N" {
+            if kind != "R" or (try number_at(m, 5, 4)) != want { fail STEP }
+            return m.slice(9, m.len)
+        }
+    }
+}
+// The value behind `name=` in a list with commas.
+fn part(list: Text, name: Text) -> Text {
+    for p in list.split(",") { if p.starts_with(name + "=") { return p.slice(2, p.len) } }
+    return ""
+}
+const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+fn to_base64(t: Text) -> Text {
+    var out: List[Text] = []
+    var i = 0
+    while i < t.len {
+        let left = t.len - i
+        let n = t.byte(i) * 65536 + (if left > 1 { t.byte(i + 1) * 256 } else { 0 }) + (if left > 2 { t.byte(i + 2) } else { 0 })
+        for k in 0..4 {
+            let at = n >> (18 - 6 * k) & 63
+            out.push(if k <= left { LETTERS.slice(at, at + 1) } else { "=" })
+        }
+        i += 3
+    }
+    return out.join("")
+}
+fn from_base64(t: Text) -> Text! {
+    var out: List[Int] = []
+    var n = 0
+    var bits = 0
+    for c in t.split("=")[0].chars() {
+        let at = LETTERS.find(c)
+        if at < 0 { fail "the database sent something that is not base64" }
+        n = n * 64 + at
+        bits += 6
+        if bits >= 8 {
+            bits -= 8
+            out.push(n >> bits)
+            n = n & ((1 << bits) - 1)
+        }
+    }
+    return rt_bytes(out)
+}

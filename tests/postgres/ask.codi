@@ -1,0 +1,27 @@
+// Asks one database one thing, for `tests/postgres.py`. Arguments: name of the server, port, "plain", "safe" or a file with certificates,
+// user, password or "", and what to ask, or "" to only sign in.
+use std.postgres
+use std.sql
+use std.tasks
+
+fn main() -> ! uses io, fs.read, net.connect, clock, env {
+    let a = args()
+    var to = postgres.at(a[0], "test", a[3])
+    to.port = try a[1].parse_int()
+    to.limit = 3000
+    if a[4] != "" { to = to.with_password(secret(a[4])) }
+    if a[2] == "plain" { to.plain = true } else { if a[2] != "safe" { to = to.trusting(try read_file(a[2])) } }
+    let rows = tasks.within(4000, fn() = postgres.open(to, fn(db) = db.rows(if a[5] == "" { sql.query("select {1}") } else { sql.raw(a[5]) }))) catch why {
+        print("error: {why}")
+        return
+    }
+    for r in rows { print(r.columns().join(",") + ": " + r.values().map(fn(v) = shown(v)).join(",")) }
+}
+fn shown(v: sql.Value) -> Text = match v {
+    Null => "null"
+    Bool(b) => "{b}"
+    Int(i) => "{i}"
+    Float(f) => "{f}"
+    Text(t) => "'{t}'"
+    Bytes(b) => "bytes {b.len}"
+}

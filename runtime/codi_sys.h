@@ -156,6 +156,10 @@ static int64_t rt_char(ct_text t, int64_t i) {
   return (int64_t)(0xDC00 + c) * 8 + 1;
 }
 #endif
+#ifdef CT_USE_rt_pack
+/* A whole number as this many bytes, the largest part first, as most protocols write it. */
+static ct_text rt_pack(int64_t n, int64_t bytes) { char b[8]; for (int64_t i = bytes; i-- > 0; n >>= 8) b[i & 7] = (char)(n & 255); return ct_copy_text(b, bytes & 7); }
+#endif
 #ifdef CT_USE_rt_unix
 /* Seconds since 1970. */
 static int64_t rt_unix(void) {
