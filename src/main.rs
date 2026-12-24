@@ -23,7 +23,7 @@ const HELP: &str = concat!("Codi ", env!("CARGO_PKG_VERSION"), " (stage-0 bootst
 Set CODI_CC to choose the C compiler (default: cc; web needs clang). Android needs Google's NDK.");
 
 /// Standard modules, brought in with `use`.
-const STD: &[(&str, &str)] = &[("std.files", include_str!("../std/files.codi")), ("std.json", include_str!("../std/json.codi")), ("std.tasks", include_str!("../std/tasks.codi")), ("std.net", include_str!("../std/net.codi")), ("std.http", include_str!("../std/http.codi")), ("std.sql", include_str!("../std/sql.codi")), ("std.sqlite", include_str!("../std/sqlite.codi")), ("std.postgres", include_str!("../std/postgres.codi"))];
+const STD: &[(&str, &str)] = &[("std.files", include_str!("../std/files.codi")), ("std.json", include_str!("../std/json.codi")), ("std.time", include_str!("../std/time.codi")), ("std.hash", include_str!("../std/hash.codi")), ("std.tasks", include_str!("../std/tasks.codi")), ("std.net", include_str!("../std/net.codi")), ("std.http", include_str!("../std/http.codi")), ("std.sql", include_str!("../std/sql.codi")), ("std.sqlite", include_str!("../std/sqlite.codi")), ("std.postgres", include_str!("../std/postgres.codi"))];
 /// SHA-256 from HACL*, unmodified. See third_party/README.md.
 macro_rules! hacl { ($($f:literal),*) => { &[$(($f, include_str!(concat!("../third_party/hacl/", $f)))),*] } }
 const HACL: &[(&str, &str)] = hacl!("Hacl_Hash_SHA2.c", "Hacl_Hash_SHA2.h", "Hacl_Streaming_Types.h", "python_hacl_namespaces.h", "internal/Hacl_Hash_SHA2.h", "internal/Hacl_Streaming_Types.h",
@@ -66,7 +66,25 @@ impl Program {
     fn read(&mut self, name: String, file: String, src: String, owner: String) -> usize {
         let i = self.mods.len(); let prog = parser::parse(&src, i);
         self.mods.push(Module { name, file, src, prog: Default::default(), uses: vec![] }); self.owner.push(owner);
-        match prog { Ok(p) => self.mods[i].prog = p, Err(e) => { show(&self.mods, &e, "error"); exit(1) } } i
+        match prog { Ok(p) => self.mods[i].prog = p, Err(e) => { show(&self.mods, &e, "error"); exit(1) } }
+        self.embed(i); i
+    }
+    /// `const PAGE = embed("page.html")` builds a file next to the module into the program. The path stays inside that folder, and a
+    /// package can't do it yet, because the lock file would not cover what it reads.
+    fn embed(&mut self, i: usize) {
+        use ast::{Kind, Part}; const MOST: usize = 16 << 20;
+        for k in 0..self.mods[i].prog.consts.len() {
+            let (_, e, _, _) = &self.mods[i].prog.consts[k]; let Kind::Call(f, args) = &e.kind else { continue }; if f != "embed" { continue; } let pos = e.pos;
+            let fail = |p: &Program, msg: String, h: &str| -> ! { show(&p.mods, &Error { pos, msg, hint: Some(h.into()) }, "error"); exit(1) };
+            let path = match &args[..] { [ast::Expr { kind: Kind::Text(t), .. }] => match &t[..] { [Part::Lit(s)] => s.clone(), _ => String::new() }, _ => String::new() };
+            if path.is_empty() || path.contains(['\\', '\0']) || !Path::new(&path).components().all(|c| matches!(c, std::path::Component::Normal(_))) { fail(self, "`embed` takes the path of a file next to this one, or in a folder below".into(), "write it as in `const PAGE = embed(\"pages/start.html\")`"); }
+            if self.graph.as_ref().map_or(false, |g| g.root != self.owner[i]) { fail(self, "a package can't use `embed` yet".into(), "its lock file covers only Codi files, so a change would go unnoticed"); }
+            let file = Path::new(&self.mods[i].file).parent().map(Path::to_path_buf).unwrap_or_default().join(&path);
+            let data = std::fs::read(&file).unwrap_or_else(|e| fail(self, format!("can't read {}: {e}", file.display()), "the path starts at the folder of this module"));
+            if data.len() > MOST { fail(self, format!("{} is too large to build in", file.display()), "16 MB is the most"); }
+            let Ok(text) = String::from_utf8(data) else { fail(self, format!("{} is not text", file.display()), "only text can be built in, encoded as UTF-8") };
+            self.mods[i].prog.consts[k].1.kind = Kind::Text(vec![Part::Lit(text)]);
+        }
     }
     /// Loads what a module uses. Depth first, so that a module that leads back to itself is reported with its path.
     fn visit(&mut self, i: usize, stack: &mut Vec<String>) {

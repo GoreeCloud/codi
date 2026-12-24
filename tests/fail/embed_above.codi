@@ -1,0 +1,3 @@
+// expect: `embed` takes the path of a file next to this one, or in a folder below
+const KEY = embed("../../Cargo.toml")
+fn main() uses io { print(KEY) }

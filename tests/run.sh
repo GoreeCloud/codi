@@ -16,9 +16,11 @@ mem $C test tests/net/language.codi --check-memory; ok $? "connections work and 
 mem $C test tests/http/language.codi --check-memory; ok $? "web pages work and release all memory"; grep -E 'FAIL|LEAK' -A1 "$T/o"
 mem $C test tests/sqlite/language.codi --check-memory; ok $? "databases work and release all memory"; grep -E 'FAIL|LEAK' -A1 "$T/o"
 mem $C test tests/tasks/language.codi --check-memory; ok $? "several tasks at once work and release all memory"; grep -E 'FAIL|LEAK' -A1 "$T/o"
+mem $C test tests/service/language.codi --check-memory; ok $? "shared values, time, files and built-in files work and release all memory"; grep -E 'FAIL|LEAK' -A1 "$T/o"
 printf 'use std.tasks\nfn main() -> ! uses io {\n    var l: List[Int] = []\n    for i in 0..4000 { l.push(i) }\n    try tasks.each(l, fn(x) -> ! { print("line {x}, all in one piece") })\n}\n' > "$T/lines.codi"; $C run "$T/lines.codi" > "$T/o"; [ "$(sort -u "$T/o" | grep -c '^line [0-9]*, all in one piece$')" = 4000 ]; ok $? "tasks print whole lines"
+for m in std/*.codi; do m=$(basename "$m" .codi); [ "$m" = prelude ] && continue; printf 'use std.%s\nfn main() uses io { print("used") }\n' "$m" > "$T/m.codi"; $C run "$T/m.codi" 2>&1; done > "$T/o"; [ "$(sort -u "$T/o")" = used ]; ok $? "every standard module can be used without calling anything in it"; grep -v '^used$' "$T/o" | head -5
 cp tests/format/messy.txt "$T/f.codi"; $C format "$T/f.codi" > /dev/null; cmp -s "$T/f.codi" tests/format/tidy.txt; ok $? "the formatter tidies messy code"
-$C format --check examples/*.codi examples/*/*.codi std/*.codi tests/*.codi tests/modules/*.codi tests/modules/*/*.codi tests/interfaces/*.codi tests/interfaces/*/*.codi tests/tasks/*.codi tests/net/*.codi tests/http/*.codi tests/sqlite/*.codi tests/postgres/*.codi bench/*.codi > "$T/o"; ok $? "all code in this repository is formatted"; cat "$T/o"
+$C format --check examples/*.codi examples/*/*.codi std/*.codi tests/*.codi tests/modules/*.codi tests/modules/*/*.codi tests/interfaces/*.codi tests/interfaces/*/*.codi tests/tasks/*.codi tests/service/*.codi tests/net/*.codi tests/http/*.codi tests/sqlite/*.codi tests/postgres/*.codi bench/*.codi > "$T/o"; ok $? "all code in this repository is formatted"; cat "$T/o"
 printf 'fn main() -> Int uses io, env {\n    print(args().join("|") + read_line().otherwise("none"))\n    return 3\n}\n' > "$T/a.codi"; [ "$(echo typed | $C run "$T/a.codi" -- "a b" c; echo $?)" = "a b|ctyped
 3" ]; ok $? "arguments, input and exit codes"
 $C permissions examples/ucli-file/main.codi > "$T/o"; grep -q "^  fs.read " "$T/o" && grep -q "^It cannot use: .*fs.write" "$T/o"; ok $? "the UCLI file tool holds no permission to write files"
@@ -29,6 +31,7 @@ warn '`main` lists `io` twice' 'fn main() uses io, io { print(1) }'
 for f in std/*.codi examples/*.codi examples/ucli-file/main.codi tests/files.codi tests/modules/main.codi tests/interfaces/main.codi; do $C check $f 2>&1 | grep -A1 warning; done > "$T/o"; [ ! -s "$T/o" ]; ok $? "no code here asks for more than it needs"; cat "$T/o"
 python3 tests/library.py > "$T/l" 2>&1; ok $? "$(tail -1 "$T/l")"; grep -A3 -E 'FAIL|skip' "$T/l"
 python3 tests/tasks.py "${CODI_TASKS:-1000}" > "$T/k" 2>&1; ok $? "$(tail -1 "$T/k")"; grep -A6 -E 'FAIL|skip' "$T/k"
+python3 tests/service.py "${CODI_SERVICE:-100}" > "$T/v" 2>&1; ok $? "$(tail -1 "$T/v")"; grep -A6 -E 'FAIL|Error' "$T/v"
 python3 tests/net.py "${CODI_NET:-600}" > "$T/n" 2>&1; ok $? "$(tail -1 "$T/n")"; grep -A6 -E 'FAIL|skip' "$T/n"
 python3 tests/tls.py "${CODI_NET:-1500}" > "$T/s" 2>&1; ok $? "$(tail -1 "$T/s")"; grep -A6 -E 'FAIL|skip' "$T/s"
 python3 tests/web.py "${CODI_NET:-3000}" > "$T/h" 2>&1; ok $? "$(grep requests "$T/h" | tail -1)"; grep -A6 -E '^FAIL|^skip|Error' "$T/h"

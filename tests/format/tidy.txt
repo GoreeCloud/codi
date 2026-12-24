@@ -25,3 +25,4 @@ fn f(var l: List[Int], n: Int) -> Int! uses io {
         n * (2 - x)
 }
 fn main() {}
+fn lone(a: Text) -> Text = "\"{a}}" + "}" + "\"{a}\""
