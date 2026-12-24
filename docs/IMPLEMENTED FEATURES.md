@@ -1,6 +1,6 @@
 # Implemented features
 
-Evidence: `tests/run.sh`, run on Linux x86-64 and 64-bit ARM on 2026-12-23. `tests/android.py` runs on Android in hosted tests.
+Evidence: `tests/run.sh`, run on Linux x86-64 and 64-bit ARM on 2026-12-24. `tests/android.py` runs on Android in hosted tests.
 
 | Area | What works | Evidence |
 | --- | --- | --- |
@@ -24,6 +24,7 @@ Evidence: `tests/run.sh`, run on Linux x86-64 and 64-bit ARM on 2026-12-23. `tes
 | Web pages and services | HTTP/1.1 as a server and as the one that asks; refuses requests that could be read in two ways; limited in time and size; answers only to its own names; a mistake costs one answer and no memory | `tests/web.py`, `tests/http/`, `tests/net/peer/http.go`, `tests/fail/http_*.codi` |
 | Databases in a file | SQLite from the system; values can't become commands, checked by the compiler; a change happens whole or not at all, also when the program is killed, the disk is full or the power fails | `tests/database.py`, `tests/sqlite/`, `tests/fail/sql_*.codi` |
 | PostgreSQL | The same questions as for a database in a file; encrypted; both sides prove that they know the password; several tasks at once; changes that collide are done again | `tests/postgres.py`, `tests/postgres/` |
+| Encryption on Android | The encryption that Android brings and updates, held to the same rules as on Linux; signing in to PostgreSQL with a password | `tests/safety.py`, `tests/android.py`, `tests/net/safe.codi` |
 | Connections | Calling and serving over TCP; always closed, limited in time and size; a server survives crashes, rude callers and too few open files, and ends its work when asked to stop | `tests/net/`, `tests/net.py`, `tests/android.py`, `tests/fail/net_*.codi` |
 | Parts for services | Values that tasks share without losing changes; going on after a crash without losing memory; files that are replaced whole, also when killed or out of room; locks; time; hashes; files built into the program | `tests/service.py`, `tests/service/`, `tests/fail/embed_*.codi` |
 | Formatter | One layout for all code; checks its own result before writing | `tests/format/`, `tests/fuzz.py` |
@@ -42,7 +43,8 @@ Evidence: `tests/run.sh`, run on Linux x86-64 and 64-bit ARM on 2026-12-23. `tes
 - Calls into a library take turns, also when each of them runs tasks.
 - A program that stops on an error, such as overflow, exits without releasing memory first. The system reclaims it.
 - Packages are folders on this computer. Nothing is downloaded, and there is no choosing between versions.
-- No encryption on Android, no certificates of callers, and no check for withdrawn certificates.
+- No certificates of callers, and no check for withdrawn certificates.
+- Encryption on Android has not been tried inside an installed app yet, only in programs that run on the device. Android 7 does not end encrypted connections properly.
 - PostgreSQL has been tried with version 16 only, and not through a program in between, such as PgBouncer.
 - No SQLite on Android or on the web. One task at a time uses a database.
 - HTTP answers and bodies are whole texts in memory. No HTTP/2, WebSocket, compression or sessions.

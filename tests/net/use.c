@@ -24,7 +24,7 @@ int main(void) {
     check(home_cancel((codi_text){ "why", 3, 0 }, &r, &e) == CODI_ERROR && is(e, "why"), "a wait that is cancelled"); home_text_free(&e);
   }
 #ifdef __ANDROID__
-  { codi_text t = { 0 }, none = { "", 0, 0 }; check(home_safe(none, none, none, &t, &e) == CODI_ERROR && is(e, "this system has no OpenSSL 3, which encrypted connections need"), "Android has no OpenSSL for programs"); home_text_free(&e); }
+  { codi_text t = { 0 }, none = { "", 0, 0 }; check(home_safe(none, none, none, &t, &e) == CODI_ERROR && is(e, "encryption on Android needs the Kotlin file that `--kotlin` writes"), "without Kotlin there is no encryption"); home_text_free(&e); }
 #endif
   { codi_text t = { 0 }; check(home_web(60, &t, &e) == CODI_OK && is(t, "all answered"), "web pages"); if (!is(t, "all answered")) printf("%.*s %.*s\n", (int)t.len, t.data, (int)e.len, e.data); home_text_free(&t); home_text_free(&e); }
   talk(0); check(files() == before, "no file stays open");

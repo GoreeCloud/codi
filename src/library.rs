@@ -126,6 +126,7 @@ fn script(lib: &str, all: &[Export], g: &Groups) -> (String, String) {
 /// The C functions and what other languages see. With no name it only checks.
 pub fn write(g: &mut Gen, m: &Module, lib: Option<&Lib>) -> Res<(String, Faces)> {
     let all = exports(g, m)?; let Some(Lib { name: lib, kotlin }) = lib else { return Ok(Default::default()) };
+    let safe = ["rt_protect", "rt_certify", "rt_nonce", "rt_scram"].iter().any(|s| g.sys.contains(s));
     if all.is_empty() { return hint(Pos { file: 0, line: 1, col: 1 }, "this file exports nothing, so it can't be a library", "write `export` in front of the functions that other languages may call"); }
     let mut handles: BTreeMap<String, Type> = BTreeMap::new();
     for e in &all { for p in e.params.iter().map(|p| &p.1).chain(&e.ret) { if let Pass::Handle(t, n) = p { handles.insert(n.clone(), t.clone()); g.know(t); } } }
@@ -159,5 +160,5 @@ pub fn write(g: &mut Gen, m: &Module, lib: Option<&Lib>) -> Res<(String, Faces)>
         let _ = writeln!(c, "CT_EXPORT {head} {{\n  if (error) *error = (codi_text){{ 0 }};\n{zero}  CT_LOCK(); if (CT_CAUGHT()) return ct_stopped(error);\n  int code = CODI_OK;\n  {{\n{need}{pre}{body}  }}\n  CT_UNLOCK(); return code;\n}}");
     }
     h += "\n#ifdef __cplusplus\n}\n#endif\n#endif\n"; let g = group(m, &all)?; let (js, ts) = script(lib, &all, &g); let mut kt = None;
-    if let Some(p) = kotlin { let (k, more) = crate::kotlin::write(m, lib, p, &all, &g)?; kt = Some((format!("{}.kt", g.main(lib)), k)); c += &more; } Ok((c, Faces { c: h, js, ts, kt }))
+    if let Some(p) = kotlin { let (k, more) = crate::kotlin::write(m, lib, p, &all, &g, safe)?; kt = Some((format!("{}.kt", g.main(lib)), k)); c += &more; } Ok((c, Faces { c: h, js, ts, kt }))
 }

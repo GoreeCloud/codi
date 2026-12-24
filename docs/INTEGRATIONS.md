@@ -11,6 +11,6 @@ None are implemented. A compiler has no user accounts and sends no telemetry.
 | Wardveil | Reads permission manifests; blocks releases that gain unapproved powers |
 | GoreeShield | `Secret` and planned `Personal` types for private data |
 
-Programs with encrypted connections use the system's OpenSSL 3 while they run, and programs with databases in a file its SQLite. `std.postgres` needs OpenSSL as well, to sign in.
+Programs with encrypted connections use the system's OpenSSL 3 while they run, and programs with databases in a file its SQLite. `std.postgres` needs OpenSSL as well, to sign in. On Android, all of this comes from Android's own encryption.
 
 Third-party tools used at build time: a C compiler, clang with wasm-ld for the web, and Google's NDK for Android.

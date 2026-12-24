@@ -110,5 +110,5 @@ It is tested with requests that are damaged at random. Go's web server gets the 
 - Each connection takes a thread, 250 at most. A service for thousands at once needs another program in front.
 - When asking, each question makes a new connection.
 - A path with `%2F` or `%5C` in it is refused, even if you would know what to do with it.
-- Encryption has the [limits of `std.net`](NETWORKING.md#limits), so not on Android yet.
+- Encryption has the [limits of `std.net`](NETWORKING.md#limits).
 - A web page built with Codi can't use it. There the browser's own `fetch` does this.

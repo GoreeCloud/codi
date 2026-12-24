@@ -92,5 +92,5 @@ Text also goes the other way: `{day}` with the text `2026-12-24` fits into a col
 - Only tried with PostgreSQL 16. Others from 15 on should work, but have not been tried.
 - A row, and an answer from `rows`, are whole in memory. `each` gets 500 rows at a time.
 - Passwords with unusual characters can fail, because Unicode has several ways to write some of them. Letters, digits, spaces, signs and common accents work.
-- Not in a web page. On Android it can't sign in with a password yet, because apps can't reach an OpenSSL there.
+- Not in a web page. On Android it needs a library that was built [with `--kotlin`](NETWORKING.md#on-android).
 - A program that sits between Codi and PostgreSQL, such as PgBouncer, has not been tried.

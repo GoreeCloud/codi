@@ -1,0 +1,92 @@
+// Encrypted connections for Kotlin, in both directions. `tests/safety.py` runs it on a Java machine and on Android, against other programs.
+use std.net
+use std.postgres
+use std.sql
+use std.tasks
+
+fn act(c: net.Connection, what: Text) -> Text! {
+    // Sends and reads at the same time, far more than fits on the way.
+    if what == "large" {
+        var piece = ""
+        for i in 0..10000 { piece += "0123456789" }
+        let r = try tasks.both(fn() -> Bool! {
+            for i in 0..100 { try c.send(piece + "\n") }
+            return true
+            }, fn() -> Int! {
+                var bytes = 0
+                for i in 0..100 {
+                    match try c.read_line(200000) {
+                        Some(line) => if line == piece { bytes += line.len } else { fail "it was changed" }
+                        None => fail "it ended"
+                    }
+                }
+                return bytes
+        })
+        return "{r.second}"
+    }
+    if what == "last" {
+        try c.send("hi\n")
+        try c.finish()
+        return try c.read_all(1000)
+    }
+    try c.send(what + "\n")
+    return try c.read_all(100000000)
+}
+/// Calls a server. An empty text to trust means the system's own list.
+export fn ask(host: Text, port: Int, what: Text, limit: Int, trust: Text) -> Text! uses net.connect, clock {
+    var target = net.to(host, port)
+    if trust != "" { target = target.trusting(trust) }
+    return tasks.within(limit, fn() = net.connect(target, fn(c) = act(c, what)))
+}
+fn echo(c: net.Connection) -> Int! {
+    var n = 0
+    while true {
+        match try c.read_line(200000) {
+            Some(t) => {
+                try c.send(t + "\n")
+                n += 1
+            }
+            None => return n
+        }
+    }
+}
+/// Gives every line back to `callers` callers, one after another, and tells how each of them ended.
+export fn serve(port: Int, callers: Int, chain: Text, key: Text) -> Text! uses net.listen =
+    net.listen(net.on(port).with_certificate(chain, secret(key)), fn(l) {
+    var said = ""
+    for i in 0..callers { said += l.accept(fn(c) -> Text! = "{try echo(c)} lines\n") catch why { "{why}\n" } }
+    return said
+})
+/// Both sides at once.
+export fn talk(times: Int, root: Text, chain: Text, key: Text) -> Text! uses net {
+    let r = try net.listen(net.on(0).with_certificate(chain, secret(key)), fn(l) = tasks.both(fn() = l.accept(echo), fn() = net.connect(net.to("127.0.0.1", l.port).trusting(root), fn(c) -> Int! {
+        for i in 0..times {
+            try c.send("line {i}\n")
+            match try c.read_line(100) {
+                Some(t) => if t != "line {i}" { fail "got {t}" }
+                None => fail "it ended"
+            }
+        }
+        return times
+    })))
+    return "{r.first} and {r.second}"
+}
+/// Adds numbers with a PostgreSQL that wants a password, over several connections at once.
+export fn total(port: Int, user: Text, password: Text, trust: Text, times: Int) -> Text! uses net.connect {
+    var server = postgres.at("localhost", "test", user).with_password(secret(password)).trusting(trust)
+    server.port = port
+    return postgres.open(server, fn(db) -> Text! {
+        var numbers: List[Int] = []
+        for i in 0..times { numbers.push(i) }
+        let all = try tasks.map(numbers, fn(i) -> Int! {
+            let q = sql.query("select {i} * 2 as n")
+            match try db.first(q) {
+                Some(r) => return try r.int("n")
+                None => fail "no row"
+            }
+        })
+        var sum = 0
+        for n in all { sum += n }
+        return "{sum}"
+    })
+}

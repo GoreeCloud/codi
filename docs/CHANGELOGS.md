@@ -1,6 +1,11 @@
 # Changelogs
 
-## Unreleased: 0.0.20, 2026-12-23
+## Unreleased: 0.0.21, 2026-12-24
+
+- Encrypted connections work on Android, and so does signing in to PostgreSQL with a password. The library uses the encryption that Android itself brings, so nothing has to be packed into the app or updated with it. It needs the Kotlin file that `--kotlin` writes.
+- Codi refuses the same certificates there as on Linux, for the same reasons.
+
+## 0.0.20, not released, 2026-12-23
 
 - `tasks.share` holds a value that running tasks can read and change. No change is lost, and no task can get stuck.
 - `tasks.alone` keeps a mistake such as an overflow to one piece of work.

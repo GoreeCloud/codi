@@ -20,9 +20,9 @@ fn name(s: &str) -> String { if HARD.contains(&s) || s.chars().all(|c| c == '_')
 fn jni(s: &str) -> String { s.replace('_', "_1").replace('.', "_") }
 
 /// NAME.kt and the C behind it.
-pub fn write(m: &Module, lib: &str, pack: &str, all: &[Export], g: &Groups) -> Res<(String, String)> {
-    let main = g.main(lib); let native = format!("{main}Native"); let ver = env!("CARGO_PKG_VERSION");
-    for t in ["CodiException", &native] { if g.types.contains_key(t) { return hint(Pos { file: 0, line: 1, col: 1 }, format!("the type {t} has a name that the Kotlin file needs for itself"), "rename it"); } }
+pub fn write(m: &Module, lib: &str, pack: &str, all: &[Export], g: &Groups, /* It needs encryption. */ safe: bool) -> Res<(String, String)> {
+    let main = g.main(lib); let native = format!("{main}Native"); let safety = format!("{main}Safety"); let ver = env!("CARGO_PKG_VERSION");
+    for t in ["CodiException", &native, &safety] { if g.types.contains_key(t) { return hint(Pos { file: 0, line: 1, col: 1 }, format!("the type {t} has a name that the Kotlin file needs for itself"), "rename it"); } }
     // A type of the library's own may be called `String`, and then Kotlin's has to be named in full.
     let kt = |t: &str| if g.types.contains_key(t) { format!("kotlin.{t}") } else { t.into() };
     let ty = |p: &Pass| match p { Pass::Int => kt("Long"), Pass::Float => kt("Double"), Pass::Bool => kt("Boolean"), Pass::Text => kt("String"), Pass::Handle(t, _) => class(t) };
@@ -64,8 +64,9 @@ pub fn write(m: &Module, lib: &str, pack: &str, all: &[Export], g: &Groups) -> R
         let room = if texts.is_empty() { String::new() } else { format!("{} ? ct_jni_full(&error) : ", texts.iter().map(|i| format!("t{i}.len < 0")).collect::<Vec<_>>().join(" || ")) };
         let _ = writeln!(c, "CT_EXPORT {ret} {java}c_1{}(ct_jvm *env, void *me, {ps}void *why) {{\n  (void)me; codi_text error = {{ 0 }};\n{hold}{ins}  int code = {room}{lib}_{}({});\n{frees}  if (code) {{ ct_jni_why(env, why, code, &error); return{}; }}\n  {}\n}}", jni(&e.name), e.name, args.join(", "), if e.ret.is_some() { " 0" } else { "" }, if e.ret.is_some() { format!("return {back};") } else { String::new() });
     }
-    let _ = writeln!(c, "CT_EXPORT void {java}made_1{stamp:016x}(ct_jvm *env, void *me) {{ (void)env; (void)me; }}");
+    let _ = writeln!(c, "CT_EXPORT void {java}made_1{stamp:016x}(ct_jvm *env, void *me, void *safety) {{\n  (void)env; (void)me; (void)safety;\n#ifdef CT_JAVA_START\n  ct_java_start(env, safety);\n#endif\n}}");
     let free = g.types.values().enumerate().map(|(k, n)| format!("            {k} -> c_{n}_free(h.at)\n")).collect::<String>();
-    o += &include_str!("../runtime/codi_jni.kt").replace("@NATIVE@", &native).replace("@MAIN@", &main).replace("@LIB@", lib).replace("@STAMP@", &format!("{stamp:016x}")).replace("@FREE@\n", &free).replace("@OUTSIDE@\n", &outside);
+    o += &include_str!("../runtime/codi_jni.kt").replace("@NATIVE@", &native).replace("@MAIN@", &main).replace("@LIB@", lib).replace("@STAMP@", &format!("{stamp:016x}")).replace("@FREE@\n", &free).replace("@OUTSIDE@\n", &outside).replace("@SAFETY_NEW@", &if safe { format!("{safety}()") } else { "null".into() });
+    if safe { o += &include_str!("../runtime/codi_safety.kt").replace("@SAFETY@", &safety); }
     Ok((o, c))
 }

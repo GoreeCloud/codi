@@ -19,6 +19,21 @@ class Peer:
     def __enter__(self): return self
     def __exit__(self, *_): self.p.kill(); self.p.wait()
 
+def old_certificate(t, certs):
+    """One that was signed with SHA-1, which Go no longer does."""
+    if shutil.which('openssl'):
+        o = lambda *a, **k: run('openssl', *a, **k); (t / 'x').write_text('subjectAltName=DNS:localhost,IP:127.0.0.1\nextendedKeyUsage=serverAuth\n')
+        o('req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', t / 'old.key', '-out', t / 'old.pem', '-subj', '/CN=Old', '-days', '2'); o('req', '-newkey', 'rsa:2048', '-nodes', '-keyout', certs / 'weak-signature.key', '-out', t / 'csr', '-subj', '/CN=x')
+        r = o('x509', '-req', '-in', t / 'csr', '-CA', t / 'old.pem', '-CAkey', t / 'old.key', '-CAcreateserial', '-sha1', '-days', '2', '-extfile', t / 'x', '-out', certs / 'weak-signature.pem'); ok(b'sha1' in o('x509', '-in', certs / 'weak-signature.pem', '-noout', '-text').stdout, 'a certificate with SHA-1', r.stderr)
+
+def named(t):
+    """The name, what to start a program with so that it finds it, and which certificates are good for it."""
+    dots = 'api.test.localhost'; (t / 'hosts').write_text(f'127.0.0.1 localhost {dots}\n'); via = []
+    try: socket.getaddrinfo(dots, 1)
+    except OSError: via = ['unshare', '-rm', 'sh', '-c', f'mount --bind {t}/hosts /etc/hosts && exec "$@"', 'x']
+    if via and (not shutil.which('unshare') or run(*via, 'true').returncode): print('skip  names with dots: none leads to this computer'); return dots, [], {}
+    return dots, via, {'dots-wildcard': True, 'dots-capitals': True, 'dots-too-wide': False, 'dots-part': False, 'dots-longer': False, 'good': False}
+
 if __name__ == '__main__':
     COUNT = int(sys.argv[1]) if len(sys.argv) > 1 else 1500; SEED = int(sys.argv[2]) if len(sys.argv) > 2 else random.randrange(1 << 32); R = random.Random(SEED)
     if not shutil.which('go'):
@@ -32,11 +47,7 @@ if __name__ == '__main__':
         text = (ROOT / 'runtime/codi_net.h').read_text(); part = text[text.index('enum { CT_TLS_1_2'):text.index('struct ct_tls { void *ssl')]; (t / 'ours.h').write_text(part)
         if Path('/usr/include/openssl/ssl.h').exists(): r = run('cc', '-I', t, '-o', t / 'numbers', 'tests/net/openssl.c'); ok(r.returncode == 0, "the runtime's numbers are OpenSSL's", r.stderr.decode()[:1500])
         else: print("skip  comparing numbers with OpenSSL's header files: not here")
-        # One that was signed with SHA-1, which Go no longer does.
-        if shutil.which('openssl'):
-            o = lambda *a, **k: run('openssl', *a, **k); (t / 'x').write_text('subjectAltName=DNS:localhost,IP:127.0.0.1\nextendedKeyUsage=serverAuth\n')
-            o('req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', t / 'old.key', '-out', t / 'old.pem', '-subj', '/CN=Old', '-days', '2'); o('req', '-newkey', 'rsa:2048', '-nodes', '-keyout', certs / 'weak-signature.key', '-out', t / 'csr', '-subj', '/CN=x')
-            r = o('x509', '-req', '-in', t / 'csr', '-CA', t / 'old.pem', '-CAkey', t / 'old.key', '-CAcreateserial', '-sha1', '-days', '2', '-extfile', t / 'x', '-out', certs / 'weak-signature.pem'); ok(b'sha1' in o('x509', '-in', certs / 'weak-signature.pem', '-noout', '-text').stdout, 'a certificate with SHA-1', r.stderr)
+        old_certificate(t, certs)
         def build(name, src, flags='', *more): r = run(CODI, 'build', f'tests/net/{src}.codi', '-o', t / name, *more, env={'CODI_CC': 'gcc' if flags else 'cc', 'CODI_CFLAGS': flags}); ok(r.returncode == 0, f'builds {src} as {name}', r.stderr.decode()); return t / name
         client = build('client', 'client'); service = build('service', 'service')
         def ask(port, what='hello', trust=root, host='localhost', limit=20000, via=(), **k): return run(*via, client, host, port, what, limit, 'safe', *([trust] if trust else []), **k).stdout.decode('utf-8', 'surrogateescape').rstrip('\n')
@@ -50,11 +61,7 @@ if __name__ == '__main__':
                     ok(got == ('hello' if not w else f"error: can't trust {host}, port {s.port}: {w}"), f'certificate {name}, for {host}', got)
                 ok(until(lambda: len(s.said) == 2) and all(x.startswith('no' if want else 'got "hi') for x in s.said), f'a server with the certificate {name} hears ' + ('nothing' if want else 'what is said'), s.said)
         # A name with dots that leads to this computer: many systems know one, and otherwise the client gets a list of its own.
-        dots = 'api.test.localhost'; (t / 'hosts').write_text(f'127.0.0.1 localhost {dots}\n'); via = []
-        try: socket.getaddrinfo(dots, 1)
-        except OSError: via = ['unshare', '-rm', 'sh', '-c', f'mount --bind {t}/hosts /etc/hosts && exec "$@"', 'x']
-        if via and (not shutil.which('unshare') or run(*via, 'true').returncode): print('skip  names with dots: none leads to this computer'); names = {}
-        else: names = {'dots-wildcard': True, 'dots-capitals': True, 'dots-too-wide': False, 'dots-part': False, 'dots-longer': False, 'good': False}
+        dots, via, names = named(t)
         for name, good in names.items():
             with Peer(peer, 'serve', certs, name, 'any') as s: got = ask(s.port, host=dots, via=via); ok(got == ('hello' if good else f"error: can't trust {dots}, port {s.port}: {NAME}"), f'certificate {name}, for {dots}', got)
         with Peer(peer, 'serve', certs, 'self', 'any') as s:
