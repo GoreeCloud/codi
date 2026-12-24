@@ -38,6 +38,9 @@ fn system(n: &str) -> Option<(&'static str, Vec<Type>, Type, &'static str)> {
         "rt_stock_new" => ("rt_stock_new", vec![Int], f(Int), ""), "rt_stock_take" => ("rt_stock_take", vec![Int, Int], f(Int), ""), "rt_stock_idle" => ("rt_stock_idle", vec![Int], Int, ""), "rt_stock_end" => ("rt_stock_end", vec![Int], Bool, ""),
         "rt_place_line" => ("rt_place_line", vec![Int], Int, ""), "rt_place_keep" => ("rt_place_keep", vec![Int, Int], Bool, ""), "rt_place_give" => ("rt_place_give", vec![Int, Bool], Bool, ""), "rt_place_begin" => ("rt_place_begin", vec![Int], Int, ""),
         "rt_place_clear" => ("rt_place_clear", vec![Int], Int, ""), "rt_place_next" => ("rt_place_next", vec![], Int, ""), "rt_place_mark" => ("rt_place_mark", vec![Int, Int], Int, ""), "rt_place_enter" => ("rt_place_enter", vec![Int, Int, Int], f(Nothing), ""), "rt_place_leave" => ("rt_place_leave", vec![Int, Bool], Bool, ""),
+        "rt_random" => ("rt_random", vec![Int], Text, "random"), "rt_secret_len" => ("rt_secret_len", vec![Type::Secret(Box::new(Text))], Int, ""), "rt_password_hash" => ("rt_password_hash", vec![Type::Secret(Box::new(Text)), Text, Int, Int], f(Text), ""), "rt_password_check" => ("rt_password_check", vec![Type::Secret(Box::new(Text)), Text], f(Bool), ""),
+        "rt_key_new" => ("rt_key_new", vec![Int], f(Type::Secret(Box::new(Text))), "random"), "rt_key_kind" => ("rt_key_kind", vec![Type::Secret(Box::new(Text))], f(Int), ""), "rt_key_public" => ("rt_key_public", vec![Type::Secret(Box::new(Text))], f(Text), ""), "rt_key_opens" => ("rt_key_opens", vec![Text], f(Int), ""),
+        "rt_sign" => ("rt_sign", vec![Type::Secret(Box::new(Text)), Int, Text], f(Text), ""), "rt_signed" => ("rt_signed", vec![Text, Int, Text, Text], Bool, ""),
         "rt_db_open" => ("rt_db_open", vec![Text], f(Int), "fs"), "rt_db_read" => ("rt_db_read", vec![Text], f(Int), "fs.read"), "rt_db_memory" => ("rt_db_memory", vec![], f(Int), ""), "rt_db_close" => ("rt_db_close", vec![Int], Bool, ""), "rt_db_copy" => ("rt_db_copy", vec![Int, Int, Int, Text], f(Nothing), "fs.write"),
         "rt_db_start" => ("rt_db_start", vec![Int, Int, Int, Text, Int], f(Int), ""), "rt_db_give" => ("rt_db_give", vec![Int, Int, Int, Int, Float, Text], f(Nothing), ""), "rt_db_step" => ("rt_db_step", vec![Int], f(Bool), ""),
         "rt_db_names" => ("rt_db_names", vec![Int], l(Text), ""), "rt_db_kind" => ("rt_db_kind", vec![Int, Int], Int, ""), "rt_db_int" => ("rt_db_int", vec![Int, Int], Int, ""), "rt_db_float" => ("rt_db_float", vec![Int, Int], Float, ""), "rt_db_text" => ("rt_db_text", vec![Int, Int], Text, ""),
@@ -47,6 +50,8 @@ fn system(n: &str) -> Option<(&'static str, Vec<Type>, Type, &'static str)> {
     })
 }
 
+/// What needs `runtime/codi_secure.h`.
+const SECURE: &[&str] = &["rt_random", "rt_secret_len", "rt_password_hash", "rt_password_check", "rt_key_new", "rt_key_kind", "rt_key_public", "rt_key_opens", "rt_sign", "rt_signed"];
 /// What needs `runtime/codi_net.h`.
 const NET: &[&str] = &["rt_connect", "rt_listen", "rt_accept", "rt_watch", "rt_port", "rt_address", "rt_close", "rt_read", "rt_line", "rt_send", "rt_finish", "rt_protect", "rt_certify", "rt_greet", "rt_message"];
 
@@ -109,7 +114,7 @@ pub struct Gen {
     pub calls: BTreeMap<String, Vec<(String, usize)>>, pub reach: BTreeMap<String, Vec<(String, String, usize)>>,
     pub warnings: Vec<Error>,
 }
-pub struct Output { pub c: String, /** What other languages see of a library. */ pub faces: crate::library::Faces, pub gen: Gen, pub tests: usize, pub sha: bool, /** It uses `std.sqlite`. */ pub db: bool, /** It runs several tasks, so it needs threads. */ pub tasks: bool }
+pub struct Output { pub c: String, /** What other languages see of a library. */ pub faces: crate::library::Faces, pub gen: Gen, pub tests: usize, pub sha: bool, /** It uses `std.sqlite`. */ pub db: bool, /** It hashes passwords. */ pub argon: bool, /** It runs several tasks, so it needs threads. */ pub tasks: bool }
 
 pub fn cstr(s: &str) -> String {
     let mut o = String::from("\"");
@@ -170,10 +175,10 @@ pub fn compile(mods: &[Module], tests: bool, library: Option<&crate::library::Li
     };
     g.types.insert(Type::Fallible(Box::new(Type::Nothing)));
     let net = g.sys.iter().any(|s| NET.contains(s)); let db = g.sys.iter().any(|s| s.starts_with("rt_db_")); let stock = g.sys.iter().any(|s| s.starts_with("rt_stock_")); let share = g.sys.contains("rt_cell"); let lock = g.sys.contains("rt_lock"); let tasks = net || db || share || lock || g.sys.iter().any(|s| ["rt_tasks", "rt_limit", "rt_sleep", "rt_wanted"].contains(s));
-    let sys = if g.sys.is_empty() { String::new() } else { g.sys.iter().filter(|s| !["rt_limit", "rt_unlimit", "rt_wanted"].contains(s)).map(|s| format!("#define CT_USE_{s}\n")).collect::<String>() + include_str!("../runtime/codi_sys.h") + &if net { include_str!("../runtime/codi_net.h").replace("#include \"codi_java.h\"\n", include_str!("../runtime/codi_java.h")) } else { String::new() } + if share { include_str!("../runtime/codi_share.h") } else { "" } + if stock { include_str!("../runtime/codi_stock.h") } else { "" } + if db { include_str!("../runtime/codi_db.h") } else { "" } };
+    let sys = if g.sys.is_empty() { String::new() } else { g.sys.iter().filter(|s| !["rt_limit", "rt_unlimit", "rt_wanted"].contains(s)).map(|s| format!("#define CT_USE_{s}\n")).collect::<String>() + include_str!("../runtime/codi_sys.h") + &if net { include_str!("../runtime/codi_net.h").replace("#include \"codi_java.h\"\n", include_str!("../runtime/codi_java.h")) } else { String::new() } + if share { include_str!("../runtime/codi_share.h") } else { "" } + if stock { include_str!("../runtime/codi_stock.h") } else { "" } + if db { include_str!("../runtime/codi_db.h") } else { "" } + if g.sys.iter().any(|s| SECURE.contains(s)) { include_str!("../runtime/codi_secure.h") } else { "" } };
     let types = match g.emit_types() { Ok(t) => t, Err(e) => return Err(vec![e]) };
     let files: Vec<String> = mods.iter().map(|m| cstr(&m.file)).collect();
-    Ok(Output { faces, c: format!("{}{}#define CT_FILES {}\n{}\n{}{types}\n{sys}\n{protos}\n{bodies}\n{entry}", library.map_or(String::new(), |l| format!("#define CT_LIBRARY \"{}\"\n", l.name)), if tasks { format!("#define CT_TASKS\n{}{}{}{}", if net { "#define CT_NET\n" } else { "" }, if db || stock || share || lock { "#define CT_HANDS\n" } else { "" }, if g.sys.contains("rt_alone") { "#ifndef __wasm__\n#define CT_POOLS\n#endif\n" } else { "" }, ["rt_limit", "rt_unlimit", "rt_wanted"].iter().filter(|s| g.sys.contains(**s)).map(|s| format!("#define CT_USE_{s}\n")).collect::<String>()) } else { String::new() }, files.join(", "), include_str!("../runtime/codi_rt.h"), if tasks { include_str!("../runtime/codi_tasks.h") } else { "" }), tasks, sha: g.sys.contains("rt_sha256") || g.sys.contains("rt_digest"), db, gen: g, tests: ntests })
+    Ok(Output { faces, c: format!("{}{}#define CT_FILES {}\n{}\n{}{types}\n{sys}\n{protos}\n{bodies}\n{entry}", library.map_or(String::new(), |l| format!("#define CT_LIBRARY \"{}\"\n", l.name)), if tasks { format!("#define CT_TASKS\n{}{}{}{}", if net { "#define CT_NET\n" } else { "" }, if db || stock || share || lock { "#define CT_HANDS\n" } else { "" }, if g.sys.contains("rt_alone") { "#ifndef __wasm__\n#define CT_POOLS\n#endif\n" } else { "" }, ["rt_limit", "rt_unlimit", "rt_wanted"].iter().filter(|s| g.sys.contains(**s)).map(|s| format!("#define CT_USE_{s}\n")).collect::<String>()) } else { String::new() }, files.join(", "), include_str!("../runtime/codi_rt.h"), if tasks { include_str!("../runtime/codi_tasks.h") } else { "" }), tasks, sha: g.sys.contains("rt_sha256") || g.sys.contains("rt_digest"), db, argon: g.sys.contains("rt_password_hash") || g.sys.contains("rt_password_check"), gen: g, tests: ntests })
 }
 
 pub const BUILTINS: &[&str] = &["print", "print_error", "clock_ms", "read_file", "write_file", "sqrt", "to_float", "to_int", "text", "secret", "expose", "wrap_add", "wrap_mul"];

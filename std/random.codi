@@ -1,0 +1,47 @@
+// Values that nobody can guess. They come from the system, or from the browser, and are good enough for keys.
+use std.base64
+
+// Any bytes, at most a million.
+pub fn bytes(count: Int) -> Text! uses random {
+    if count < 0 or count > 1000000 { fail "there can be 0 to 1000000 random bytes at once, not {count}" }
+    return rt_random(count)
+}
+// A secret for a session, a link or a key to a service: 43 letters, digits, `-` and `_`, with 256 random bits in them.
+pub fn code() -> Secret[Text] uses random = secret(base64.url(rt_random(32)))
+// A whole number from `from` up to, but not including, `to`, like `for i in from..to`. Each is equally likely.
+pub fn int(from: Int, to: Int) -> Int! uses random {
+    if from >= to { fail "there is no number from {from} up to {to}" }
+    let count = wrap_add(to, wrap_mul(from, -1))
+    if count <= 0 { fail "there are too many numbers from {from} up to {to} to choose from" }
+    // Numbers above the last whole multiple of `count` would make some answers more likely, so they are thrown away.
+    let most = 9223372036854775807 - 9223372036854775807 % count
+    while true {
+        let n = number()
+        if n < most { return from + n % count }
+    }
+}
+// One of a list.
+pub fn pick[T](from: List[T]) -> T! uses random {
+    if from.len == 0 { fail "an empty list has nothing to pick" }
+    return from[try int(0, from.len)]
+}
+// The same things in another order. Each order is equally likely.
+pub fn shuffled[T](l: List[T]) -> List[T]! uses random {
+    var out = l
+    var i = l.len - 1
+    while i > 0 {
+        let j = try int(0, i + 1)
+        let x = out[i]
+        out[i] = out[j]
+        out[j] = x
+        i -= 1
+    }
+    return out
+}
+// 63 random bits.
+fn number() -> Int uses random {
+    let b = rt_random(8)
+    var n = b.byte(0) & 127
+    for i in 1..8 { n = n * 256 + b.byte(i) }
+    return n
+}

@@ -1,0 +1,105 @@
+// Signed tokens (JSON Web Tokens), with which one service tells another who somebody is. See docs/PASSWORDS-AND-SIGNATURES.md.
+use std.base64
+use std.json
+use std.signatures
+use std.time
+
+// The public keys of whoever makes the tokens. Each has a name, so that keys can change over time.
+struct Named { id: Text, key: signatures.PublicKey }
+pub struct Keys { all: List[Named] }
+pub fn no_keys() -> Keys = Keys { all: [] }
+pub fn Keys.with(k: Keys, id: Text, key: signatures.PublicKey) -> Keys {
+    var new = k
+    new.all.push(Named { id: id, key: key })
+    return new
+}
+// Reads the list that a sign-in service publishes (a JSON Web Key Set). Keys of other kinds, and those for other uses, are left out.
+pub fn read_keys(source: Text) -> Keys! {
+    if source.len > 1000000 { fail "this list of keys is too long" }
+    let list = match try (try json.parse(source)).get("keys").or_fail("this is not a list of keys") {
+        List(l) => l
+        _ => fail "this is not a list of keys"
+    }
+    var out = no_keys()
+    for j in list {
+        if said(j, "use").otherwise("sig") != "sig" { continue }
+        let id = said(j, "kid").otherwise("")
+        let kind = "{said(j, "kty").otherwise("")} {said(j, "crv").otherwise("")}"
+        let named = said(j, "alg").otherwise("")
+        if kind == "RSA " and (named == "" or named == "RS256") { out = out.with(id, try signatures.rs256(try part(j, "n"), try part(j, "e"))) }
+        if kind == "EC P-256" { out = out.with(id, try signatures.es256(try part(j, "x"), try part(j, "y"))) }
+        if kind == "OKP Ed25519" { out = out.with(id, try signatures.ed25519(try part(j, "x"))) }
+    }
+    if out.all.len == 0 { fail "there is no key in this list that can be used" }
+    return out
+}
+
+// What a token has to say to be accepted: who made it, for whom, and that it is still good. `slack` allows for clocks that differ, in seconds.
+pub struct Rules { issuer: Text, audience: Text, keys: Keys, pub slack: Int }
+pub fn from(issuer: Text, audience: Text, keys: Keys) -> Rules = Rules { issuer: issuer, audience: audience, keys: keys, slack: 60 }
+
+// A token that was checked. `claims` is all that it says.
+pub struct Token { pub subject: Text, pub until: time.Time, pub claims: json.Json }
+pub fn Token.text(t: Token, name: Text) -> Option[Text] = said(t.claims, name)
+// The texts in a list, such as the roles somebody has. Empty if there is none.
+pub fn Token.texts(t: Token, name: Text) -> List[Text] = match t.claims.get(name) { Some(j) => texts(j), None => [] }
+
+pub fn Rules.check(r: Rules, token: Text) -> Token! uses clock = r.check_at(token, time.now())
+pub fn Rules.check_at(r: Rules, token: Text, now: time.Time) -> Token! {
+    if token.len > 65536 { fail "this token is too long" }
+    let p = token.split(".")
+    if p.len != 3 { fail "this is not a signed token" }
+    let head = json.parse(try base64.decode_url(p[0])) catch why { fail "this is not a signed token: {why}" }
+    // The key says how it signs, and not the token. Otherwise a forger could choose a way that is easy to fake.
+    let how = said(head, "alg").otherwise("")
+    let id = said(head, "kid")
+    if head.get("crit").is_some() { fail "this token asks for something that is not known here" }
+    let signature = try base64.decode_url(p[2])
+    let signed = token.slice(0, p[0].len + 1 + p[1].len)
+    var good = false
+    var known = false
+    for k in r.keys.all {
+        if name_of(k.key.kind) != how { continue }
+        match id { Some(x) => if x != k.id { continue }, None => {} }
+        known = true
+        if k.key.check(signed, signature) { good = true }
+    }
+    if not known { fail "this token is signed with a key that is not known here" }
+    if not good { fail "the signature of this token is wrong" }
+
+    // From here on, it is what its maker wrote.
+    let claims = try json.parse(try base64.decode_url(p[1]))
+    if said(claims, "iss") != Option.Some(r.issuer) { fail "this token comes from somebody else" }
+    let whom = match said(claims, "aud") { Some(t) => [t], None => texts(claims.get("aud").otherwise(json.Json.Null)) }
+    if not whom.contains(r.audience) { fail "this token is meant for another service" }
+    let until = try (try moment(claims, "exp")).or_fail("this token does not say how long it is good")
+    if now.ns - r.slack * time.SECOND >= until.ns { fail "this token is no longer good" }
+    match try moment(claims, "nbf") { Some(t) => if now.ns + r.slack * time.SECOND < t.ns { fail "this token is not good yet" }, None => {} }
+    return Token { subject: said(claims, "sub").otherwise(""), until: until, claims: claims }
+}
+
+// Makes a token. `id` is the name of the key in the list that the other side has.
+pub fn make(claims: json.Json, key: signatures.PrivateKey, id: Text) -> Text! {
+    let head = json.Json.Object([json.field("alg", json.Json.Text(name_of(key.kind))), json.field("typ", json.Json.Text("JWT")), json.field("kid", json.Json.Text(id))])
+    let signed = "{base64.url(json.write(head, 0))}.{base64.url(json.write(claims, 0))}"
+    return "{signed}.{base64.url(try key.sign(signed))}"
+}
+
+fn name_of(k: signatures.Kind) -> Text = match k { Es256 => "ES256", Rs256 => "RS256", Ed25519 => "EdDSA" }
+fn said(j: json.Json, name: Text) -> Option[Text] = match j.get(name).otherwise(json.Json.Null) { Text(t) => Option.Some(t), _ => Option.None }
+fn texts(j: json.Json) -> List[Text] {
+    var out: List[Text] = []
+    match j { List(l) => { for x in l { match x { Text(t) => out.push(t), _ => {} } } }, _ => {} }
+    return out
+}
+fn part(j: json.Json, name: Text) -> Text! = base64.decode_url(try said(j, name).or_fail("a key in this list has no `{name}`"))
+// Some services write moments with a fraction.
+fn moment(j: json.Json, name: Text) -> Option[time.Time]! {
+    let v = match j.get(name) { Some(v) => v, None => return Option.None }
+    match v {
+        Number(n) => return Option.Some(try time.of_seconds(n))
+        Decimal(x) => if x > -1.0e10 and x < 1.0e10 { return Option.Some(try time.of_seconds(to_int(x))) }
+        _ => {}
+    }
+    fail "`{name}` in this token is not a moment"
+}

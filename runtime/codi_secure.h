@@ -1,0 +1,192 @@
+/* Random values, passwords and signatures. None of the cryptography is Codi's own: random values come from the system, Argon2
+   from its reference implementation (third_party/argon2), and signatures from the system's OpenSSL 3. */
+#ifdef CT_USE_rt_secret_len
+static int64_t rt_secret_len(ct_text t) { return t.len; }
+#endif
+#ifdef CT_USE_rt_random
+#ifndef __wasm__
+#include <fcntl.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
+/* Nobody can guess these, also not from others that came before. There is no way to go on without them. */
+static ct_text rt_random(int64_t n) {
+  ct_text t = ct_new_text(n, n); char *to = t.o->d;
+#ifdef __wasm__
+  /* The page gives 52 random bits at a time, from the browser's own source for keys. */
+  for (int64_t i = 0; i < n;) { uint64_t r = (uint64_t)ct_host_seed(); for (int k = 0; k < 6 && i < n; k++, i++) { to[i] = (char)r; r >>= 8; } }
+#else
+  int fd = -1;
+  for (int64_t i = 0; i < n;) {
+    size_t want = n - i < 1 << 20 ? (size_t)(n - i) : 1 << 20; ssize_t k = -1; errno = ENOSYS;
+#ifdef SYS_getrandom
+    if (fd < 0) k = syscall(SYS_getrandom, to + i, want, 0);
+#endif
+    if (k < 0 && errno == ENOSYS && fd < 0) { fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC); if (fd < 0) ct_trap("this system gives no random values", 0); }
+    if (k < 0 && fd >= 0) k = read(fd, to + i, want);
+    if (k > 0) i += k; else if (!k || errno != EINTR) ct_trap("this system gives no random values", 0);
+  }
+  if (fd >= 0) close(fd);
+#endif
+  return t;
+}
+#endif
+
+#if defined(CT_USE_rt_password_hash) || defined(CT_USE_rt_password_check)
+#ifdef __wasm__
+#ifdef CT_USE_rt_password_hash
+static ty_FT rt_password_hash(ct_text password, ct_text salt, int64_t memory, int64_t rounds) { ty_FT r = { 0 }; (void)password; (void)salt; (void)memory; (void)rounds; r.e = ct_fail(CT_T("passwords can't be hashed on the web target")); return r; }
+#endif
+#ifdef CT_USE_rt_password_check
+static ty_FB rt_password_check(ct_text password, ct_text hash) { ty_FB r = { 0 }; (void)password; (void)hash; r.e = ct_fail(CT_T("passwords can't be checked on the web target")); return r; }
+#endif
+#else
+extern int argon2id_hash_encoded(uint32_t rounds, uint32_t memory, uint32_t lanes, const void *password, size_t password_len, const void *salt, size_t salt_len, size_t hash_len, char *to, size_t room);
+extern int argon2id_verify(const char *hash, const void *password, size_t len);
+#define CT_ARGON_MATCH 0
+#define CT_ARGON_NO_MEMORY -22
+#define CT_ARGON_WRONG -35
+/* Each one takes a lot of memory, so only two are at work at the same time. The others wait, unless nobody wants them any more. */
+#ifdef CT_TASKS
+static int ct_argon_busy;
+static bool ct_argon_enter(void) {
+  for (;;) {
+    if (!ct_wanted()) return false; int n = __atomic_load_n(&ct_argon_busy, __ATOMIC_RELAXED); if (n < 2 && __atomic_compare_exchange_n(&ct_argon_busy, &n, n + 1, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return true;
+    struct timespec t = { 0, 2000000L }; nanosleep(&t, NULL);
+  }
+}
+static void ct_argon_leave(void) { __atomic_sub_fetch(&ct_argon_busy, 1, __ATOMIC_RELEASE); }
+#define CT_ARGON_UNWANTED CT_UNWANTED
+#else
+#define ct_argon_enter() true
+#define ct_argon_leave() ((void)0)
+#define CT_ARGON_UNWANTED CT_T("")
+#endif
+#ifdef CT_USE_rt_password_hash
+static ty_FT rt_password_hash(ct_text password, ct_text salt, int64_t memory, int64_t rounds) {
+  ty_FT r = { 0 }; char out[256]; if (!ct_argon_enter()) { r.e = ct_fail(CT_ARGON_UNWANTED); return r; }
+  int code = argon2id_hash_encoded((uint32_t)rounds, (uint32_t)memory, 1, password.p, (size_t)password.len, salt.p, (size_t)salt.len, 32, out, sizeof out); ct_argon_leave();
+  if (code) r.e = ct_fail(code == CT_ARGON_NO_MEMORY ? CT_T("there is not enough memory to hash a password") : CT_T("this password can't be hashed")); else r.v = ct_copy_text(out, (int64_t)strlen(out)); return r;
+}
+#endif
+#ifdef CT_USE_rt_password_check
+/* `std.passwords` has made sure that the hash asks for a sensible amount of work. */
+static ty_FB rt_password_check(ct_text password, ct_text hash) {
+  ty_FB r = { 0 }; char *h = malloc((size_t)hash.len + 1); if (!h) { r.e = ct_fail(CT_T("out of memory")); return r; } memcpy(h, hash.p, (size_t)hash.len); h[hash.len] = 0;
+  if (!ct_argon_enter()) { free(h); r.e = ct_fail(CT_ARGON_UNWANTED); return r; }
+  int code = argon2id_verify(h, password.len ? password.p : "", (size_t)password.len); ct_argon_leave(); free(h);
+  if (code == CT_ARGON_MATCH) r.v = true; else if (code != CT_ARGON_WRONG) r.e = ct_fail(code == CT_ARGON_NO_MEMORY ? CT_T("there is not enough memory to check a password") : CT_T("this is not a hash that `passwords.hash` made")); return r;
+}
+#endif
+#endif
+#endif
+
+#if defined(CT_USE_rt_key_new) || defined(CT_USE_rt_key_kind) || defined(CT_USE_rt_key_public) || defined(CT_USE_rt_key_opens) || defined(CT_USE_rt_sign) || defined(CT_USE_rt_signed)
+/* Kinds of keys, as `std.signatures` numbers them. */
+enum { CT_KEY_ES256, CT_KEY_RS256, CT_KEY_ED25519, CT_KEY_OTHER, CT_KEY_WEAK };
+#if defined(__wasm__) || defined(__ANDROID__)
+#ifdef __wasm__
+#define CT_NO_KEYS CT_T("signatures are not available on the web target")
+#else
+#define CT_NO_KEYS CT_T("signatures are not available on Android yet")
+#endif
+#define CT_NO_KEY(type, name, args) static type name args { type r = { 0 }; r.e = ct_fail(CT_NO_KEYS); return r; }
+#ifdef CT_USE_rt_key_new
+CT_NO_KEY(ty_FT, rt_key_new, (int64_t kind))
+#endif
+#ifdef CT_USE_rt_key_kind
+CT_NO_KEY(ty_FI, rt_key_kind, (ct_text pem))
+#endif
+#ifdef CT_USE_rt_key_public
+CT_NO_KEY(ty_FT, rt_key_public, (ct_text pem))
+#endif
+#ifdef CT_USE_rt_key_opens
+CT_NO_KEY(ty_FI, rt_key_opens, (ct_text der))
+#endif
+#ifdef CT_USE_rt_sign
+CT_NO_KEY(ty_FT, rt_sign, (ct_text pem, int64_t kind, ct_text data))
+#endif
+#ifdef CT_USE_rt_signed
+static bool rt_signed(ct_text der, int64_t kind, ct_text data, ct_text signature) { (void)der; (void)kind; (void)data; (void)signature; return false; }
+#endif
+#else
+#include <dlfcn.h>
+#include <pthread.h>
+/* What is used of OpenSSL, by its own names. `tests/signatures/openssl.c` compares this with its header files. */
+#define CT_SIGN_LIST(X) \
+  X(void *, BIO_new, (const void *)) X(const void *, BIO_s_mem, (void)) X(void *, BIO_new_mem_buf, (const void *, int)) X(int, BIO_free, (void *)) X(long, BIO_ctrl, (void *, int, long, void *)) \
+  X(void *, PEM_read_bio_PrivateKey, (void *, void **, int (*)(char *, int, int, void *), void *)) X(int, PEM_write_bio_PKCS8PrivateKey, (void *, const void *, const void *, const char *, int, int (*)(char *, int, int, void *), void *)) \
+  X(void *, d2i_PUBKEY, (void **, const unsigned char **, long)) X(int, i2d_PUBKEY, (const void *, unsigned char **)) X(void *, EVP_PKEY_Q_keygen, (void *, const char *, const char *, ...)) X(void, EVP_PKEY_free, (void *)) \
+  X(int, EVP_PKEY_is_a, (const void *, const char *)) X(int, EVP_PKEY_get_bits, (const void *)) X(int, EVP_PKEY_get_group_name, (const void *, char *, size_t, size_t *)) X(void *, EVP_MD_CTX_new, (void)) X(void, EVP_MD_CTX_free, (void *)) \
+  X(const void *, EVP_sha256, (void)) X(int, EVP_DigestSignInit, (void *, void **, const void *, void *, void *)) X(int, EVP_DigestSign, (void *, unsigned char *, size_t *, const unsigned char *, size_t)) \
+  X(int, EVP_DigestVerifyInit, (void *, void **, const void *, void *, void *)) X(int, EVP_DigestVerify, (void *, const unsigned char *, size_t, const unsigned char *, size_t)) \
+  X(void, OPENSSL_cleanse, (void *, size_t)) X(void, ERR_clear_error, (void))
+enum { CT_MEM_INFO = 3 };
+#define CT_ONE(ret, name, args) ret (*name) args;
+static struct { CT_SIGN_LIST(CT_ONE) } ct_sig;
+#undef CT_ONE
+static pthread_once_t ct_sig_once = PTHREAD_ONCE_INIT; static bool ct_sig_there;
+static void ct_sig_open(void) {
+  void *c = dlopen("libcrypto.so.3", RTLD_NOW | RTLD_LOCAL); if (!c) return;
+#define CT_ONE(ret, name, args) if (!(*(void **)&ct_sig.name = dlsym(c, #name))) return;
+  CT_SIGN_LIST(CT_ONE)
+#undef CT_ONE
+  ct_sig_there = true;
+}
+static ct_text *ct_sig_ready(void) { pthread_once(&ct_sig_once, ct_sig_open); return ct_sig_there ? NULL : ct_fail(CT_T("this system has no OpenSSL 3, which signatures need")); }
+static int ct_sig_no_password(char *to, int room, int writing, void *p) { (void)to; (void)room; (void)writing; (void)p; return -1; }
+static int64_t ct_key_kind(const void *k) {
+  char name[32] = ""; size_t n = 0; int bits = ct_sig.EVP_PKEY_get_bits(k);
+  if (ct_sig.EVP_PKEY_is_a(k, "ED25519")) return CT_KEY_ED25519; if (ct_sig.EVP_PKEY_is_a(k, "RSA")) return bits < 2048 ? CT_KEY_WEAK : bits > 8192 ? CT_KEY_OTHER : CT_KEY_RS256;
+  return ct_sig.EVP_PKEY_is_a(k, "EC") && ct_sig.EVP_PKEY_get_group_name(k, name, sizeof name, &n) == 1 && !strcmp(name, "prime256v1") ? CT_KEY_ES256 : CT_KEY_OTHER;
+}
+static void *ct_key_private(ct_text pem) {
+  void *b = pem.len && pem.len < 65536 ? ct_sig.BIO_new_mem_buf(pem.p, (int)pem.len) : NULL, *k = b ? ct_sig.PEM_read_bio_PrivateKey(b, NULL, ct_sig_no_password, NULL) : NULL; if (b) ct_sig.BIO_free(b); ct_sig.ERR_clear_error(); return k;
+}
+/* All of it has to be the key. */
+static void *ct_key_der(ct_text der) { const unsigned char *p = (const unsigned char *)der.p; void *k = der.len && der.len < 65536 ? ct_sig.d2i_PUBKEY(NULL, &p, (long)der.len) : NULL; if (k && p != (const unsigned char *)der.p + der.len) { ct_sig.EVP_PKEY_free(k); k = NULL; } ct_sig.ERR_clear_error(); return k; }
+#ifdef CT_USE_rt_key_new
+static ty_FT rt_key_new(int64_t kind) {
+  ty_FT r = { 0 }; if ((r.e = ct_sig_ready())) return r;
+  void *k = kind == CT_KEY_RS256 ? ct_sig.EVP_PKEY_Q_keygen(NULL, NULL, "RSA", (size_t)3072) : kind == CT_KEY_ES256 ? ct_sig.EVP_PKEY_Q_keygen(NULL, NULL, "EC", "P-256") : ct_sig.EVP_PKEY_Q_keygen(NULL, NULL, "ED25519"), *b = ct_sig.BIO_new(ct_sig.BIO_s_mem()); char *p = NULL; long n = 0;
+  if (k && b && ct_sig.PEM_write_bio_PKCS8PrivateKey(b, k, NULL, NULL, 0, NULL, NULL) == 1) n = ct_sig.BIO_ctrl(b, CT_MEM_INFO, 0, &p);
+  if (n > 0 && p) { r.v = ct_copy_text(p, n); ct_sig.OPENSSL_cleanse(p, (size_t)n); } else r.e = ct_fail(CT_T("OpenSSL could not make a key"));
+  if (b) ct_sig.BIO_free(b); if (k) ct_sig.EVP_PKEY_free(k); ct_sig.ERR_clear_error(); return r;
+}
+#endif
+#ifdef CT_USE_rt_key_kind
+static ty_FI rt_key_kind(ct_text pem) {
+  ty_FI r = { 0 }; if ((r.e = ct_sig_ready())) return r; void *k = ct_key_private(pem);
+  if (k) { r.v = ct_key_kind(k); ct_sig.EVP_PKEY_free(k); } else r.e = ct_fail(CT_T("this is not a private key in PEM form, or it is locked with a password")); return r;
+}
+#endif
+#ifdef CT_USE_rt_key_public
+static ty_FT rt_key_public(ct_text pem) {
+  ty_FT r = { 0 }; if ((r.e = ct_sig_ready())) return r; void *k = ct_key_private(pem); unsigned char out[4096], *p = out; int n = k ? ct_sig.i2d_PUBKEY(k, NULL) : 0;
+  if (n > 0 && n <= (int)sizeof out && ct_sig.i2d_PUBKEY(k, &p) == n) r.v = ct_copy_text((char *)out, n); else r.e = ct_fail(CT_T("this key has no public part")); if (k) ct_sig.EVP_PKEY_free(k); ct_sig.ERR_clear_error(); return r;
+}
+#endif
+#ifdef CT_USE_rt_key_opens
+static ty_FI rt_key_opens(ct_text der) {
+  ty_FI r = { 0 }; if ((r.e = ct_sig_ready())) return r; void *k = ct_key_der(der); if (k) { r.v = ct_key_kind(k); ct_sig.EVP_PKEY_free(k); } else r.e = ct_fail(CT_T("this is not a public key")); return r;
+}
+#endif
+#ifdef CT_USE_rt_sign
+static ty_FT rt_sign(ct_text pem, int64_t kind, ct_text data) {
+  ty_FT r = { 0 }; if ((r.e = ct_sig_ready())) return r; void *k = ct_key_private(pem), *m = ct_sig.EVP_MD_CTX_new(); unsigned char out[1024]; size_t n = sizeof out; const unsigned char *d = (const unsigned char *)(data.len ? data.p : "");
+  if (k && m && ct_key_kind(k) == kind && ct_sig.EVP_DigestSignInit(m, NULL, kind == CT_KEY_ED25519 ? NULL : ct_sig.EVP_sha256(), NULL, k) == 1 && ct_sig.EVP_DigestSign(m, out, &n, d, (size_t)data.len) == 1) r.v = ct_copy_text((char *)out, (int64_t)n);
+  else r.e = ct_fail(CT_T("OpenSSL could not sign with this key")); if (m) ct_sig.EVP_MD_CTX_free(m); if (k) ct_sig.EVP_PKEY_free(k); ct_sig.ERR_clear_error(); return r;
+}
+#endif
+#ifdef CT_USE_rt_signed
+/* Only a signature that OpenSSL calls right is right. Everything else is not, whatever the reason. */
+static bool rt_signed(ct_text der, int64_t kind, ct_text data, ct_text signature) {
+  ct_text *e = ct_sig_ready(); if (e) { drop_T(e); ct_free(e); return false; }
+  void *k = ct_key_der(der), *m = ct_sig.EVP_MD_CTX_new(); const unsigned char *d = (const unsigned char *)(data.len ? data.p : "");
+  bool good = k && m && signature.len > 0 && signature.len <= 1024 && ct_key_kind(k) == kind && ct_sig.EVP_DigestVerifyInit(m, NULL, kind == CT_KEY_ED25519 ? NULL : ct_sig.EVP_sha256(), NULL, k) == 1
+    && ct_sig.EVP_DigestVerify(m, (const unsigned char *)signature.p, (size_t)signature.len, d, (size_t)data.len) == 1;
+  if (m) ct_sig.EVP_MD_CTX_free(m); if (k) ct_sig.EVP_PKEY_free(k); ct_sig.ERR_clear_error(); return good;
+}
+#endif
+#endif
+#endif

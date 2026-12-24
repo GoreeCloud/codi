@@ -13,6 +13,7 @@ fun main() {
                 "serve" -> Safe.serve(a[1].toLong(), a[2].toLong(), a[3], a[4])
                 "talk" -> Safe.talk(a[1].toLong(), a[2], a[3], a[4])
                 "total" -> Safe.total(a[1].toLong(), a[2], a[3], a[4], a[5].toLong())
+                "secrets" -> Safe.secrets(a[1])
                 "threads" -> java.io.File("/proc/self/task").list()!!.size.toString()
                 "files" -> java.io.File("/proc/self/fd").list()!!.size.toString()
                 "tidy" -> { repeat(3) { System.gc(); System.runFinalization() }; Runtime.getRuntime().let { it.totalMemory() - it.freeMemory() }.toString() }
