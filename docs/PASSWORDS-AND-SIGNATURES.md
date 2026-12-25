@@ -87,7 +87,7 @@ fn main() -> ! uses io, random, clock {
 }
 ```
 
-`tokens.read_keys(text)` reads the list of keys that a sign-in service publishes. Fetch it with `std.http`, and again now and then, because keys change.
+`tokens.read_keys(text)` reads the list of keys that a sign-in service publishes. Fetch it with `std.http`, and again now and then, because keys change. `tokens.list_keys(...)` writes such a list for your own keys. To sign people in to a website, [`std.openid`](SIGNING-IN.md#through-goreecloud-identity) does all of this.
 
 A token is only accepted if
 
