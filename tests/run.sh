@@ -60,6 +60,7 @@ if echo 'int main(void){return 0;}' > "$T/a.c" && gcc -fsanitize=address,undefin
 fi
 python3 tests/floats.py "${CODI_FLOATS:-5000}" "${CODI_SEED:-1}" > "$T/n" 2>&1; ok $? "$(tail -1 "$T/n")"; grep FAIL "$T/n"
 ROOT=$(pwd); (cd "$T" && python3 "$ROOT/tests/fuzz.py" "${CODI_FUZZ:-40}" "${CODI_SEED:-1}" > "$T/f" 2>&1); ok $? "$(tail -1 "$T/f")"; grep -A6 FAIL "$T/f"
+if command -v clang > /dev/null && command -v node > /dev/null; then python3 tests/forge.py --seconds "${CODI_FORGE:-20}" --seed "${CODI_SEED:-1}" > "$T/f" 2>&1; ok $? "$(tail -1 "$T/f")"; grep -A50 FAIL "$T/f"; else echo "skip  Codi Forge, which needs clang and node"; fi
 for f in tests/fail/*.codi; do
   want=$(sed -n '1s/^\/\/ expect: //p' "$f"); out=$(timeout 10 $C check "$f" 2>&1); r=$?
   [ $r = 1 ] && printf '%s' "$out" | grep -qF -- "$want"; ok $? "rejects $(basename "$f" .codi)"

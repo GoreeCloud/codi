@@ -266,10 +266,12 @@ fn tidy(args: &[String]) {
     if bad || check && changed > 0 { exit(1) }
 }
 
+/// Every program is compiled with `-ffp-contract=off`: otherwise `a * b + c` is rounded once where the processor can do that, or the
+/// compiler can work it out ahead, and twice elsewhere, so a phone, a computer and a browser would give different numbers.
 fn cc(src: &Path, dest: &Path, web: bool, hacl: Option<&Path>, check_memory: bool, out: &gen::Output) {
     let name = std::env::var("CODI_CC").unwrap_or_else(|_| if web { "clang".into() } else { "cc".into() });
     let mut c = Command::new(&name);
-    c.args(["-std=gnu11", "-O2", "-w", "-fno-strict-aliasing"]);
+    c.args(["-std=gnu11", "-O2", "-w", "-fno-strict-aliasing", "-ffp-contract=off"]);
     if web { c.args(["--target=wasm32", "-ffreestanding", "-nostdlib", "-mbulk-memory", "-Wl,--no-entry", "-Wl,-z,stack-size=1048576", "-Wl,--stack-first"]); }
     if check_memory { c.arg("-DCT_CHECK_MEMORY"); }
     if let Ok(f) = std::env::var("CODI_CFLAGS") { c.args(f.split_whitespace()); }
@@ -281,17 +283,21 @@ fn cc(src: &Path, dest: &Path, web: bool, hacl: Option<&Path>, check_memory: boo
     }
     c.arg(src).arg("-o").arg(dest);
     if !web { c.arg("-lm"); if out.tasks || out.argon { c.arg("-pthread"); } }
-    match c.output() {
+    match built(&mut c) {
         Ok(o) if o.status.success() => {}
         Ok(o) => { eprintln!("{}", String::from_utf8_lossy(&o.stderr)); die("internal error: the generated C did not compile. This is a Codi bug, not yours.") }
         Err(e) => die(&format!("can't start the C compiler `{name}`: {e}")),
     }
 }
 
+/// Runs a C compiler. Clang stops at 256 brackets inside one another unless it is told more, and gcc does not know that option.
+fn built(c: &mut Command) -> std::io::Result<std::process::Output> {
+    let o = c.output()?; if !o.status.success() && String::from_utf8_lossy(&o.stderr).contains("-fbracket-depth") { return c.arg("-fbracket-depth=8192").output(); } Ok(o)
+}
 fn folder(p: &Path) -> Result<(), String> { std::fs::create_dir_all(p).map_err(|e| format!("can't make the folder {}: {e}", p.display())) }
 fn put(p: &Path, text: &str) -> Result<(), String> { std::fs::write(p, text).map_err(|e| format!("can't write {}: {e}", p.display())) }
 fn run(mut c: Command, what: &str) -> Result<(), String> {
-    match c.output() { Ok(o) if o.status.success() => Ok(()), Ok(o) => Err(format!("{}\n{what} failed", String::from_utf8_lossy(&o.stderr))), Err(e) => Err(format!("can't start `{}`: {e}", c.get_program().to_string_lossy())) }
+    match built(&mut c) { Ok(o) if o.status.success() => Ok(()), Ok(o) => Err(format!("{}\n{what} failed", String::from_utf8_lossy(&o.stderr))), Err(e) => Err(format!("can't start `{}`: {e}", c.get_program().to_string_lossy())) }
 }
 /// The Kotlin file, if there is one.
 fn put_kotlin(out: &gen::Output, to: &Path) -> Result<String, String> {
@@ -325,7 +331,7 @@ fn sqlite(dir: &Path, cc: &Path, flags: &[&str]) -> Result<PathBuf, String> {
 /// Compiles a library to object files with a C compiler and its flags. Only exported functions can be seen from outside.
 fn objects(name: &str, dir: &Path, out: &gen::Output, cc: &Path, flags: &[&str], check_memory: bool, own_sqlite: bool) -> Result<Vec<PathBuf>, String> {
     let bad = |e: std::io::Error| format!("can't write the build file: {e}");
-    let compile = |src: &Path, obj: &Path, more: &[&Path]| { let mut c = Command::new(cc); c.args(["-std=gnu11", "-O2", "-w", "-fno-strict-aliasing", "-fPIC", "-fvisibility=hidden"]).args(flags); if check_memory { c.arg("-DCT_CHECK_MEMORY"); } if out.db && own_sqlite { c.arg("-DCT_OWN_SQLITE"); } if out.argon { for n in ["argon2id_hash_encoded", "argon2id_verify"] { c.arg(format!("-D{n}={name}_argon_{n}")); } } for m in more { c.arg("-I").arg(m); } c.arg("-c").arg(src).arg("-o").arg(obj); run(c, "compiling the library") };
+    let compile = |src: &Path, obj: &Path, more: &[&Path]| { let mut c = Command::new(cc); c.args(["-std=gnu11", "-O2", "-w", "-fno-strict-aliasing", "-ffp-contract=off", "-fPIC", "-fvisibility=hidden"]).args(flags); if check_memory { c.arg("-DCT_CHECK_MEMORY"); } if out.db && own_sqlite { c.arg("-DCT_OWN_SQLITE"); } if out.argon { for n in ["argon2id_hash_encoded", "argon2id_verify"] { c.arg(format!("-D{n}={name}_argon_{n}")); } } for m in more { c.arg("-I").arg(m); } c.arg("-c").arg(src).arg("-o").arg(obj); run(c, "compiling the library") };
     let mut objs = vec![dir.join(format!("{name}.o"))]; let h = dir.join("hacl"); let inc = h.join("include");
     if out.sha {
         for (f, text) in HACL { let p = h.join(f); std::fs::create_dir_all(p.parent().unwrap()).and_then(|_| std::fs::write(&p, text)).map_err(bad)?; }
@@ -381,9 +387,9 @@ fn make_web_library(name: &str, dir: &Path, out: &gen::Output, to: &str, check_m
     let to = Path::new(to); folder(to)?;
     let cc = std::env::var("CODI_CC").unwrap_or_else(|_| "clang".into()); let file = |e: &str| to.join(format!("{name}.{e}")); let mut c = Command::new(&cc);
     // The stack comes first in memory, so one that grows too large hits the edge instead of the program's data.
-    c.args(["-std=gnu11", "-O2", "-w", "-fno-strict-aliasing", "--target=wasm32", "-ffreestanding", "-nostdlib", "-mbulk-memory", "-fvisibility=hidden", "-Wl,--no-entry", "-Wl,--export-dynamic", "-Wl,--export=__stack_pointer", "-Wl,-z,stack-size=1048576", "-Wl,--stack-first"]);
+    c.args(["-std=gnu11", "-O2", "-w", "-fno-strict-aliasing", "-ffp-contract=off", "--target=wasm32", "-ffreestanding", "-nostdlib", "-mbulk-memory", "-fvisibility=hidden", "-Wl,--no-entry", "-Wl,--export-dynamic", "-Wl,--export=__stack_pointer", "-Wl,-z,stack-size=1048576", "-Wl,--stack-first"]);
     if check_memory { c.arg("-DCT_CHECK_MEMORY"); } c.args(std::env::var("CODI_CFLAGS").unwrap_or_default().split_whitespace()).arg(dir.join("program.c")).arg("-o").arg(file("wasm"));
-    match c.output() { Ok(o) if o.status.success() => {} Ok(o) => return Err(format!("{}\ncompiling the library failed", String::from_utf8_lossy(&o.stderr))), Err(e) => return Err(format!("can't start `{cc}`: {e}")) }
+    match built(&mut c) { Ok(o) if o.status.success() => {} Ok(o) => return Err(format!("{}\ncompiling the library failed", String::from_utf8_lossy(&o.stderr))), Err(e) => return Err(format!("can't start `{cc}`: {e}")) }
     for (e, text) in [("mjs", &out.faces.js), ("d.mts", &out.faces.ts)] { put(&file(e), text)?; }
     println!("built {}, {} and {}", file("wasm").display(), file("mjs").display(), file("d.mts").display()); Ok(())
 }

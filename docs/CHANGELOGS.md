@@ -1,6 +1,17 @@
 # Changelogs
 
-## Unreleased: 0.0.26, 2026-12-25
+## Unreleased: 0.0.28, 2026-12-25
+
+- **Fixed:** programs with more than about 250 operators, `else if` or calls in a row did not build for the web, for Android or with clang. The compiler said it was fine, and then the C compiler stopped.
+- **Fixed:** decimal numbers could differ between a computer, a phone and a browser. `0.1 * 10.0 - 1.0` was `0.0` on one and `5.551115123125783e-17` on another, because some of them round `a * b + c` only once. Every step is now rounded, everywhere.
+- **Fixed:** checking a very long sum took time that grew with its square. A sum of 100,000 numbers now takes 0.1 seconds instead of 33.
+- **Faster:** a table of 5,000 texts is built in 0.1 seconds instead of 9 with gcc and 45 with clang.
+- **Changed:** over 500 calls, fields and indexes in a row are refused with a message, and so are more than 200 `not` or `?` in a row.
+- New: [Codi Forge](FORGE.md) gives the compiler random programs at every change, builds each one in several ways, and makes a fault that it finds small.
+
+0.0.27 is another change that is not finished yet.
+
+## 0.0.26, not released, 2026-12-25
 
 - `std.guesses` slows down whoever guesses passwords or codes, for each person and for each address. It works in memory, in SQLite and in PostgreSQL. See [Slowing down guesses](SIGNING-IN.md#slowing-down-guesses).
 

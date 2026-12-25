@@ -244,4 +244,4 @@ def main():
                     break
             if bad >= 5: break
     print(f'{seed - first + 1} random programs, {bad} failed'); sys.exit(bad > 0)
-main()
+if __name__ == '__main__': main()

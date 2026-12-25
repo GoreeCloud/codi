@@ -4,12 +4,12 @@ permissions: { contents: read }
 jobs:
   # `main` asks for this one check, so it stands for all the others.
   test:
-    needs: [suite, android, goreemark, identity]
+    needs: [suite, forge, android, goreemark, identity]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - run: '[ "${{ needs.suite.result }} ${{ needs.android.result }} ${{ needs.goreemark.result }} ${{ needs.identity.result }}" = "success success success success" ]'
+      - run: '[ "${{ needs.suite.result }} ${{ needs.forge.result }} ${{ needs.android.result }} ${{ needs.goreemark.result }} ${{ needs.identity.result }}" = "success success success success success" ]'
   suite:
     # Phones have ARM processors, so everything is also tested on one.
     strategy: { fail-fast: false, matrix: { os: [ubuntu-24.04, ubuntu-24.04-arm] } }
@@ -24,6 +24,16 @@ jobs:
         with: { repository: GoreeCloud/UCLI-tools, ref: 1e3b4ee4805576f28a364af7d6ba63c772a29e9b, path: UCLI-tools }
       - run: tests/run.sh
         env: { UCLI_TOOLS: UCLI-tools }
+  # Codi Forge: other random programs at every run. The number that it prints first makes the same ones again.
+  forge:
+    strategy: { fail-fast: false, matrix: { os: [ubuntu-24.04, ubuntu-24.04-arm] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y clang lld
+      - run: cargo build --release --locked
+      - run: python3 tests/forge.py --seconds 600 --seed "$GITHUB_RUN_ID"
   # Signing in with the engine that GoreeCloud Identity is built from, in the same version, 26.8.4.
   identity:
     runs-on: ubuntu-24.04
