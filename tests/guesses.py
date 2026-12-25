@@ -104,10 +104,10 @@ if __name__ == '__main__':
         else: print('skip  guesses in PostgreSQL: it is not here')
         # Addresses, next to Python's own reading of them.
         p = Program(program, 'memory', (5, 20, 30, 900, 86400), shim); R = random.Random(SEED)
-        for _ in range(500):
-            ip = ipaddress.IPv6Address(sum((R.choice([0, 0, 1, 0xffff, R.randrange(65536)])) << (16 * i) for i in range(8))); a = R.choice([str(ip), ip.exploded, str(ip).upper(), f'[{ip}]:{R.randrange(1, 65536)}'])
+        for _ in range(3000):
+            n = sum((R.choice([0, 0, 1, 0xffff, R.randrange(65536)])) << (16 * i) for i in range(8)); n = R.choice([n, n, 0xffff << 32 | n & 0xffffffff, n & 0xffffffff]); ip = ipaddress.IPv6Address(n); g = [f'{n >> s & 0xffff:x}' for s in range(112, -1, -16)]; dots = ':'.join(g[:6]) + ':' + str(ipaddress.IPv4Address(n & 0xffffffff)); a = R.choice([str(ip), ip.exploded, str(ip).upper(), f'[{ip}]:{R.randrange(1, 65536)}', ':'.join(g), ':'.join(x.zfill(4) for x in g).upper(), dots, f'[{dots}]:80', dots.replace('0:0:0:0:0:', '::', 1) if dots.startswith('0:0:0:0:0:') else dots])
             ok(p.say(f'network {a}') == network(a), f'the network of {a}')
-        for a in ('1.2.3.4', '1.2.3.4:5', '[::ffff:1.2.3.4]:5', '::ffff:1.2.3.4', '::FFFF:1.2.3.4', '::', '::1', '::ffff:102:304', '::FFFF:0:1', '[0:0:0:0:0:FFFF:c0a8:00Ff]:7', '::fffe:102:304', '1::ffff:102:304', 'fe80::1%eth0', '1::', '1:2:3:4:5:6:7::'): ok(p.say(f'network {a}') == network(a), f'the network of {a}', p.say(f'network {a}'))
+        for a in ('1.2.3.4', '1.2.3.4:5', '[::ffff:1.2.3.4]:5', '::ffff:1.2.3.4', '::FFFF:1.2.3.4', '::', '::1', '::ffff:102:304', '::FFFF:0:1', '[0:0:0:0:0:FFFF:c0a8:00Ff]:7', '::fffe:102:304', '1::ffff:102:304', '64:ff9b::1.2.3.4', '::1.2.3.4', 'fe80::1%eth0', '1::', '1:2:3:4:5:6:7::'): ok(p.say(f'network {a}') == network(a), f'the network of {a}', p.say(f'network {a}'))
         # Whoever tries thousands of names does not push out what is known about one that is under attack.
         [p.say('check 5.5.5.5 ada wrong') for _ in range(6)]; start = time.time(); p.say('fill 6000'); spent = (time.time() - start) / 6; ok(p.say('check 5.5.5.6 ada right') == 'wait 30', 'many names do not clear the one that matters'); got = [p.say(f'check 6.6.6.{i} n0 wrong') for i in range(6)]; ok(got == ['wrong'] * 6, 'but the oldest of those with one wrong password', got); p.end()
         for bad in ((0, 1, 1, 1, 1), (1, 0, 1, 1, 1), (1, 1, 0, 1, 1), (1, 1, 5, 4, 9), (1, 1, 1, 86401, 86401), (1, 1, 1, 10, 9)): p = Program(program, 'memory', bad, shim); code, err = p.end(); ok(code != 0 and 'at least one wrong' in err, f'rules {bad} are refused', err)

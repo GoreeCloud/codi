@@ -95,30 +95,39 @@ fn pause(r: Rules, over: Int) -> Int {
 pub fn network(from: Text) -> Text {
     let host = if from.starts_with("[") { from.slice(1, from.len).split("]")[0] } else { if from.split(":").len == 2 { from.split(":")[0] } else { from } }
     if not host.contains(":") { return host }
-    if lower(host).starts_with("::ffff:") and host.contains(".") { return host.slice(7, host.len) }
-    let half = host.split("%")[0].split("::")
-    var groups: List[Text] = []
-    for x in half[0].split(":") { if x != "" { groups.push(x) } }
+    let half = lower(host.split("%")[0]).split("::")
+    var groups = pieces(half[0])
     if half.len > 1 {
-        let end = half[1].split(":").filter(fn(x) = x != "")
+        let end = pieces(half[1])
         while groups.len + end.len < 8 { groups.push("0") }
         for x in end { groups.push(x) }
     }
     // An address of the older kind, written like one of the newer.
-    if groups.len == 8 and groups.map(fn(x) = short(lower(x))).join(":").starts_with("0:0:0:0:0:ffff:") { return "{number(groups[6]) / 256}.{number(groups[6]) % 256}.{number(groups[7]) / 256}.{number(groups[7]) % 256}" }
+    if groups.len == 8 and groups.join(":").starts_with("0:0:0:0:0:ffff:") { return "{number(groups[6], 16) / 256}.{number(groups[6], 16) % 256}.{number(groups[7], 16) / 256}.{number(groups[7], 16) % 256}" }
     var out: List[Text] = []
-    for x in groups { if out.len < 4 { out.push(short(lower(x))) } }
+    for x in groups { if out.len < 4 { out.push(x) } }
     return out.join(":") + "::"
 }
+// The groups between the colons, each in one spelling. The last one can be written with dots, and stands for two.
+fn pieces(t: Text) -> List[Text] {
+    var out: List[Text] = []
+    for x in t.split(":") {
+        let d = x.split(".")
+        if d.len == 4 { for i in 0..2 { out.push(hex(number(d[2 * i], 10) * 256 + number(d[2 * i + 1], 10))) } } else { if x != "" { out.push(short(x)) } }
+    }
+    return out
+}
+const DIGITS = "0123456789abcdef"
+fn number(t: Text, base: Int) -> Int {
+    var n = 0
+    for i in 0..t.len { if n < 65536 { n = n * base + DIGITS.find(t.slice(i, i + 1)) } }
+    return n
+}
+fn hex(n: Int) -> Text = if n < 16 { DIGITS.slice(n, n + 1) } else { hex(n / 16) + DIGITS.slice(n % 16, n % 16 + 1) }
 fn short(t: Text) -> Text {
     var at = 0
     while at < t.len - 1 and t.byte(at) == 48 { at += 1 }
     return t.slice(at, t.len)
-}
-fn number(hex: Text) -> Int {
-    var n = 0
-    for i in 0..hex.len { n = n * 16 + "0123456789abcdef".find(lower(hex.slice(i, i + 1))) }
-    return n
 }
 fn lower(t: Text) -> Text = t.split("A").join("a").split("B").join("b").split("C").join("c").split("D").join("d").split("E").join("e").split("F").join("f")
 
