@@ -20,11 +20,11 @@
 
 ## OpenSSL 3 - used from the system, not copied
 
-- **What:** TLS for `std.net`, the cryptography for signing in to PostgreSQL, and `std.signatures`. Programs open `libssl.so.3` and `libcrypto.so.3` when they first need them. Nothing of OpenSSL is in this repository or in the programs that Codi builds.
+- **What:** TLS for `std.net`, the cryptography for signing in to PostgreSQL, `std.signatures` and `std.sealing`. Programs open `libssl.so.3` and `libcrypto.so.3` when they first need them. Nothing of OpenSSL is in this repository or in the programs that Codi builds.
 - **Why this one:** it is already on GoreeCloud's servers and gets its repairs through their normal updates, which then reach every Codi program at once. Version 3.5 is supported until April 2030.
 - **Looked at, not taken:** Mbed TLS, which could have been built in and would also cover Android. Every repair would have meant building every program again. In October 2026 its maintainers announced that they stop work on its TLS part in April 2027, and Linaro, NXP and Espressif are taking over. It stays an option for Android once that has settled.
 - **License:** Apache-2.0.
-- **How it is used:** `runtime/codi_net.h` names the functions and numbers that it needs. `tests/net/openssl.c` compares the numbers with OpenSSL's header files. `runtime/codi_secure.h` and `tests/secure/openssl.c` do the same for signatures.
+- **How it is used:** `runtime/codi_net.h` names the functions and numbers that it needs. `tests/net/openssl.c` compares the numbers with OpenSSL's header files. `runtime/codi_secure.h` and `tests/secure/openssl.c` do the same for signatures and sealing.
 
 ## sqlite/ - SQLite, for Android only
 
@@ -39,5 +39,5 @@
 
 ## Wycheproof - only for tests
 
-- **What:** `tests/secure/vectors.txt` holds signatures that programs have got wrong before, right ones and wrong ones.
+- **What:** `tests/secure/vectors.txt` holds signatures and sealed data that programs have got wrong before, right ones and wrong ones.
 - **Source and license:** [Wycheproof](https://github.com/C2SP/wycheproof) revision `cb2308fa39a7451e03405ef4796d62dc9924d82d`, under Apache-2.0, (c) the Wycheproof authors. `tests/secure/vectors.py` wrote it in a shorter form. Nothing of it is in Codi or in programs.

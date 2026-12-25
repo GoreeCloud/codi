@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""std.random, std.passwords, std.signatures and std.tokens against Go, Argon2, OpenSSL and Wycheproof's collection. Usage: tests/secure.py [amount] [seed]"""
+"""std.random, std.passwords, std.signatures, std.tokens and std.sealing against Go, Argon2, OpenSSL and Wycheproof's collection. Usage: tests/secure.py [amount] [seed]"""
 import base64, ctypes, json, os, random, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 import net
 from net import CODI, ROOT, ok, run
 
 hexed = lambda b: (b if isinstance(b, bytes) else b.encode()).hex() or '-'; plain = lambda h: b'' if h == '-' else bytes.fromhex(h)
+CLOSED = "error: this can't be opened: it was changed, or sealed with another key or for something else"; written = lambda key: base64.urlsafe_b64encode(key).decode().rstrip('=')
 class Side:
     """A program that answers one line after another."""
     def __init__(self, *command, **env): self.p = subprocess.Popen([str(c) for c in command], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env={**os.environ, **env})
@@ -28,6 +29,13 @@ if __name__ == '__main__':
                 got = codi.ask('check', form, w[3], w[4], kind, *key); count += 1
                 if got != {'v': 'true', 'i': 'false'}.get(w[2], got) or got not in ('true', 'false'): same.append((kind, form, w[1], w[2], got))
         ok(not same and count > 1200, f"{count} signatures from Wycheproof's collection", same[:5])
+
+        # Sealed data that programs have got wrong before.
+        same, count = [], 0
+        for line in (ROOT / 'tests/secure/vectors.txt').read_text().splitlines():
+            w = line.split(' ')
+            if w[0] == 'S': got = codi.ask('open', written(plain(w[3])), '01' + plain(w[4]).hex() + plain(w[7]).hex(), w[5]); count += 1; same += [(w[1], w[2], got)] if got != {'v': w[6], 'i': CLOSED}[w[2]] else []
+        ok(not same and count == 66, f"{count} sealed texts from Wycheproof's collection", same[:5])
 
         if not shutil.which('go'): print('skip  signatures next to Go: not here'); net.bad += bool(os.environ.get('CI'))
         else:
@@ -53,6 +61,20 @@ if __name__ == '__main__':
             # Keys that are damaged are refused, or are other keys. They never crash anything.
             for i in range(AMOUNT * 3):
                 k = R.choice(kinds); which = R.choice([private, public]); d = bytearray(plain(which[k])); [d.__setitem__(R.randrange(len(d)), R.randrange(256)) for _ in range(R.choice([1, 3, 30]))]; got = codi.ask('sign' if which is private else 'read', hexed(bytes(d)), *(['-'] if which is private else [])); ok(got.startswith('error: ') or re.fullmatch('[0-9a-f]+( [0-9a-f]+)?', got), 'a damaged key', got)
+
+            # Sealed data in both directions, and changed in every way.
+            wrong = []
+            for i in range(AMOUNT * 5):
+                key = R.randbytes(32); data, about = R.randbytes(R.choice([0, 1, 15, 16, 17, 1000, 70000])), R.randbytes(R.choice([0, 1, 16, 300])); s, m = plain(go.ask('lock', key.hex(), hexed(data), hexed(about))), codi.ask('seal', written(key), hexed(data), hexed(about))
+                a = (codi.ask('open', written(key), hexed(s), hexed(about)), go.ask('unlock', key.hex(), m, hexed(about)), len(plain(m)) - len(data)); bad, other = bytearray(s), about; how = R.randrange(5)
+                if how == 0: bad[R.randrange(1, len(bad))] ^= 1 << R.randrange(8)
+                elif how == 1: bad = bad[:R.randrange(29, len(bad))] if len(bad) > 29 else bad + b'x'
+                elif how == 2: bad += R.randbytes(R.choice([1, 40]))
+                elif how == 3: other = about + b'x'
+                else: key = R.randbytes(32)
+                b = codi.ask('open', written(key), hexed(bytes(bad)), hexed(other))
+                if a != (hexed(data), hexed(data), 29) or b != CLOSED: wrong.append((how, len(data), [str(x)[:60] for x in a], b[:90]))
+            ok(not wrong, f'{AMOUNT * 5} sealed texts in both directions, and as many that were changed', wrong[:3])
 
             # Tokens that Go makes, and that Codi makes.
             keys = hexed(go.ask('list')); good = {'iss': 'https://id.example', 'aud': 'notes', 'sub': 'grün', 'exp': 1000600, 'iat': 999999, 'realm': {'roles': ['a']}, 'roles': ['family', 'admin']}
@@ -85,6 +107,11 @@ if __name__ == '__main__':
         for i in range(AMOUNT * 5):
             d = bytearray(b'$argon2id$v=19$m=256,t=2,p=1$c29tZXNhbHQ$nf65EOgLrQMR/uIPnA4rEsF5h7TKyQwu9U1bMCHGi/4'); d[R.randrange(len(d))] = R.choice(b'$=,0123456789abcXYZ/+\0 -') ; got = codi.ask('password', hexed(PASSWORD), hexed(bytes(d))); ok(got == 'false' or got.startswith('error: ') or bytes(d).endswith(b'$nf65EOgLrQMR/uIPnA4rEsF5h7TKyQwu9U1bMCHGi/4') and bytes(d).startswith(b'$argon2id$v=19$m=256,t=2,p=1$c29tZXNhbHQ') , 'a damaged hash', f'{bytes(d)} {got}')
 
+        k = written(R.randbytes(32)); big = R.randbytes(3000000); ok(codi.ask('open', k, codi.ask('seal', k, hexed(big), '-'), '-') == hexed(big), 'three million sealed bytes'); once = {plain(codi.ask('seal', k, '-', '-'))[1:13] for _ in range(1000)}; ok(len(once) == 1000, 'the random bytes are never the same'); ok(codi.ask('many', k, 2000) == '2000', '2,000 tasks seal with one key')
+        for i in range(AMOUNT * 5):
+            b = list(k); at = R.randrange(43); b[at] = R.choice('=+/ .~@[`{:,^') if at < 42 or R.random() < .5 else 'BCDFGHJKLMN'[R.randrange(11)]; got = codi.ask('seal', ''.join(b), '-', '-') if ' ' not in b else CLOSED
+            if ' ' not in b: ok(got == 'error: this is not a key that `sealing.new_key` made', 'a damaged key', (''.join(b), got))
+
         # Many at once take turns, so that a crowd at the door can't use up all memory.
         ok(codi.ask('crowd', 12) == '12', 'twelve passwords at once'); most = int(re.search(r'VmHWM:\s+(\d+)', Path(f'/proc/{codi.p.pid}/status').read_text())[1]) // 1024; ok(most < 300, 'and only two of them take memory at a time', f'{most} MB'); start = time.monotonic(); got = codi.ask('hurry', 300); took = time.monotonic() - start; ok(got == 'error: this took longer than 300 ms' and took < 3, 'and they stop when nobody waits any more', f'{got} {took}')
 
@@ -97,9 +124,9 @@ if __name__ == '__main__':
         s = bad(SHORT='1'); a, b = plain(s.ask('random', 1000)), plain(s.ask('random', 1000)); ok(len(a) == len(b) == 1000 and a != b and a.count(0) < 30, 'random values that come in small pieces', a[:50]); s.end()
         s = bad(NO_GETRANDOM='1'); a, b = plain(s.ask('random', 1000)), plain(s.ask('random', 1000)); ok(len(a) == len(b) == 1000 and a != b and a.count(0) < 30, 'an old kernel', a[:50]); s.end()
         s = bad(NO_GETRANDOM='1', NO_RANDOM='1'); got = s.ask('random', 5); code, err = s.end(); ok(got == '' and code != 0 and 'this system gives no random values' in err, 'without random values the program stops', f'{got} {code} {err}')
-        s = bad(NO_CRYPTO='1'); got = s.ask('new', 'es256', '-'); ok(got == 'error: this system has no OpenSSL 3, which signatures need' and not s.ask('hash', hexed('x')).startswith('error'), 'without OpenSSL it says so, and passwords still work', got); s.end()
+        s = bad(NO_CRYPTO='1'); got = s.ask('new', 'es256', '-'); ok(got == 'error: this system has no OpenSSL 3, which signatures need' and not s.ask('hash', hexed('x')).startswith('error'), 'without OpenSSL it says so, and passwords still work', got); got = s.ask('seal', k, '-', '-'); ok(got == 'error: this system has no OpenSSL 3, which sealing needs', 'and so does sealing', got); s.end()
         if Path('/usr/include/openssl/evp.h').exists():
-            ours = re.search(r'#define CT_SIGN_LIST.*?enum \{ CT_MEM_INFO[^\n]*\n', (ROOT / 'runtime/codi_secure.h').read_text(), re.S)[0]; (t / 'ours.h').write_text('#include <stddef.h>\n' + ours); r = run('gcc', '-Wall', '-Wno-unused', '-Wno-cast-function-type', '-I', t, '-c', 'tests/secure/openssl.c', '-o', t / 'x.o'); ok(r.returncode == 0, "the names and numbers are OpenSSL's own", r.stderr.decode())
+            ours = re.search(r'#define CT_SIGN_LIST.*?enum \{ CT_MEM_INFO[^\n]*\n', (ROOT / 'runtime/codi_secure.h').read_text(), re.S)[0] + re.search(r'#define CT_SEAL_LIST.*?enum \{ CT_TAG_GET[^\n]*\n', (ROOT / 'runtime/codi_secure.h').read_text(), re.S)[0]; (t / 'ours.h').write_text('#include <stddef.h>\n' + ours); r = run('gcc', '-Wall', '-Wno-unused', '-Wno-cast-function-type', '-I', t, '-c', 'tests/secure/openssl.c', '-o', t / 'x.o'); ok(r.returncode == 0, "the names and numbers are OpenSSL's own", r.stderr.decode())
         else: print("skip  OpenSSL's header files: not here")
 
         # Under the sanitizers, a part of the same.
@@ -107,7 +134,7 @@ if __name__ == '__main__':
             (t / 'p.c').write_text('int main(void) { return 0; }\n')
             if run('gcc', *flags.split(), t / 'p.c', '-o', t / 'p').returncode or run(t / 'p').returncode: print(f'skip  the {name} sanitizer: not here'); continue
             r = run(CODI, 'build', 'tests/secure/oracle.codi', '-o', t / name, env={'CODI_CC': 'gcc', 'CODI_CFLAGS': flags}, timeout=300); ok(r.returncode == 0, f'builds for the {name} sanitizer', r.stderr); s = Side(t / name); w = s.ask('new', 'es256', '00ff').split(' '); ok(len(w) == 2, 'signs', w)
-            [s.ask('new', k, hexed('x')) for k in ('rs256', 'ed25519')]; ok(s.ask('crowd', 6) == '6' and s.ask('hash', '61').startswith('$argon2id$') and s.ask('hurry', 200).startswith('error: this took') and len(s.ask('random', 5000)) == 10000 and s.ask('read', w[0]) == w[0], 'works'); code, err = s.end(); ok(code == 0 and not err, f'clean under the {name} sanitizer', err[-3000:])
+            [s.ask('new', x, hexed('x')) for x in ('rs256', 'ed25519')]; m = s.ask('seal', k, '616263', '64'); ok((s.ask('open', k, m, '64'), s.ask('open', k, m, '65'), s.ask('seal', 'x', '-', '-')[:6], s.ask('many', k, 300)) == ('616263', CLOSED, 'error:', '300'), 'sealing works'); ok(s.ask('crowd', 6) == '6' and s.ask('hash', '61').startswith('$argon2id$') and s.ask('hurry', 200).startswith('error: this took') and len(s.ask('random', 5000)) == 10000 and s.ask('read', w[0]) == w[0], 'works'); code, err = s.end(); ok(code == 0 and not err, f'clean under the {name} sanitizer', err[-3000:])
 
         # A library keeps the names of Argon2 to itself, so that two of them fit into one program.
         (t / 'door.codi').write_text('use std.passwords\nexport fn right(word: Text, hash: Text) -> Bool! = passwords.check(secret(word), hash)\nexport fn made(word: Text) -> Text! uses random = passwords.hash(secret(word))\n'); (t / 'gate.codi').write_text((t / 'door.codi').read_text())
@@ -116,9 +143,9 @@ if __name__ == '__main__':
 
         # On the web there are random values, but no passwords and signatures.
         if shutil.which('node'):
-            r = run(CODI, 'build', 'tests/secure/oracle.codi', '--target', 'web', '-o', t / 'o.wasm'); ok(r.returncode == 0, 'builds for the web', r.stderr); r = run('node', t / 'o.mjs', input=b'random 3000\nrandom 3000\nnumbers 50 3\nhash 61\nnew es256 -\n'); got = r.stdout.decode().split('\n')
-            ok(len(got[0]) == 6000 and got[0] != got[1] and plain(got[0]).count(0) < 40 and set(got[2].split(',')) == {'0', '1', '2'} and got[3:5] == ["error: passwords can't be hashed on the web target", 'error: signatures are not available on the web target'], 'on the web', f'{got[2:]} {r.stderr}')
-        # What docs/PASSWORDS-AND-SIGNATURES.md shows is what works.
-        doc = ROOT / 'docs/PASSWORDS-AND-SIGNATURES.md'; shown = re.findall(r'```codi\n(.*?)```', doc.read_text(), re.S) if doc.exists() else []; ok(len(shown) > 2, 'docs/PASSWORDS-AND-SIGNATURES.md has examples')
-        for i, x in enumerate(shown): (t / f'doc{i}.codi').write_text(x); r = subprocess.run([CODI, 'run', f'doc{i}.codi'], cwd=t, capture_output=True, stdin=subprocess.DEVNULL); ok(r.returncode == 0 and b'warning' not in r.stderr, f'example {i + 1} in docs/PASSWORDS-AND-SIGNATURES.md', r.stderr.decode() + r.stdout.decode()); r = run(CODI, 'format', t / f'doc{i}.codi', '--check'); ok(r.returncode == 0, f'example {i + 1} is formatted')
-    print(f"random values, passwords, signatures and tokens next to Go, Argon2 and Wycheproof: {net.done} checks, {net.bad} failed, seed {SEED}"); sys.exit(net.bad > 0)
+            r = run(CODI, 'build', 'tests/secure/oracle.codi', '--target', 'web', '-o', t / 'o.wasm'); ok(r.returncode == 0, 'builds for the web', r.stderr); r = run('node', t / 'o.mjs', input=b'random 3000\nrandom 3000\nnumbers 50 3\nhash 61\nnew es256 -\nseal ' + k.encode() + b' - -\n'); got = r.stdout.decode().split('\n')
+            ok(len(got[0]) == 6000 and got[0] != got[1] and plain(got[0]).count(0) < 40 and set(got[2].split(',')) == {'0', '1', '2'} and got[3:6] == ["error: passwords can't be hashed on the web target", 'error: signatures are not available on the web target', 'error: sealing is not available on the web target'], 'on the web', f'{got[2:]} {r.stderr}')
+        # What the two documents show is what works.
+        for name, least in (('PASSWORDS-AND-SIGNATURES', 3), ('SEALING', 2)): doc = ROOT / f'docs/{name}.md'; here = re.findall(r'```codi\n(.*?)```', doc.read_text(), re.S); ok(len(here) >= least, f'docs/{name}.md has examples'); shown = here if name == 'PASSWORDS-AND-SIGNATURES' else shown + here
+        for i, x in enumerate(shown): (t / f'doc{i}.codi').write_text(x); r = subprocess.run([CODI, 'run', f'doc{i}.codi'], cwd=t, capture_output=True, stdin=subprocess.DEVNULL); ok(r.returncode == 0 and b'warning' not in r.stderr, f'example {i + 1} in the two documents', r.stderr.decode() + r.stdout.decode()); r = run(CODI, 'format', t / f'doc{i}.codi', '--check'); ok(r.returncode == 0, f'example {i + 1} is formatted')
+    print(f"random values, passwords, signatures, tokens and sealed data next to Go, Argon2 and Wycheproof: {net.done} checks, {net.bad} failed, seed {SEED}"); sys.exit(net.bad > 0)
