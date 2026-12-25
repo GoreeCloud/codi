@@ -14,7 +14,9 @@ class Model:
         wrong, until, seen = self.known.get(key, (0, now, now))
         if now - seen >= self.forget * S or seen - now > self.most * S: wrong, until = 0, now
         if until > now: return until - now
-        wrong += 1; over = wrong - free; self.known[key] = (wrong, now + (min(self.wait * 2**min(over - 1, 60), self.most) * S if over > 0 else 0), now); return 0
+        wrong += 1; over = wrong - free; self.known[key] = (wrong, now + (min(self.wait * 2**min(over - 1, 60), self.most) * S if over > 0 else 0), now)
+        if wrong == 1: self.known = {k: v for k, v in self.known.items() if v[2] > now - self.forget * S}
+        return 0
     def back(self, key):
         wrong, until, seen = self.known.get(key, (1, 0, 0))
         if wrong <= 1: self.known.pop(key, None)
@@ -105,7 +107,7 @@ if __name__ == '__main__':
         for _ in range(500):
             ip = ipaddress.IPv6Address(sum((R.choice([0, 0, 1, 0xffff, R.randrange(65536)])) << (16 * i) for i in range(8))); a = R.choice([str(ip), ip.exploded, str(ip).upper(), f'[{ip}]:{R.randrange(1, 65536)}'])
             ok(p.say(f'network {a}') == network(a), f'the network of {a}')
-        for a in ('1.2.3.4', '1.2.3.4:5', '[::ffff:1.2.3.4]:5', '::ffff:1.2.3.4', '::FFFF:1.2.3.4', '::', '::1', 'fe80::1%eth0', '1::', '1:2:3:4:5:6:7::'): ok(p.say(f'network {a}') == network(a), f'the network of {a}', p.say(f'network {a}'))
+        for a in ('1.2.3.4', '1.2.3.4:5', '[::ffff:1.2.3.4]:5', '::ffff:1.2.3.4', '::FFFF:1.2.3.4', '::', '::1', '::ffff:102:304', '::FFFF:0:1', '[0:0:0:0:0:FFFF:c0a8:00Ff]:7', '::fffe:102:304', '1::ffff:102:304', 'fe80::1%eth0', '1::', '1:2:3:4:5:6:7::'): ok(p.say(f'network {a}') == network(a), f'the network of {a}', p.say(f'network {a}'))
         # Whoever tries thousands of names does not push out what is known about one that is under attack.
         [p.say('check 5.5.5.5 ada wrong') for _ in range(6)]; start = time.time(); p.say('fill 6000'); spent = (time.time() - start) / 6; ok(p.say('check 5.5.5.6 ada right') == 'wait 30', 'many names do not clear the one that matters'); got = [p.say(f'check 6.6.6.{i} n0 wrong') for i in range(6)]; ok(got == ['wrong'] * 6, 'but the oldest of those with one wrong password', got); p.end()
         for bad in ((0, 1, 1, 1, 1), (1, 0, 1, 1, 1), (1, 1, 0, 1, 1), (1, 1, 5, 4, 9), (1, 1, 1, 86401, 86401), (1, 1, 1, 10, 9)): p = Program(program, 'memory', bad, shim); code, err = p.end(); ok(code != 0 and 'at least one wrong' in err, f'rules {bad} are refused', err)
