@@ -2,3 +2,11 @@
 
 // SHA-256 of a text, or of any bytes in one, as 64 small letters and digits. `files.sha256` does it for a file.
 pub fn sha256(data: Text) -> Text = rt_digest(data)
+// The same as 32 bytes, which is what other programs mean when they put a hash into base64.
+pub fn sha256_bytes(data: Text) -> Text {
+    let hex = rt_digest(data)
+    let digit = fn(at: Int) = "0123456789abcdef".find(hex.slice(at, at + 1))
+    var out: List[Int] = []
+    for i in 0..32 { out.push(digit(2 * i) * 16 + digit(2 * i + 1)) }
+    return rt_bytes(out)
+}

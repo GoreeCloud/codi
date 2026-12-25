@@ -1,6 +1,12 @@
 # Changelogs
 
-## Unreleased: 0.0.24, 2026-12-24
+## Unreleased: 0.0.25, 2026-12-24
+
+- `std.openid` signs people in to a website through a sign-in service such as GoreeCloud Identity, and signs them out here when they are signed out there. The website proves who it is with a key, and no password is ever sent.
+- `tokens.list_keys` and `tokens.key_name` write down public keys for others. `hash.sha256_bytes` gives a hash as bytes. `r.param_all` gives all values with one name in an address.
+- See [Through GoreeCloud Identity](SIGNING-IN.md#through-goreecloud-identity).
+
+## 0.0.24, not released, 2026-12-24
 
 - `std.sessions` keeps people signed in on a website, with the sessions in memory, in SQLite or in PostgreSQL. It lists where somebody is signed in, and signs out one place or all of them.
 - **Changed:** `std.http` refuses requests from other websites, unless they are `GET`, `HEAD` or `OPTIONS`. `how.guests` names those that may send some.

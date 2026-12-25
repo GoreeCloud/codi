@@ -1,6 +1,6 @@
 # Signing in on a website
 
-`std.sessions` remembers who is signed in on a website. `std.http` reads forms and cookies, and refuses what other websites try to do in somebody's name.
+`std.openid` signs people in through [GoreeCloud Identity](#through-goreecloud-identity), so your website never sees a password. `std.sessions` remembers who is signed in on a website. `std.http` reads forms and cookies, and refuses what other websites try to do in somebody's name.
 
 ## A site with members
 
@@ -47,7 +47,7 @@ fn main() -> ! uses io, net.listen, clock, random, fs.read, fs.write {
 | `s.end_one(who, id)` | Signs out one of them, by its `id`. Says `false` if it is not theirs |
 | `s.end_all(who, but)` | Signs out all of them, except `but`. Use it when a password was changed or somebody is no longer welcome |
 
-If a sign-in service such as GoreeCloud Identity tells you who somebody is, check its [token](PASSWORDS-AND-SIGNATURES.md#tokens), and then call `start` in the same way.
+People who already have an account at GoreeCloud Identity should [sign in there](#through-goreecloud-identity). A website with passwords of its own is for those who host without Identity.
 
 ### Where sessions are kept
 
@@ -73,6 +73,89 @@ If a sign-in service such as GoreeCloud Identity tells you who somebody is, chec
 - Signing in always gives a new code. One that somebody else has put into the browser before is worth nothing.
 - Scripts in a page can't read the cookie. Its name starts with `__Host-`, so browsers don't take it from another server of the same domain.
 - Answers that set a cookie say `Cache-Control: no-store`, so they are not kept for somebody else. **Say that yourself on pages with personal things**, if a program between you and the browser keeps pages.
+
+## Through GoreeCloud Identity
+
+```codi
+use std.http
+use std.openid
+use std.sessions
+use std.signatures
+use std.time
+
+fn site(id: openid.Service, s: sessions.Sessions) -> fn(http.Request) -> http.Response! uses net.connect, clock, random = fn(r) -> http.Response! {
+    if r.path == "/in" { return id.start(r, r.param("to").otherwise("/")) }
+    if r.path == "/signed-in" {
+        let welcome = fn(p: openid.Person) = s.start(r, p.id, http.redirect(p.to))
+        return id.finish(r, welcome, fn(why) = http.html("<p>{why}</p><a href=/in>Try again</a>").with_status(400))
+    }
+    if r.path == "/out" and r.method == "POST" { return s.end(r, try id.leave("https://notes.home/")) }
+    if r.path == "/ended" { return id.ended(r, fn(who) = s.end_all(who, Option.None)) }
+    if r.path != "/" { return http.not_found() }
+    return http.html(match try s.of(r) {
+        Some(me) => "<p>You are {http.escape(me.who)}.</p><form method=post action=/out><button>Sign out</button></form>"
+        None => "<a href=/in>Sign In with Identity</a>"
+    })
+}
+
+fn main() -> ! uses io, net, clock, random, fs.read {
+    let key = try signatures.private_key(secret(try read_file("identity.key")))
+    let web = try openid.website("https://identity.home/realms/family", "notes-web", "https://notes.home/signed-in", key)
+    var how = http.on(8443)
+    how.place = how.place.with_certificate(try read_file("server.pem"), secret(try read_file("server.key")))
+    how.names = ["notes.home"]
+    var rules = sessions.rules()
+    rules.most = 8 * time.HOUR
+    rules.idle = 30 * time.MINUTE
+    try openid.open(web, fn(id) = sessions.in_memory(rules, fn(s) = http.serve(how, site(id, s), fn(why) { print("trouble: {why}") })))
+}
+```
+
+| What | What it does |
+| --- | --- |
+| `openid.website(issuer, name, back, key)` | Says which service it is, the name that it knows your website by, and the address that it leads back to |
+| `id.start(r, to)` | Leads to the service. `to` is the page of your website to see after that. An address of somebody else becomes `/` |
+| `id.finish(r, welcome, sorry)` | Answers at the address `back`. `welcome` gets the person, and `sorry` a reason in plain words. Offer to try again, but don't do it by itself |
+| `id.leave(to)` | Leads to the service, to sign out there too |
+| `id.ended(r, ended)` | Hears from the service that somebody's sign-in is over there, and says who |
+
+**Tell people apart by `p.id` only.** Names and email addresses change, and can later belong to somebody else. `p.name` and `p.email` are there if you ask for them with `web.scopes = ["openid", "profile", "email"]`, and `p.email` only if the service has checked it. Whether that person may use your website is for you to decide.
+
+### Registering a website
+
+Make a key once, and keep it like a password. There is no other secret:
+
+```codi
+use std.openid
+use std.signatures
+
+fn main() -> ! uses io, random, fs.write, secrets {
+    let key = try signatures.new_key(signatures.Kind.Es256)
+    try write_file("identity.key", expose(key.pem()))
+    print(try openid.public_keys(key))
+}
+```
+
+Let nobody else read that file (`chmod 600 identity.key`). What it prints is public, and goes into the record of your website at Identity, together with these settings:
+
+| Setting | Value |
+| --- | --- |
+| How it proves who it is | Signed JWT, ES256 |
+| Ways to sign in | Only the standard flow, with PKCE S256 |
+| Address to come back to | Exactly `back`, without `*` |
+| Address after signing out | Exactly what you give to `leave` |
+| Back-channel logout | The address where you call `ended` |
+
+### What is checked
+
+- An answer counts only in the browser that asked, and only once. So nobody can have you sign in to an account of theirs, and watch what you do there.
+- A code that somebody catches on the way is worth nothing without the key of your website and a code word that never leaves it and that browser.
+- The token has to be signed by the service, for your website, for this very question, and still be good. The key decides how it is checked, and not the token.
+- All addresses of the service have to be below its own. It is only asked over encrypted connections, except on the same computer.
+- What the service says about itself is kept for an hour. If it changes its keys, that is noticed within a minute.
+- The tokens are not kept. If the service is away, nobody can sign in, and whoever is signed in stays so.
+
+**Somebody whose account is blocked there** stays signed in here until their sign-in is ended at the service, or until your session is over. So keep sessions short, as above. With a sign-in that is still good there, coming back takes no typing.
 
 ## What other websites can't do
 
@@ -134,5 +217,6 @@ fn main() -> ! uses io, net.listen, clock {
 ## Limits
 
 - Nothing here limits how often somebody may guess a password. [Two are checked at a time](PASSWORDS-AND-SIGNATURES.md#passwords), which is about 20 in a second. Your program has to do the rest.
-- There is no page for signing in, and no sign-in through another service yet, only the parts for it.
+- Signing in through a service is tested with GoreeCloud Identity and the engine that it is built from. It needs PKCE and signed proofs, so services that only know passwords for websites don't work.
+- It does not ask the service again whether an account is still good, and does not use its tokens to call other services.
 - A program on the same computer as the browser, or an extension in it, can read all cookies.

@@ -4,12 +4,12 @@ permissions: { contents: read }
 jobs:
   # `main` asks for this one check, so it stands for all the others.
   test:
-    needs: [suite, android, goreemark]
+    needs: [suite, android, goreemark, identity]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - run: '[ "${{ needs.suite.result }} ${{ needs.android.result }} ${{ needs.goreemark.result }}" = "success success success" ]'
+      - run: '[ "${{ needs.suite.result }} ${{ needs.android.result }} ${{ needs.goreemark.result }} ${{ needs.identity.result }}" = "success success success success" ]'
   suite:
     # Phones have ARM processors, so everything is also tested on one.
     strategy: { fail-fast: false, matrix: { os: [ubuntu-24.04, ubuntu-24.04-arm] } }
@@ -24,6 +24,15 @@ jobs:
         with: { repository: GoreeCloud/UCLI-tools, ref: 1e3b4ee4805576f28a364af7d6ba63c772a29e9b, path: UCLI-tools }
       - run: tests/run.sh
         env: { UCLI_TOOLS: UCLI-tools }
+  # Signing in with the engine that GoreeCloud Identity is built from, in the same version, 26.8.4.
+  identity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo build --release --locked
+      - run: docker pull --quiet "$IMAGE" && python3 tests/identity.py "$IMAGE"
+        env: { IMAGE: "quay.io/keycloak/keycloak@sha256:2fb894a2f22d48cecaf538fa7c552e6cbd8958dbd4f39f5c2718fbdf37778b17" }
   # The parser written in Codi next to GoreeMark's own Rust program and the examples of the CommonMark specification, both at
   # fixed revisions.
   goreemark:

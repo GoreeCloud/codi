@@ -38,6 +38,7 @@ python3 tests/tls.py "${CODI_NET:-1500}" > "$T/s" 2>&1; ok $? "$(tail -1 "$T/s")
 python3 tests/secure.py > "$T/a" 2>&1; ok $? "$(tail -1 "$T/a")"; grep -A6 -E '^FAIL|^skip|Error' "$T/a"
 python3 tests/safety.py > "$T/a" 2>&1; ok $? "$(tail -1 "$T/a")"; grep -A6 -E '^FAIL|^skip|Error' "$T/a"
 python3 tests/sessions.py "${CODI_NET:-1500}" > "$T/h" 2>&1; ok $? "$(grep '^signing in' "$T/h" | tail -1)"; grep -A6 -E '^FAIL|^skip|Error' "$T/h"
+python3 tests/openid.py > "$T/h" 2>&1; ok $? "$(grep '^signing in' "$T/h" | tail -1)"; grep -A6 -E '^FAIL|^skip|Error' "$T/h"
 python3 tests/web.py "${CODI_NET:-3000}" > "$T/h" 2>&1; ok $? "$(grep requests "$T/h" | tail -1)"; grep -A6 -E '^FAIL|^skip|Error' "$T/h"
 [ "$(sha256sum < third_party/sqlite/sqlite3.c | cut -c1-64)" = "$(grep -o 'SHA-256 of the file is `[0-9a-f]*' third_party/README.md | tail -c 65)" ]; ok $? "SQLite is the unchanged file that third_party/README.md names"
 CODI_SQLITE=own python3 tests/database.py "${CODI_DATABASE:-30}" > "$T/d" 2>&1; ok $? "$(grep '^databases next' "$T/d")"; grep -A6 -E '^FAIL|^skip|Error' "$T/d"
