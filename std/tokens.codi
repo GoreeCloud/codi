@@ -1,5 +1,6 @@
 // Signed tokens (JSON Web Tokens), with which one service tells another who somebody is. See docs/PASSWORDS-AND-SIGNATURES.md.
 use std.base64
+use std.hash
 use std.json
 use std.signatures
 use std.time
@@ -83,6 +84,26 @@ pub fn make(claims: json.Json, key: signatures.PrivateKey, id: Text) -> Text! {
     let head = json.Json.Object([json.field("alg", json.Json.Text(name_of(key.kind))), json.field("typ", json.Json.Text("JWT")), json.field("kid", json.Json.Text(id))])
     let signed = "{base64.url(json.write(head, 0))}.{base64.url(json.write(claims, 0))}"
     return "{signed}.{base64.url(try key.sign(signed))}"
+}
+
+// The list of public keys that others need to check what you sign (a JSON Web Key Set). It can be published. `Rs256` keys don't fit.
+pub fn list_keys(all: List[signatures.PublicKey]) -> json.Json! {
+    var out: List[json.Json] = []
+    for k in all {
+        var fields = try shape(k)
+        for f in [["use", "sig"], ["alg", name_of(k.kind)], ["kid", try key_name(k)]] { fields.push(json.field(f[0], json.Json.Text(f[1]))) }
+        out.push(json.Json.Object(fields))
+    }
+    return json.Json.Object([json.field("keys", json.Json.List(out))])
+}
+// A name for a key that follows from the key itself (RFC 7638), so that both sides come to the same one.
+pub fn key_name(k: signatures.PublicKey) -> Text! = base64.url(hash.sha256_bytes(json.write(json.Json.Object(try shape(k)), 0).split(" ").join("")))
+// In the order of the alphabet, which the name depends on.
+fn shape(k: signatures.PublicKey) -> List[json.Field]! {
+    let p = try k.point()
+    let x = json.field("x", json.Json.Text(base64.url(p.slice(0, 32))))
+    if p.len == 32 { return [json.field("crv", json.Json.Text("Ed25519")), json.field("kty", json.Json.Text("OKP")), x] }
+    return [json.field("crv", json.Json.Text("P-256")), json.field("kty", json.Json.Text("EC")), x, json.field("y", json.Json.Text(base64.url(p.slice(32, 64))))]
 }
 
 fn name_of(k: signatures.Kind) -> Text = match k { Es256 => "ES256", Rs256 => "RS256", Ed25519 => "EdDSA" }

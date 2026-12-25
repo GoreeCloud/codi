@@ -1,0 +1,183 @@
+// Signing in to a website through a sign-in service such as GoreeCloud Identity, with OpenID Connect. See docs/SIGNING-IN.md.
+use std.base64
+use std.hash
+use std.http
+use std.json
+use std.random
+use std.signatures
+use std.tasks
+use std.time
+use std.tokens
+
+// `issuer` is the exact address of the service, `name` what it calls your website, and `back` the exact address on your website
+// that it leads back to. All three are arranged with the service, and so is the public half of `key`, with which your website
+// proves who it is. No password is ever sent. `scopes` is what it asks to know: "openid" alone gives an ID and nothing else.
+pub struct Website { issuer: Text, name: Text, back: Text, key: signatures.PrivateKey, trust: List[Text], pub scopes: List[Text], pub limit: Int }
+pub fn website(issuer: Text, name: Text, back: Text, key: signatures.PrivateKey) -> Website! {
+    if not is_safe(issuer) or issuer.ends_with("/") { fail "`{issuer}` can't be the address of a sign-in service; it starts with https://, and has no `/` at its end" }
+    if not is_safe(back) { fail "`{back}` can't be the address to come back to; it starts with https://" }
+    if name == "" { fail "the website needs the name that the sign-in service knows it by" }
+    let known = try tokens.key_name(key.public())
+    return Website { issuer: issuer, name: name, back: back, key: key, trust: [], scopes: ["openid"], limit: 10000 }
+}
+// Trusts only these certificates, as with `net.to(...).trusting(...)`.
+pub fn Website.trusting(w: Website, certificates: Text) -> Website {
+    var new = w
+    new.trust = [certificates]
+    return new
+}
+
+// What the service says about itself, and when it said so.
+struct Known { enter: Text, trade: Text, leave: Text, says_who: Bool, keys: tokens.Keys, at: Int }
+pub struct Service { w: Website, known: tasks.Shared[Option[Known]] }
+// Somebody who has just signed in. `id` stays the same for ever at this service. Names and addresses can change, and can go to
+// somebody else, so never tell people apart by them. `email` is only there if the service has checked it, and both need a scope.
+// `to` is the page that they wanted to see.
+pub struct Person { pub id: Text, pub name: Option[Text], pub email: Option[Text], pub to: Text, pub token: tokens.Token }
+
+// Does the work with the service at hand. It is only asked when somebody signs in, so your website also starts without it.
+pub fn open[T](w: Website, work: fn(Service) -> T!) -> T! {
+    let nothing: Option[Known] = Option.None
+    return tasks.share(nothing, fn(k) = work(Service { w: w, known: k }))
+}
+
+const COOKIE = "sign-in-"
+// Leads to the service to sign in. `to` is the page of your website to see after that. Anything that leads elsewhere becomes "/".
+pub fn Service.start(s: Service, r: http.Request, to: Text) -> http.Response! uses net.connect, clock, random {
+    let k = try s.about(false)
+    let state = base64.url(try random.bytes(32))
+    let nonce = base64.url(try random.bytes(32))
+    let proof = base64.url(try random.bytes(32))
+    var q = "response_type=code&client_id={http.encode(s.w.name)}&redirect_uri={http.encode(s.w.back)}&scope={http.encode(s.w.scopes.join(" "))}"
+    q += "&state={state}&nonce={nonce}&code_challenge={base64.url(hash.sha256_bytes(proof))}&code_challenge_method=S256"
+    // Each attempt has a cookie of its own, so that several tabs can sign in at once. Old ones go before they are too many to send.
+    var out = http.redirect("{k.enter}?{q}")
+    let old = attempts(r)
+    if old.len >= 4 { for name in old { out = try out.without_cookie(s.cookie(name, "")) } }
+    var c = s.cookie(COOKIE + state.slice(0, 12), "{state}:{nonce}:{proof}:{http.encode(if is_page(to) { to } else { "/" })}")
+    c.seconds = 600
+    return out.with_cookie(c)
+}
+// Answers at the address `back`. `welcome` gets who it is, and usually starts a session. `sorry` gets the reason if somebody did
+// not get in, in words for them. It should offer to try again, and not do that by itself, because that might never end.
+pub fn Service.finish(s: Service, r: http.Request, welcome: fn(Person) -> http.Response!, sorry: fn(Text) -> http.Response) -> http.Response! uses net.connect, clock, random {
+    let state = only(r.param_all("state"))
+    let name = s.cookie(COOKIE + state.slice(0, if state.len < 12 { state.len } else { 12 }), "").name
+    let kept = r.cookie(name).otherwise("").split(":")
+    // Without this, somebody could have others sign in to an account that is not theirs, and watch what they do there.
+    if state.len != 43 or kept.len != 4 or kept[0] != state { return sorry("This sign-in took too long, or did not start in this browser.") }
+    let gone = fn(a: http.Response) = a.without_cookie(s.cookie(COOKIE + state.slice(0, 12), ""))
+    let k = try s.about(false)
+    let from = r.param_all("iss")
+    if from.len > 1 or (from.len == 1 and from[0] != s.w.issuer) or (from.len == 0 and k.says_who) { fail "an answer to a sign-in came from another service than {s.w.issuer}" }
+    let code = only(r.param_all("code"))
+    if r.param("error") == Option.Some("access_denied") { return gone(sorry("The sign-in was cancelled.")) }
+    if r.param("error").is_some() or code == "" { return gone(sorry("The sign-in service did not finish this sign-in.")) }
+
+    let a = try s.ask(k.trade, "grant_type=authorization_code&code={http.encode(code)}&redirect_uri={http.encode(s.w.back)}&code_verifier={kept[2]}&{try s.who()}")
+    let said = json.parse(a.body) catch _ { json.Json.Null }
+    if a.status == 400 and word(said, "error") == "invalid_grant" { return gone(sorry("This sign-in took too long, or was used already.")) }
+    if a.status != 200 { fail "{s.w.issuer} did not accept this website: status {a.status}, `{short(word(said, "error"))}`" }
+    let t = try s.checked(word(said, "id_token"))
+    // It has to be the answer to this very question, and for this website alone.
+    if t.text("nonce") != Option.Some(kept[1]) { fail "the token of {s.w.issuer} belongs to another sign-in" }
+    if t.text("azp").otherwise(s.w.name) != s.w.name or (t.texts("aud").len > 1 and t.text("azp") == Option.None) { fail "the token of {s.w.issuer} was made for another website" }
+    if t.subject == "" { fail "the token of {s.w.issuer} does not say who it is" }
+    let sure = match t.claims.get("email_verified").otherwise(json.Json.Null) { Bool(b) => b, _ => false }
+    let to = http.decode(kept[3]) catch _ { "/" }
+    return gone(try welcome(Person { id: t.subject, name: t.text("name"), email: if sure { t.text("email") } else { Option.None }, to: if is_page(to) { to } else { "/" }, token: t }))
+}
+// Leads to the service to sign out there as well. End your own session first. `to` is the whole address to see after that. The
+// service has to know it. "" stays there.
+pub fn Service.leave(s: Service, to: Text) -> http.Response! uses net.connect, clock {
+    let k = try s.about(false)
+    return http.redirect("{k.leave}?client_id={http.encode(s.w.name)}" + (if to == "" { "" } else { "&post_logout_redirect_uri={http.encode(to)}" }))
+}
+// Answers when the service itself says that somebody has signed out, or was signed out ("back-channel logout"). `ended` gets the
+// `id` of that person, and ends their sessions. The service has to know the address where you call this.
+pub fn Service.ended(s: Service, r: http.Request, ended: fn(Text) -> !) -> http.Response! uses net.connect, clock {
+    let no = http.plain("This is not a message of the sign-in service.\n").with_status(400).with_header("Cache-Control", "no-store")
+    if r.method != "POST" { return no }
+    let t = s.checked(only(r.form_all("logout_token"))) catch _ { return no }
+    let what = t.claims.get("events").otherwise(json.Json.Null).get("http://schemas.openid.net/event/backchannel-logout")
+    // The token of a sign-in has a nonce, and must not pass for one of these.
+    if what == Option.None or t.claims.get("nonce").is_some() or t.subject == "" { return no }
+    try ended(t.subject)
+    return http.plain("").with_header("Cache-Control", "no-store")
+}
+// What to register with the service, so that it knows the key of this website.
+pub fn public_keys(key: signatures.PrivateKey) -> Text! = json.write(try tokens.list_keys([key.public()]), 0)
+
+fn Service.checked(s: Service, token: Text) -> tokens.Token! uses net.connect, clock {
+    let k = try s.about(false)
+    return tokens.from(s.w.issuer, s.w.name, k.keys).check(token) catch why {
+        // It may have changed its keys. Asking again is limited, because anybody can send a wrong token.
+        if time.now().ns - k.at < time.MINUTE { fail why }
+        let new = try s.about(true)
+        return tokens.from(s.w.issuer, s.w.name, new.keys).check(token)
+    }
+}
+fn Service.about(s: Service, again: Bool) -> Known! uses net.connect, clock {
+    let now = time.now().ns
+    match try s.known.get() { Some(k) => if not again and now - k.at < time.HOUR and now >= k.at { return k }, None => {} }
+    let j = try s.read(s.w.issuer + "/.well-known/openid-configuration")
+    if word(j, "issuer") != s.w.issuer { fail "the service at {s.w.issuer} says that it is another one" }
+    // Without this, a code that somebody else gets to see would be enough.
+    if not (match j.get("code_challenge_methods_supported").otherwise(json.Json.Null) { List(l) => l.contains(json.Json.Text("S256")), _ => false }) { fail "{s.w.issuer} does not protect its codes (PKCE), so it can't be used" }
+    let keys = try tokens.read_keys(json.write(try s.read(try s.place(j, "jwks_uri")), 0))
+    let k = Known { enter: try s.place(j, "authorization_endpoint"), trade: try s.place(j, "token_endpoint"), leave: try s.place(j, "end_session_endpoint"), says_who: j.get("authorization_response_iss_parameter_supported") == Option.Some(json.Json.Bool(true)), keys: keys, at: now }
+    try s.known.set(Option.Some(k))
+    return k
+}
+// A part of the service. It has to be below its own address, so that nobody else gets to see codes and proofs.
+fn Service.place(s: Service, j: json.Json, name: Text) -> Text! {
+    let at = word(j, name)
+    if not at.starts_with(s.w.issuer + "/") or not is_safe(at) { fail "{s.w.issuer} names an address of somebody else as its `{name}`" }
+    return at
+}
+fn Service.read(s: Service, at: Text) -> json.Json! uses net.connect, clock {
+    let a = try s.sent(http.ask("GET", at))
+    if a.status != 200 { fail "{at} answers with status {a.status}" }
+    return json.parse(a.body) catch why { fail "the answer of {at} is damaged: {why}" }
+}
+fn Service.ask(s: Service, at: Text, form: Text) -> http.Response! uses net.connect, clock = s.sent(http.ask("POST", at).with_body("application/x-www-form-urlencoded", form))
+fn Service.sent(s: Service, question: http.Question) -> http.Response! uses net.connect, clock {
+    var q = question.with_header("Accept", "application/json")
+    for t in s.w.trust { q = q.trusting(t) }
+    q.limit = s.w.limit
+    q.most = 1000000
+    return q.send()
+}
+// A signed statement that this is the website, good for one minute and one time.
+fn Service.who(s: Service) -> Text! uses clock, random {
+    let now = time.now().ns / time.SECOND
+    let me = json.Json.Text(s.w.name)
+    let claims = json.Json.Object([json.field("iss", me), json.field("sub", me), json.field("aud", json.Json.Text(s.w.issuer)), json.field("jti", json.Json.Text(base64.url(try random.bytes(16)))), json.field("iat", json.Json.Number(now)), json.field("exp", json.Json.Number(now + 60))])
+    let t = try tokens.make(claims, s.w.key, try tokens.key_name(s.w.key.public()))
+    return "client_id={http.encode(s.w.name)}&client_assertion_type=urn%3Aietf%3Aparams%3Aoauth%3Aclient-assertion-type%3Ajwt-bearer&client_assertion={t}"
+}
+// On an encrypted website, no other one can put this cookie there.
+fn Service.cookie(s: Service, name: Text, value: Text) -> http.Cookie {
+    let plain = not s.w.back.starts_with("https://")
+    var c = http.cookie(if plain or name.starts_with("__Host-") { name } else { "__Host-" + name }, value)
+    c.plain = plain
+    return c
+}
+fn attempts(r: http.Request) -> List[Text] = r.header("cookie").otherwise("").split(";").map(fn(c) = c.split("=")[0].trim()).filter(fn(n) = is_page("/" + n) and (n.len == COOKIE.len + 12 and n.starts_with(COOKIE) or n.len == COOKIE.len + 19 and n.starts_with("__Host-" + COOKIE)))
+
+fn only(l: List[Text]) -> Text = if l.len == 1 { l[0] } else { "" }
+fn word(j: json.Json, name: Text) -> Text = match j.get(name).otherwise(json.Json.Null) { Text(t) => t, _ => "" }
+fn short(t: Text) -> Text = t.slice(0, if t.len < 60 { t.len } else { 60 })
+// Whether it is a page of this website, and not a way to somebody else's.
+fn is_page(to: Text) -> Bool = to.len <= 500 and to.starts_with("/") and not to.starts_with("//") and not to.contains("\\") and every(to, fn(b) = b > 32 and b < 127)
+fn is_safe(at: Text) -> Bool {
+    let home = ["http://localhost", "http://127.0.0.1", "http://[::1]"].any(fn(h) = at.starts_with(h + ":") or at.starts_with(h + "/"))
+    let start = if home { 7 } else { 8 }
+    if not home and not at.starts_with("https://") { return false }
+    let rest = at.slice(start, at.len)
+    return rest != "" and not rest.starts_with("/") and not rest.contains("/..") and not rest.contains("//") and every(rest, fn(b) = b > 32 and b < 127 and b != 34 and b != 35 and b != 60 and b != 62 and b != 63 and b != 64 and b != 92)
+}
+fn every(t: Text, good: fn(Int) -> Bool) -> Bool {
+    for at in 0..t.len { if not good(t.byte(at)) { return false } }
+    return true
+}

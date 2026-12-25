@@ -1,0 +1,52 @@
+// A website that people sign in to through a sign-in service, for `tests/openid.py` and `tests/identity.py`.
+// Arguments: the service, its name for this website, this website, a file with its key, scopes, and files with certificates: those to trust, its own, and the key of that.
+use std.http
+use std.net
+use std.openid
+use std.sessions
+use std.signatures
+
+fn site(id: openid.Service, s: sessions.Sessions, home: Text) -> fn(http.Request) -> http.Response! uses net.connect, clock, random, io = fn(r) -> http.Response! {
+    if r.path == "/" {
+        return http.html(match try s.of(r) {
+            Some(me) => "<!doctype html><p id=who>{http.escape(me.who)}</p>"
+            None => "<!doctype html><p id=who>nobody</p><a href=/in>Sign in</a>"
+        })
+    }
+    if r.path == "/in" { return id.start(r, r.param("to").otherwise("/")) }
+    if r.path == "/signed-in" {
+        let welcome = fn(p: openid.Person) -> http.Response! {
+            print("in {p.id}|{p.name.otherwise("-")}|{p.email.otherwise("-")}|{p.to}")
+            return s.start(r, p.id, http.redirect(p.to))
+        }
+        return id.finish(r, welcome, fn(why) = http.html("<p>{why}</p><a href=/in>Try again</a>").with_status(400))
+    }
+    if r.path == "/out" and r.method == "POST" { return s.end(r, try id.leave(home + "/")) }
+    if r.path == "/ended" { return id.ended(r, fn(who) = s.end_all(who, Option.None)) }
+    return http.not_found()
+}
+
+fn main() -> ! uses io, net, clock, random, env, fs.read, fs.write, secrets {
+    let a = args()
+    if a.len == 1 {
+        // Makes a key, and says what the service needs to know of it.
+        let key = try signatures.new_key(signatures.Kind.Es256)
+        try write_key(a[0], key)
+        return print(try openid.public_keys(key))
+    }
+    var w = try openid.website(a[0], a[1], a[2] + "/signed-in", try signatures.private_key(secret(try read_file(a[3]))))
+    w.scopes = a[4].split(" ")
+    w.limit = 2000
+    var how = http.on(try (a[2].split(":").last().otherwise("")).parse_int())
+    if a.len > 5 {
+        w = w.trusting(try read_file(a[5]))
+        how.place = how.place.with_certificate(try read_file(a[6]), secret(try read_file(a[7])))
+    }
+    var rules = sessions.rules()
+    rules.plain = a[2].starts_with("http://")
+    try openid.open(w, fn(id) = sessions.in_memory(rules, fn(s) = net.listen(how.place, fn(l) -> ! {
+        print("port {l.port}")
+        try http.serve_at(l, how, site(id, s, a[2]), fn(why) { print("trouble: {why}") })
+    })))
+}
+fn write_key(path: Text, key: signatures.PrivateKey) -> ! uses fs.write, secrets { try write_file(path, expose(key.pem())) }

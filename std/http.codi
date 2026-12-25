@@ -13,6 +13,8 @@ pub struct Request { pub method: Text, pub path: Text, pub query: Text, pub head
 pub fn Request.header(r: Request, name: Text) -> Option[Text] = lookup(r.headers, name)
 // A value from the query, such as "tea" for `find` in "/shop?find=tea".
 pub fn Request.param(r: Request, name: Text) -> Option[Text] = pick(r.query, name)
+// All values with this name in the address.
+pub fn Request.param_all(r: Request, name: Text) -> List[Text] = pick_all(r.query, name)
 // A value from a form that a web page has sent.
 pub fn Request.form(r: Request, name: Text) -> Option[Text] = if kind_of(r) == "application/x-www-form-urlencoded" { pick(r.body, name) } else { r.form_all(name).first() }
 // All values with this name, for boxes of which several can be ticked. A form that is damaged has none.

@@ -56,6 +56,12 @@ pub fn PublicKey.pem(k: PublicKey) -> Text {
     }
     return out + "-----END PUBLIC KEY-----\n"
 }
+// What a list of keys says about this one: `x` and `y` after each other for `Es256`, 32 bytes each, and the 32 bytes of an `Ed25519` key.
+pub fn PublicKey.point(k: PublicKey) -> Text! = match k.kind {
+    Es256 => k.der.slice(k.der.len - 64, k.der.len)
+    Ed25519 => k.der.slice(k.der.len - 32, k.der.len)
+    Rs256 => fail "an Rs256 key has no point; use `Es256` or `Ed25519` for something new"
+}
 // Whether the private key that belongs to this one has signed exactly this data. Anything else is `false`, also a signature that makes no sense.
 pub fn PublicKey.check(k: PublicKey, data: Text, signature: Text) -> Bool = match k.kind {
     Es256 => signature.len == 64 and rt_signed(k.der, number(k.kind), data, long(signature))
