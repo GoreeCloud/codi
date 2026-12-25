@@ -81,14 +81,17 @@ fn inside(sql: &str, mut now: char) -> char {
 
 /// `level`: how many functions without a name surround its declaration.
 pub struct Var { pub c: String, pub ty: Type, pub mutable: bool, pub owned: bool, pub level: usize }
+/// What working out a value may do besides giving it: nothing, stop the program, or more, such as print or change a variable.
+/// C may work out the operands of an operation in any order. Two that may stop, and one that does more, are put in order first.
+pub const PURE: u8 = 0; pub const STOPS: u8 = 1; pub const ACTS: u8 = 2;
 /// A generated value. `place`: borrowed from existing storage (Some(true) = a local this function owns). None: owned.
-pub struct V { pub code: String, pub ty: Type, pub place: Option<bool>, pub fx: bool }
-fn v(code: impl Into<String>, ty: Type) -> V { V { code: code.into(), ty, place: None, fx: false } }
+pub struct V { pub code: String, pub ty: Type, pub place: Option<bool>, pub fx: u8 }
+fn v(code: impl Into<String>, ty: Type) -> V { V { code: code.into(), ty, place: None, fx: PURE } }
 /// A borrowed value with no storage of its own, such as text built into the program.
-fn lit(code: impl Into<String>, ty: Type) -> V { V { code: code.into(), ty, place: Some(false), fx: false } }
+fn lit(code: impl Into<String>, ty: Type) -> V { V { code: code.into(), ty, place: Some(false), fx: PURE } }
 /// An operand. `owned`: release after use. `take`: the result keeps it.
-pub struct A { pub code: String, pub ty: Type, pub fx: bool, pub owned: bool, pub take: bool }
-pub fn vfx(code: impl Into<String>, ty: Type) -> V { V { code: code.into(), ty, place: None, fx: true } }
+pub struct A { pub code: String, pub ty: Type, pub fx: u8, pub owned: bool, pub take: bool }
+pub fn vfx(code: impl Into<String>, ty: Type) -> V { V { code: code.into(), ty, place: None, fx: ACTS } }
 
 #[derive(Default)]
 pub struct Gen {
@@ -130,6 +133,9 @@ pub fn ctype(t: &Type) -> String {
         Type::Secret(t) => ctype(t), _ => format!("ty_{}", mangle(t)) }
 }
 pub fn int_lit(i: i64) -> String { if i == i64::MIN { "INT64_MIN".into() } else { format!("INT64_C({i})").replace("INT64_C(-", "(-INT64_C(") + if i < 0 { ")" } else { "" } } }
+
+/// A number, or true or false, as C writes it.
+fn number(k: &Kind) -> String { match k { Kind::Int(i) => int_lit(*i), Kind::Float(f) => format!("({f:?})"), Kind::Bool(b) => b.to_string(), _ => unreachable!() } }
 
 pub fn compile(mods: &[Module], tests: bool, library: Option<&crate::library::Lib>) -> Result<Output, Vec<Error>> {
     let mut g = Gen::default();
@@ -180,6 +186,9 @@ pub fn compile(mods: &[Module], tests: bool, library: Option<&crate::library::Li
     let files: Vec<String> = mods.iter().map(|m| cstr(&m.file)).collect();
     Ok(Output { faces, c: format!("{}{}#define CT_FILES {}\n{}\n{}{types}\n{sys}\n{protos}\n{bodies}\n{entry}", library.map_or(String::new(), |l| format!("#define CT_LIBRARY \"{}\"\n", l.name)), if tasks { format!("#define CT_TASKS\n{}{}{}{}", if net { "#define CT_NET\n" } else { "" }, if db || stock || share || lock { "#define CT_HANDS\n" } else { "" }, if g.sys.contains("rt_alone") { "#ifndef __wasm__\n#define CT_POOLS\n#endif\n" } else { "" }, ["rt_limit", "rt_unlimit", "rt_wanted"].iter().filter(|s| g.sys.contains(**s)).map(|s| format!("#define CT_USE_{s}\n")).collect::<String>()) } else { String::new() }, files.join(", "), include_str!("../runtime/codi_rt.h"), if tasks { include_str!("../runtime/codi_tasks.h") } else { "" }), tasks, sha: g.sys.contains("rt_sha256") || g.sys.contains("rt_digest"), db, argon: g.sys.contains("rt_password_hash") || g.sys.contains("rt_password_check"), gen: g, tests: ntests })
 }
+
+/// After so many operators in a row, what there is so far goes into a variable. Compilers for C allow only so many brackets.
+const IN_A_ROW: usize = 64;
 
 pub const BUILTINS: &[&str] = &["print", "print_error", "clock_ms", "read_file", "write_file", "sqrt", "to_float", "to_int", "text", "secret", "expose", "wrap_add", "wrap_mul"];
 
@@ -535,13 +544,19 @@ impl Gen {
 
     // ---- branches ----
     fn gen_if(&mut self, c: &Expr, a: &[Stmt], b: Option<&[Stmt]>, r: Option<&str>, want: Option<&Type>) -> Res<(String, Type)> {
-        let x = self.value(c, Some(&Type::Bool))?;
-        let (ac, at) = self.stmts(a, r, want)?;
-        let Some(b) = b else { if r.is_some() && !matches!(at, Type::Nothing | Type::Never) { return hint(c.pos, "this `if` has no `else`, so it may not produce a value", "add an `else` branch"); } return Ok((format!("if ({}) {{\n{ac}}}\n", x.code), Type::Nothing)); };
-        let w2 = if r.is_some() && at != Type::Never { Some(at.clone()) } else { want.cloned() };
-        let (bc, bt) = self.stmts(b, r, w2.as_ref())?;
-        let t = self.join(at, bt, r.is_some(), b.last().map_or(c.pos, |s| s.pos))?;
-        Ok((format!("if ({}) {{\n{ac}}} else {{\n{bc}}}\n", x.code), t))
+        // `else if` goes on in the same chain, so a long one is neither nested in C nor copied at every step.
+        let (mut c, mut a, mut b, mut want) = (c, a, b, want.cloned()); let (mut o, mut before) = (String::new(), vec![]);
+        let mut t = loop {
+            let x = self.value(c, Some(&Type::Bool))?; let (ac, at) = self.stmts(a, r, want.as_ref())?;
+            let _ = write!(o, "if ({}) {{\n{ac}}}", x.code);
+            let Some(other) = b else { if r.is_some() && !matches!(at, Type::Nothing | Type::Never) { return hint(c.pos, "this `if` has no `else`, so it may not produce a value", "add an `else` branch"); } break Type::Nothing };
+            if r.is_some() && at != Type::Never { want = Some(at.clone()); }
+            before.push((at, other.last().map_or(c.pos, |s| s.pos))); o.push_str(" else ");
+            if let [Stmt { kind: StmtKind::Expr(Expr { kind: Kind::If(c2, a2, b2), .. }), .. }] = other { (c, a, b) = (c2, a2, b2.as_deref()); continue; }
+            let (bc, bt) = self.stmts(other, r, want.as_ref())?; let _ = write!(o, "{{\n{bc}}}"); break bt;
+        };
+        o.push('\n'); for (at, pos) in before.into_iter().rev() { t = self.join(at, t, r.is_some(), pos)?; }
+        Ok((o, t))
     }
     fn join(&self, a: Type, b: Type, value: bool, pos: Pos) -> Res<Type> {
         match (a, b) { (Type::Never, t) | (t, Type::Never) => Ok(t), (a, b) if a == b || !value => Ok(if value { a } else { Type::Nothing }), (a, b) => err(pos, format!("the branches disagree: one gives {a}, another gives {b}")) }
@@ -594,9 +609,9 @@ impl Gen {
 
     // ---- expressions ----
     /// Joins operands left to right. Temporaries appear when order could be observed or something needs releasing.
-    pub fn seq(&mut self, args: &[A], f: impl Fn(&[String]) -> String) -> (String, bool) {
-        let fx = args.iter().any(|a| a.fx);
-        if !args.iter().any(|a| a.owned) && (!fx || args.len() < 2) { return (f(&args.iter().map(|a| a.code.clone()).collect::<Vec<_>>()), fx); }
+    pub fn seq(&mut self, args: &[A], f: impl Fn(&[String]) -> String) -> (String, u8) {
+        let fx = args.iter().fold(PURE, |x, a| x.max(a.fx)); let order = fx == ACTS && args.len() > 1 || args.iter().filter(|a| a.fx > PURE).count() > 1;
+        if !args.iter().any(|a| a.owned) && !order { return (f(&args.iter().map(|a| a.code.clone()).collect::<Vec<_>>()), fx); }
         let (mut pre, mut names) = (String::new(), vec![]);
         for a in args {
             let k = self.tmp();
@@ -632,8 +647,8 @@ impl Gen {
             (Type::User(_), "==" | "!=") => return err(pos, format!("{} values can't be compared, because something inside them can't be", a.ty)),
             _ => return err(pos, format!("`{op}` does not work on {}", a.ty)),
         };
-        let (code, fx) = self.seq(&args, f);
-        Ok(V { code, ty, place: None, fx })
+        let (code, fx) = self.seq(&args, f); let stops = a.ty == Type::Int && matches!(op, "+" | "-" | "*" | "/" | "%" | "<<" | ">>");
+        Ok(V { code, ty, place: None, fx: if stops { fx.max(STOPS) } else { fx } })
     }
     fn to_text(&mut self, x: V, pos: Pos) -> Res<V> {
         let f = match &x.ty { Type::Text => return Ok(x), Type::Int => "int", Type::Float => "float", Type::Bool => "bool",
@@ -673,9 +688,9 @@ impl Gen {
     fn expr(&mut self, e: &Expr, want: Option<&Type>) -> Res<V> {
         let (pos, line) = (e.pos, e.pos.code());
         Ok(match &e.kind {
-            Kind::Int(i) => v(int_lit(*i), Type::Int),
-            Kind::Float(f) => v(format!("({f:?})"), Type::Float),
-            Kind::Bool(b) => v(b.to_string(), Type::Bool),
+            Kind::Int(_) => v(number(&e.kind), Type::Int),
+            Kind::Float(_) => v(number(&e.kind), Type::Float),
+            Kind::Bool(_) => v(number(&e.kind), Type::Bool),
             Kind::Text(_) | Kind::Binary("+", ..) if want.map_or(false, |w| *w == Type::User(QUERY.into())) && written(e).is_some() => return self.query(written(e).unwrap(), pos),
             Kind::Ready(i) => return Ok(self.ready[*i].take().unwrap()),
             Kind::Text(ps) => {
@@ -690,9 +705,9 @@ impl Gen {
             Kind::Name(n) => {
                 if let Some(t) = self.var(n).filter(|x| x.level < self.held_by.len()).map(|x| x.ty.clone()) {
                     let held = self.held_by.last_mut().unwrap(); if !held.iter().any(|h| h.0 == *n) { held.push((n.clone(), t.clone())); }
-                    return Ok(V { code: format!("self_->c_{n}"), ty: t, place: Some(false), fx: false });
+                    return Ok(V { code: format!("self_->c_{n}"), ty: t, place: Some(false), fx: PURE });
                 }
-                if let Some(x) = self.var(n) { return Ok(V { code: x.c.clone(), ty: x.ty.clone(), place: Some(x.owned), fx: false }); }
+                if let Some(x) = self.var(n) { return Ok(V { code: x.c.clone(), ty: x.ty.clone(), place: Some(x.owned), fx: PURE }); }
                 if let Some(f) = self.resolve(n, pos, |g, f| g.consts.contains_key(f))? { let (t, c) = &self.consts[&f]; return Ok(lit(c.clone(), t.clone())); }
                 if let Some(f) = self.resolve(n, pos, |g, f| g.funcs.contains_key(f))? { return self.func_value(&f, want, pos); }
                 if self.resolve(n, pos, |g, f| g.interfaces.contains_key(f))?.is_some() { return hint(pos, format!("`{n}` is an interface, not a value"), "call its functions on a value, as in `x.area()`"); }
@@ -708,7 +723,11 @@ impl Gen {
                 let t = Type::List(Box::new(et.clone())); self.know(&t);
                 let (c, m, k) = (ctype(&t), mangle(&t), self.tmp());
                 if a.is_empty() { return Ok(v(format!("({c}){{ 0 }}"), t)); }
-                let fx = a.iter().any(|x| x.1);
+                // A table of plain values is copied in one piece. C compilers take seconds for a few thousand single steps.
+                if let (true, Some(d)) = (items.len() > 8, items.iter().map(|i| match &i.kind { Kind::Int(_) | Kind::Float(_) | Kind::Bool(_) => Some(number(&i.kind)), Kind::Text(p) => match &p[..] { [Part::Lit(s)] if et == Type::Text => Some(format!("{{ {}, {}, 0 }}", cstr(s), s.len())), _ => None }, _ => None }).collect::<Option<Vec<String>>>()) {
+                    return Ok(v(format!("({{ static const {} all_{k}[] = {{ {} }}; {} {k} = new_{m}({}, {line}); memcpy({k}.d, all_{k}, sizeof all_{k}); {k}.len = {}; CT_MOVE({k}); }})", ctype(&et), d.join(", "), self.decl(&t), a.len(), a.len()), t));
+                }
+                let fx = a.iter().fold(PURE, |f, x| f.max(x.1));
                 let body: String = a.iter().enumerate().map(|(i, x)| format!("{k}.d[{i}] = {}; {k}.len = {}; ", x.0, i + 1)).collect();
                 V { code: format!("({{ {} {k} = new_{m}({}, {line}); {body}CT_MOVE({k}); }})", self.decl(&t), a.len()), ty: t, place: None, fx }
             }
@@ -718,19 +737,34 @@ impl Gen {
                 let t = Type::List(Box::new(x.ty.clone())); self.know(&t);
                 let (k, i, s, c0) = (self.tmp(), self.tmp(), self.tmp(), self.own(&x));
                 let one = self.dup(&s, &x.ty);
-                V { code: format!("({{ {} {s} = {c0}; const int64_t n{i} = {}; {} {k} = new_{}(n{i}, {line}); for (int64_t {i} = 0; {i} < n{i}; {i}++) {k}.d[{i}] = {one}; {k}.len = n{i}; CT_MOVE({k}); }})", self.decl(&x.ty), n.code, self.decl(&t), mangle(&t)), ty: t, place: None, fx: x.fx || n.fx }
+                V { code: format!("({{ {} {s} = {c0}; const int64_t n{i} = {}; {} {k} = new_{}(n{i}, {line}); for (int64_t {i} = 0; {i} < n{i}; {i}++) {k}.d[{i}] = {one}; {k}.len = n{i}; CT_MOVE({k}); }})", self.decl(&x.ty), n.code, self.decl(&t), mangle(&t)), ty: t, place: None, fx: x.fx.max(n.fx).max(STOPS) }
             }
             Kind::Struct(n, fields) => self.make(n, fields, want, pos)?,
             Kind::Var(_) => return hint(pos, "`var` does not belong here", "it goes in front of an argument that a function may change"),
             Kind::Unary("not", a) => { let x = self.value(a, Some(&Type::Bool))?; V { code: format!("(!{})", x.code), ty: Type::Bool, place: None, fx: x.fx } }
-            Kind::Unary(_, a) => { let x = self.value(a, None)?; match x.ty { Type::Int => V { code: format!("ct_sub(0, {}, {line})", x.code), ty: Type::Int, place: None, fx: x.fx }, Type::Float => V { code: format!("(-{})", x.code), ty: Type::Float, place: None, fx: x.fx }, t => return err(pos, format!("`-` does not work on {t}")) } }
-            Kind::Binary(op @ ("and" | "or"), a, b) => { let (a, b) = (self.value(a, Some(&Type::Bool))?, self.value(b, Some(&Type::Bool))?); V { code: format!("({} {} {})", a.code, if *op == "and" { "&&" } else { "||" }, b.code), ty: Type::Bool, place: None, fx: a.fx || b.fx } }
-            Kind::Binary(op, a, b) => { 
-                let mut x = self.value(a, None)?; let mark = self.changed.len();
-                // In a comparison the left side says what an empty list or `Option.None` on the right means.
-                let hint = if matches!(*op, "==" | "!=") && matches!(x.ty, Type::List(_) | Type::User(_)) { Some(x.ty.clone()) } else { None };
-                let y = self.expr(b, hint.as_ref())?; self.handled(&y, b.pos)?; if matches!(y.ty, Type::Nothing | Type::Never) { return err(b.pos, "this does not produce a value"); }
-                self.guard(a, &mut x, mark); self.arith(op, &x, &y, pos)?
+            Kind::Unary(_, a) => { let x = self.value(a, None)?; match x.ty { Type::Int => V { code: format!("ct_sub(0, {}, {line})", x.code), ty: Type::Int, place: None, fx: x.fx.max(STOPS) }, Type::Float => V { code: format!("(-{})", x.code), ty: Type::Float, place: None, fx: x.fx }, t => return err(pos, format!("`-` does not work on {t}")) } }
+            Kind::Binary(op @ ("and" | "or"), ..) => {
+                let (mut at, mut parts) = (e, vec![]); while let Kind::Binary(o, a, b) = &at.kind { if o != op { break; } parts.push(&**b); at = a; } parts.push(at);
+                let c = if *op == "and" { "&&" } else { "||" }; let (mut pre, mut code, mut fx) = (String::new(), String::new(), PURE);
+                for (k, p) in parts.into_iter().rev().enumerate() {
+                    if k > 0 && k % IN_A_ROW == 0 { let t = self.tmp(); let _ = write!(pre, "bool {t} = {code}; "); code = t; }
+                    let x = self.value(p, Some(&Type::Bool))?; fx = fx.max(x.fx); if k > 0 { let _ = write!(code, " {c} "); } code += &x.code;
+                }
+                V { code: if pre.is_empty() { format!("({code})") } else { format!("({{ {pre}{code}; }})") }, ty: Type::Bool, place: None, fx }
+            }
+            Kind::Binary(..) => {
+                // From the left, without going deeper for every operator. What a long one has so far is put aside now and then.
+                let (mut at, mut steps) = (e, vec![]); while let Kind::Binary(op, a, b) = &at.kind { if matches!(*op, "and" | "or") { break; } steps.push((*op, &**a, &**b, at.pos)); at = a; }
+                let mut x = self.value(at, None)?; let (mut pre, mut fx) = (String::new(), PURE);
+                for (k, (op, a, b, pos)) in steps.into_iter().rev().enumerate() {
+                    if k > 0 && k % IN_A_ROW == 0 { let t = self.tmp(); let _ = write!(pre, "{} {t} = {}; ", self.decl(&x.ty), x.code); fx = fx.max(x.fx); x = if self.managed(&x.ty) { vfx(format!("CT_MOVE({t})"), x.ty) } else { v(t, x.ty) }; }
+                    let mark = self.changed.len();
+                    // In a comparison the left side says what an empty list or `Option.None` on the right means.
+                    let hint = if matches!(op, "==" | "!=") && matches!(x.ty, Type::List(_) | Type::User(_)) { Some(x.ty.clone()) } else { None };
+                    let y = self.expr(b, hint.as_ref())?; self.handled(&y, b.pos)?; if matches!(y.ty, Type::Nothing | Type::Never) { return err(b.pos, "this does not produce a value"); }
+                    self.guard(a, &mut x, mark); x = self.arith(op, &x, &y, pos)?;
+                }
+                if !pre.is_empty() { x = V { code: format!("({{ {pre}{}; }})", x.code), fx: fx.max(x.fx), ..x }; } x
             }
             Kind::If(..) | Kind::Match(..) | Kind::Block(_) => self.branch_value(e, want)?,
             Kind::Index(a, i) => {
@@ -740,7 +774,7 @@ impl Gen {
                 // An element of a list that is about to be released has to be held on its own.
                 let (temp, dup) = (x.place.is_none(), if x.place.is_none() && self.managed(&et) { format!("dup_{}", mangle(&et)) } else { String::new() });
                 let (code, fx) = self.seq(&[self.look(&x), self.look(&i)], |y| format!("{dup}({0}.d[ct_ix({1}, {0}.len, {line})])", y[0], y[1]));
-                V { code, ty: *et, place: if temp { None } else { Some(false) }, fx }
+                V { code, ty: *et, place: if temp { None } else { Some(false) }, fx: fx.max(STOPS) }
             }
             Kind::Field(a, f) => {
                 if let Some(p) = self.path(a) {
@@ -819,7 +853,7 @@ impl Gen {
                     self.guard(a, &mut x, mark);
                     let l: Vec<A> = std::iter::once(&x).chain(ys.iter().map(|y| &y.0)).map(|y| self.look(y)).collect();
                     let (code, fx) = self.seq(&l, |y| tpl.replace("L)", &format!("{line})")).replace('@', &y.join(", ")));
-                    return Ok(V { code, ty: ret, place: None, fx });
+                    return Ok(V { code, ty: ret, place: None, fx: if tpl.contains("L)") { fx.max(STOPS) } else { fx } });
                 }
                 let Some(f) = self.find_method(&x.ty, m, pos)? else { return err(pos, format!("{} has no method `{m}`", x.ty)) };
                 self.call_fn(&f, Some((x, a, mark)), args, want, pos)?
@@ -1024,7 +1058,7 @@ static int one_{id}(void *all, int64_t i) {{ struct all_{id} *x = all; {cr} r = 
             if !eff.is_empty() { self.need(eff, n, pos)?; for one in parts(eff) { self.reach.entry(me.clone()).or_default().push((one.into(), n.into(), line)); } }
             let mut a = vec![]; for (x, t) in args.iter().zip(&ps) { let y = self.value(x, Some(t))?; a.push(self.look(&y)); }
             self.know(&ret); for p in &ps { self.know(p); } self.sys.insert(c);
-            let (code, fx) = self.seq(&a, |x| format!("{c}({})", x.join(", "))); return Ok(V { code, ty: ret, place: None, fx: fx || !eff.is_empty() });
+            let (code, fx) = self.seq(&a, |x| format!("{c}({})", x.join(", "))); return Ok(V { code, ty: ret, place: None, fx: if eff.is_empty() { fx.max(STOPS) } else { ACTS } });
         }
         if BUILTINS.contains(&n) {
             let count = match n { "clock_ms" => 0, "write_file" | "wrap_add" | "wrap_mul" => 2, _ => 1 };
@@ -1042,7 +1076,7 @@ static int one_{id}(void *all, int64_t i) {{ struct all_{id} *x = all; {cr} r = 
                 "write_file" => { self.know(&ft); let l = [self.look(&a[0]), self.look(&a[1])]; let (c, _) = self.seq(&l, |x| format!("({{ ty_FN q = {{ 0 }}; ct_text m = ct_write_file({}, {}); if (m.len) q.e = ct_fail(m); q; }})", x[0], x[1])); vfx(c, ft) }
                 "sqrt" => V { code: format!("ct_sqrt({})", a[0].code), ty: Type::Float, place: None, fx: a[0].fx },
                 "to_float" => V { code: format!("((double){})", a[0].code), ty: Type::Float, place: None, fx: a[0].fx },
-                "to_int" => V { code: format!("ct_f2i({}, {line})", a[0].code), ty: Type::Int, place: None, fx: a[0].fx },
+                "to_int" => V { code: format!("ct_f2i({}, {line})", a[0].code), ty: Type::Int, place: None, fx: a[0].fx.max(STOPS) },
                 "text" => self.to_text(a.remove(0), args[0].pos)?,
                 "secret" => V { code: self.own(&a[0]), ty: Type::Secret(Box::new(a[0].ty.clone())), place: None, fx: a[0].fx },
                 "expose" => { let Type::Secret(t) = &a[0].ty else { return err(pos, format!("`expose` opens a Secret, but this is {}", a[0].ty)) }; V { code: a[0].code.clone(), ty: (**t).clone(), place: a[0].place.map(|_| false), fx: a[0].fx } }

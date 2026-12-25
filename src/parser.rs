@@ -207,15 +207,15 @@ impl<'a> Parser<'a> {
             _ if self.eat("[") => { let mut a = vec![]; while !self.is("]") { a.push(self.ty()?); if !self.eat(",") { break; } } self.want("]", "to close the type")?; Type::App(s, a) }
             _ => Type::User(s),
         };
-        while self.eat("?") { t = Type::App("Option".into(), vec![t]); }
+        let mut more = self.depth; while self.eat("?") { more += 1; if more > 200 { return err(self.pos(), "this type is nested too deeply"); } t = Type::App("Option".into(), vec![t]); }
         self.depth -= 1; Ok(t)
     }
 
     fn block(&mut self) -> Res<Vec<Stmt>> {
-        self.depth += 1;
-        if self.depth > 200 { return hint(self.pos(), "this code is nested too deeply (over 200 levels)", "move the inner parts into functions"); }
-        let r = self.block_in(); self.depth -= 1; r
+        self.deeper()?; let r = self.block_in(); self.depth -= 1; r
     }
+    /// The parser, the checker and the C compiler all go one level down for each of these, so there is an end to it.
+    fn deeper(&mut self) -> Res<()> { self.depth += 1; if self.depth > 200 { hint(self.pos(), "this code is nested too deeply (over 200 levels)", "move the inner parts into functions") } else { Ok(()) } }
     fn block_in(&mut self) -> Res<Vec<Stmt>> {
         self.want("{", "to open a block")?;
         let mut v = vec![];
@@ -268,7 +268,7 @@ impl<'a> Parser<'a> {
     fn bin(&mut self, level: usize) -> Res<Expr> {
         const L: &[&[&str]] = &[&["or"], &["and"], &["==", "!=", "<", "<=", ">", ">="], &["|", "^"], &["&"], &["<<", ">>"], &["+", "-"], &["*", "/", "%"]];
         if level == L.len() { return self.unary(); }
-        if level == 2 && self.is("not") { let pos = self.pos(); self.next(); return Ok(Expr { pos, kind: Kind::Unary("not", Box::new(self.bin(2)?)) }); }
+        if level == 2 && self.is("not") { let pos = self.pos(); self.next(); self.deeper()?; let e = self.bin(2)?; self.depth -= 1; return Ok(Expr { pos, kind: Kind::Unary("not", Box::new(e)) }); }
         let mut a = self.bin(level + 1)?;
         while let Some(op) = L[level].iter().find(|o| self.is(o)) {
             let pos = self.pos(); self.next();
@@ -280,9 +280,7 @@ impl<'a> Parser<'a> {
     }
     /// Every nested expression and block passes through here, so this bounds recursion.
     fn unary(&mut self) -> Res<Expr> {
-        self.depth += 1;
-        if self.depth > 200 { return hint(self.pos(), "this code is nested too deeply (over 200 levels)", "move the inner parts into functions"); }
-        let r = self.unary_in(); self.depth -= 1; r
+        self.deeper()?; let r = self.unary_in(); self.depth -= 1; r
     }
     fn unary_in(&mut self) -> Res<Expr> {
         let pos = self.pos();
@@ -291,9 +289,10 @@ impl<'a> Parser<'a> {
             return Ok(match e.kind { Kind::Int(v) => Expr { pos, kind: Kind::Int(-v) }, Kind::Float(v) => Expr { pos, kind: Kind::Float(-v) }, _ => Expr { pos, kind: Kind::Unary("-", Box::new(e)) } });
         }
         if self.eat("try") { let e = self.unary()?; return Ok(Expr { pos, kind: Kind::Try(Box::new(e)) }); }
-        let mut e = self.primary()?;
+        let mut e = self.primary()?; let mut steps = 0;
         loop {
-            let pos = self.pos();
+            let pos = self.pos(); steps += 1;
+            if steps > 500 { return hint(pos, "over 500 calls, fields and indexes follow one another here", "keep a part of it in a variable, as in `let first = ...`, and go on from there"); }
             if self.eat("[") { let ix = self.expr()?; self.want("]", "to close the index")?; e = Expr { pos, kind: Kind::Index(Box::new(e), Box::new(ix)) }; }
             else if self.is("(") { let a = self.args()?; e = Expr { pos, kind: Kind::Apply(Box::new(e), a) }; }
             else if self.eat(".") {

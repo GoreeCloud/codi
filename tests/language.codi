@@ -182,6 +182,35 @@ test "interfaces" {
 // `export` lets other languages call a function. Inside Codi it is an ordinary one.
 export fn exported_sum(a: Int, b: Int) -> Int = a + b
 
+fn rest(a: Float, b: Float, c: Float) -> Float = a * b + c
+
+test "decimal numbers are rounded after every step, on every device" {
+    let tenth = "0.1".parse_float() catch 0.0
+    expect rest(tenth, 10.0, -1.0) == 0.0 and rest(0.1, 10.0, -1.0) == 0.0
+}
+
+fn size(n: Int) -> Text {
+    let word = if n < 1 { "none" } else if n < 2 { "one" } else if n < 9 { return "few" } else if n < 99 { "many" } else { return "too many" }
+    return word + "!"
+}
+
+test "a chain of else if gives a value, and may leave the function" {
+    expect [0, 1, 5, 50, 500].map(size) == ["none!", "one!", "few", "many!", "too many"]
+}
+
+test "a table of plain values is a list like any other" {
+    var numbers = [1, 2, -3, 4, 5, 6, 7, 8, 9, 10]
+    let same = numbers
+    numbers[2] = 0
+    numbers.push(11)
+    expect same[2] == -3 and same.len == 10 and numbers[2] == 0 and numbers[10] == 11
+    var words = ["a", "b", "c", "d", "", "f", "g", "h", "i\0j", "k"]
+    words[1] += "!"
+    expect words.join(",").len == 21 and words[8].len == 3 and words[1] == "b!" and words[4] == ""
+    expect [0.5, 1.5, 2.5, -3.5, 4.5, 5.5, 6.5, 7.5, 8.5][3] == -3.5
+    expect [true, true, true, true, true, true, true, true, false][8] == false
+}
+
 test "exported functions work inside Codi too" {
     let export = 3
     expect exported_sum(export, 4) == 7
