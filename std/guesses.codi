@@ -1,0 +1,196 @@
+// Slows down guessing of passwords and codes. See docs/SIGNING-IN.md.
+use std.hash
+use std.http
+use std.postgres
+use std.sql
+use std.sqlite
+use std.tasks
+use std.time
+
+// How many wrong ones are free for one person (`person`) and from one address (`address`). After that, each further one has to wait:
+// at first `wait`, then twice as long each time, up to `most`. All is forgotten when there was no wrong one for `forget`.
+pub struct Rules { pub person: Int, pub address: Int, pub wait: Int, pub most: Int, pub forget: Int }
+pub fn rules() -> Rules = Rules { person: 5, address: 20, wait: 30 * time.SECOND, most: 15 * time.MINUTE, forget: time.DAY }
+
+pub enum Answer { Right, Wrong, Wait(Int) }
+// What is known about one person or address. `held` is how long the one who has just asked has to wait, or 0.
+pub struct Tries { pub wrong: Int, pub until: time.Time, pub seen: time.Time, pub held: Int }
+// Where it is kept. `change` replaces what is known under a key, and nobody else may come in between. It gives back the new value.
+pub struct Store { pub change: fn(Text, fn(Option[Tries]) -> Option[Tries]) -> Option[Tries]!, pub tidy: fn(time.Time) -> ! }
+pub struct Guard { rules: Rules, store: Store }
+pub fn with(rules: Rules, store: Store) -> Guard! {
+    if rules.person < 1 or rules.address < 1 or rules.wait < time.SECOND or rules.most < rules.wait or rules.most > time.DAY or rules.forget < rules.most { fail "at least one wrong password is free, a wait takes from a second to a day, and nothing is forgotten before the longest wait is over" }
+    return Guard { rules: rules, store: store }
+}
+
+// Asks `right` whether the password is right, unless there were too many wrong ones. `from` is the address of the browser, as in
+// `r.from`, and `who` what was typed as the name. It also counts if there is no such person, so nobody learns that from it.
+pub fn Guard.check(g: Guard, from: Text, who: Text, right: fn() -> Bool!) -> Answer! uses clock {
+    let now = time.now()
+    let address = "address " + hash.sha256(network(from))
+    let person = person_key(who)
+    // It counts as a wrong one until it is known to be right. So many at the same moment are no way around this.
+    let a = try g.take(address, g.rules.address, now)
+    if a > 0 { return Answer.Wait(seconds(a)) }
+    let p = g.take(person, g.rules.person, now) catch why {
+        try g.back(address)
+        fail why
+    }
+    if p > 0 {
+        try g.back(address)
+        return Answer.Wait(seconds(p))
+    }
+    let good = right() catch why {
+        // This was nobody's guess, but some trouble here.
+        try g.back(address)
+        try g.back(person)
+        fail why
+    }
+    if not good { return Answer.Wrong }
+    // Whoever has an account must not be able to clear an address with it, and go on guessing for others.
+    try g.back(address)
+    try g.forgive(who)
+    return Answer.Right
+}
+// Forgets the wrong ones of one person, for example after you have given them a new password.
+pub fn Guard.forgive(g: Guard, who: Text) -> ! { let gone = try g.store.change(person_key(who), fn(old) = Option.None) }
+// An answer for somebody who has to wait.
+pub fn too_many(seconds: Int) -> http.Response = http.plain("Too many tries. Please wait {if seconds < 120 { "{seconds} seconds" } else { "{(seconds + 59) / 60} minutes" }}, and try again.\n").with_status(429).with_header("Retry-After", "{seconds}").with_header("Cache-Control", "no-store")
+
+fn person_key(who: Text) -> Text = "person " + hash.sha256(who)
+fn seconds(ns: Int) -> Int = (ns + time.SECOND - 1) / time.SECOND
+// Counts one more, or says how long to wait.
+fn Guard.take(g: Guard, key: Text, free: Int, now: time.Time) -> Int! {
+    let r = g.rules
+    let new = try g.store.change(key, fn(old) {
+        let none = Tries { wrong: 0, until: now, seen: now, held: 0 }
+        var t = old.otherwise(none)
+        // What lies far ahead comes from a clock that was wrong, and must not lock anybody out.
+        if now.ns - t.seen.ns >= r.forget or t.seen.ns - now.ns > r.most { t = none }
+        let left = t.until.ns - now.ns
+        if left > 0 {
+            t.held = left
+            return Option.Some(t)
+        }
+        let wrong = t.wrong + 1
+        return Option.Some(Tries { wrong: wrong, until: now.plus(pause(r, wrong - free)), seen: now, held: 0 })
+    })
+    let t = try new.or_fail("the number of wrong passwords can't be kept")
+    if t.wrong == 1 and t.held == 0 { try g.store.tidy(now.plus(-r.forget)) }
+    return t.held
+}
+fn Guard.back(g: Guard, key: Text) -> ! {
+    let new = try g.store.change(key, fn(old) = match old {
+        Some(t) => if t.wrong <= 1 { Option.None } else { Option.Some(Tries { wrong: t.wrong - 1, until: t.seen, seen: t.seen, held: 0 }) }
+        None => Option.None
+    })
+}
+fn pause(r: Rules, over: Int) -> Int {
+    if over <= 0 { return 0 }
+    var wait = r.wait
+    for i in 1..over { if wait < r.most { wait *= 2 } }
+    return if wait < r.most { wait } else { r.most }
+}
+// Whoever has one address of the newer kind usually has all that begin with the same four groups. So those count as one.
+pub fn network(from: Text) -> Text {
+    let host = if from.starts_with("[") { from.slice(1, from.len).split("]")[0] } else { if from.split(":").len == 2 { from.split(":")[0] } else { from } }
+    if not host.contains(":") { return host }
+    if lower(host).starts_with("::ffff:") and host.contains(".") { return host.slice(7, host.len) }
+    let half = host.split("%")[0].split("::")
+    var groups: List[Text] = []
+    for x in half[0].split(":") { if x != "" { groups.push(x) } }
+    if half.len > 1 {
+        let end = half[1].split(":").filter(fn(x) = x != "")
+        while groups.len + end.len < 8 { groups.push("0") }
+        for x in end { groups.push(x) }
+    }
+    var out: List[Text] = []
+    for x in groups { if out.len < 4 { out.push(short(lower(x))) } }
+    return out.join(":") + "::"
+}
+fn short(t: Text) -> Text {
+    var at = 0
+    while at < t.len - 1 and t.byte(at) == 48 { at += 1 }
+    return t.slice(at, t.len)
+}
+fn lower(t: Text) -> Text = t.split("A").join("a").split("B").join("b").split("C").join("c").split("D").join("d").split("E").join("e").split("F").join("f")
+
+const MOST_KEPT = 10000
+struct Kept { all: Map[Text, Tries], last: Option[Tries] }
+// Keeps it as long as the program runs.
+pub fn in_memory[T](rules: Rules, work: fn(Guard) -> T!) -> T! {
+    let none: Map[Text, Tries] = Map.new()
+    return tasks.share(Kept { all: none, last: Option.None }, fn(kept) -> T! = work(try with(rules, Store {
+        change: fn(key, change) -> Option[Tries]! = (try kept.change(fn(k) -> Kept! {
+            var all = k.all
+            let new = change(all.get(key))
+            match new {
+                Some(t) => {
+                    // Too many at once. The one with the fewest wrong ones goes, and never one that somebody works hard on.
+                    if all.len >= MOST_KEPT and not all.has(key) { let gone = all.remove(least(all)) }
+                    all.set(key, t)
+                }
+                None => { let was = all.remove(key) }
+            }
+            return Kept { all: all, last: new }
+        })).last,
+        tidy: fn(old) -> ! {
+            let done = try kept.change(fn(k) -> Kept! {
+                var all = k.all
+                for key in all.keys() { match all.get(key) { Some(t) => { if t.seen.ns <= old.ns { let gone = all.remove(key) } }, None => {} } }
+                return Kept { all: all, last: Option.None }
+            })
+        }
+    })))
+}
+fn least(all: Map[Text, Tries]) -> Text {
+    var found = ""
+    var best = Tries { wrong: 0, until: time.Time { ns: 0 }, seen: time.Time { ns: 0 }, held: 0 }
+    for key in all.keys() {
+        let t = all.get(key).otherwise(best)
+        if found == "" or t.wrong < best.wrong or (t.wrong == best.wrong and t.seen.ns < best.seen.ns) {
+            found = key
+            best = t
+        }
+    }
+    return found
+}
+// Keeps it in a table `codi_guesses` in a database, so that starting the program again does not clear it.
+pub fn in_sqlite(rules: Rules, db: sqlite.Database) -> Guard! {
+    let a = try db.run("create table if not exists codi_guesses (id text primary key, wrong integer not null, until integer not null, seen integer not null) strict, without rowid")
+    let b = try db.run("create index if not exists codi_guesses_seen on codi_guesses (seen)")
+    return with(rules, Store {
+        change: fn(key, change) -> Option[Tries]! = db.change(fn(t) -> Option[Tries]! {
+            let new = change(match try t.first("select wrong, until, seen from codi_guesses where id = {key}") { Some(r) => Option.Some(try tries(r)), None => Option.None })
+            match new {
+                Some(x) => { let d = try t.run("insert into codi_guesses (id, wrong, until, seen) values ({key}, {x.wrong}, {x.until.ns}, {x.seen.ns}) on conflict (id) do update set wrong = excluded.wrong, until = excluded.until, seen = excluded.seen") }
+                None => { let d = try t.run("delete from codi_guesses where id = {key}") }
+            }
+            return new
+        }),
+        tidy: fn(old) -> ! { let d = try db.run("delete from codi_guesses where seen <= {old.ns}") }
+    })
+}
+// The same in PostgreSQL, where several programs can share it.
+pub fn in_postgres(rules: Rules, db: postgres.Database) -> Guard! {
+    // Two programs that start together could both want to make the table.
+    try db.change(fn(t) -> ! {
+        let a = try t.run("select pg_advisory_xact_lock(7234116095)")
+        let b = try t.run("create table if not exists codi_guesses (id text primary key, wrong int8 not null, until int8 not null, seen int8 not null)")
+        let c = try t.run("create index if not exists codi_guesses_seen on codi_guesses (seen)")
+    })
+    return with(rules, Store {
+        change: fn(key, change) -> Option[Tries]! = db.change(fn(t) -> Option[Tries]! {
+            // One after the other, instead of getting in each other's way and trying again.
+            let turn = try t.run("lock table codi_guesses in share row exclusive mode")
+            let new = change(match try t.first("select wrong, until, seen from codi_guesses where id = {key}") { Some(r) => Option.Some(try tries(r)), None => Option.None })
+            match new {
+                Some(x) => { let d = try t.run("insert into codi_guesses (id, wrong, until, seen) values ({key}, {x.wrong}, {x.until.ns}, {x.seen.ns}) on conflict (id) do update set wrong = excluded.wrong, until = excluded.until, seen = excluded.seen") }
+                None => { let d = try t.run("delete from codi_guesses where id = {key}") }
+            }
+            return new
+        }),
+        tidy: fn(old) -> ! { let d = try db.run("delete from codi_guesses where seen <= {old.ns}") }
+    })
+}
+fn tries(r: sql.Row) -> Tries! = Tries { wrong: try r.int("wrong"), until: time.Time { ns: try r.int("until") }, seen: time.Time { ns: try r.int("seen") }, held: 0 }

@@ -214,6 +214,7 @@ if __name__ == '__main__':
             with sqlite3.connect(t / 'site.db') as c: c.execute('insert into people values (?, ?)', ('ada', word))
             for name, password in (('ada', 'wrong'), ('ada', ''), ('eve', 'right'), ('', '')): ok(b.go('/in', {'name': name, 'password': password}).status == 403 and not b.jar, f'the site of the guide refuses {name!r} with {password!r}')
             ok(b.go('/in', {'name': 'ada', 'password': 'right'}, **{'Sec-Fetch-Site': 'cross-site'}).status == 403 and not b.jar, 'also from another website'); ok(b.go('/in', {'name': 'ada', 'password': 'right'}).status == 303 and b'Hello, ada!' in b.go('/').body, 'it lets the right one in'); b.go('/out', {}); ok(b'Hello' not in b.go('/').body, 'and out')
+            got = [b.go('/in', {'name': 'ada', 'password': f'guess {i}'}) for i in range(7)]; ok([x.status for x in got] == [403] * 6 + [429] and got[6].header('Retry-After') == '30' and b'wait 30 seconds' in got[6].body, 'the site of the guide slows down guesses', [(x.status, x.body) for x in got]); r = b.go('/in', {'name': 'ada', 'password': 'right'}); ok(r.status == 429 and not b.jar, 'also the right one', r.status)
         p.terminate(); p.wait()
         print(f'signing in: sessions in memory, SQLite{" and PostgreSQL" if bins else ""}; {COUNT} requests from other websites and {2 * COUNT} forms next to Go{", and a real browser" if browser else ""}: {net.done} checks, {net.bad} failed, seed {SEED}')
         sys.exit(net.bad > 0)

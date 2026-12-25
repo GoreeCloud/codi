@@ -1,6 +1,10 @@
 # Changelogs
 
-## Unreleased: 0.0.25, 2026-12-24
+## Unreleased: 0.0.26, 2026-12-25
+
+- `std.guesses` slows down whoever guesses passwords or codes, for each person and for each address. It works in memory, in SQLite and in PostgreSQL. See [Slowing down guesses](SIGNING-IN.md#slowing-down-guesses).
+
+## 0.0.25, not released, 2026-12-24
 
 - `std.openid` signs people in to a website through a sign-in service such as GoreeCloud Identity, and signs them out here when they are signed out there. The website proves who it is with a key, and no password is ever sent.
 - `tokens.list_keys` and `tokens.key_name` write down public keys for others. `hash.sha256_bytes` gives a hash as bytes. `r.param_all` gives all values with one name in an address.
