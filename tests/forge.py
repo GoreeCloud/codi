@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent; CODI = str(ROOT / 'target/release
 CAREFUL = '-O0 -fsanitize=address,undefined -fno-sanitize-recover=all'
 # Name, C compiler, flags after those of Codi, and for the web or not. The first one also counts memory.
 WAYS = [('careful', 'gcc', CAREFUL, False), ('gcc', 'gcc', '', False), ('clang', 'clang', '', False), ('web', 'clang', '', True)]
-MORE = [('gcc -O0', 'gcc', '-O0', False), ('gcc -O3', 'gcc', '-O3 -march=native', False), ('clang -O0', 'clang', '-O0', False), ('clang -O3', 'clang', '-O3 -march=native', False), ('web -O0', 'clang', '-O0', True)]
+MORE = [('gcc -O0', 'gcc', '-O0', False), ('gcc -O3', 'gcc', '-O3 -march=native', False), ('clang -O0', 'clang', '-O0', False), ('clang -O3', 'clang', '-O3 -march=native', False), ('web -O1', 'clang', '-O1', True)] # Without optimizing, a web build may have more variables than a browser allows.
 QUICK = WAYS[1:]
 FUSED = [w for w in MORE if 'native' in w[2]] # These may use a multiplication that also adds.
 
@@ -373,7 +373,8 @@ def answer(seed):
     src, want = fuzz.Gen(seed).program(); return src, 'exit 0\n' + want
 
 # ---- edges: every operation where it stops or nearly does ----
-EDGE = """fn number() -> Int! = read_line().otherwise("").parse_int()
+EDGE = """fn swap(var place: Int, x: Int) { place = x }
+fn number() -> Int! = read_line().otherwise("").parse_int()
 fn main() -> ! uses io {
     let what = read_line().otherwise("")
     let a = try number()
@@ -381,7 +382,12 @@ fn main() -> ! uses io {
     match what {
         "+" => print(a + b), "-" => print(a - b), "*" => print(a * b), "/" => print(a / b), "%" => print(a % b), "<<" => print(a << b), ">>" => print(a >> b)
         "&" => print(a & b), "|" => print(a | b), "^" => print(a ^ b), "neg" => print(-a), "wrap_add" => print(wrap_add(a, b)), "wrap_mul" => print(wrap_mul(a, b))
-        "at" => print([5, 6, 7][a]), "int" => print(to_int(to_float(a) * 2.0)), "sum" => { var x = a
+        "at" => print([5, 6, 7][a]), "int" => print(to_int(to_float(a) * 2.0))
+        "left" => print((a + 1) & to_int(to_float(b) * 4.0)), "right" => print([a / b, b - 1, [7][a]].len)
+        "place" => { var l = [1, 2]
+            swap(var l[a], b + 1)
+            print(l[a]) }
+        "sum" => { var x = a
             x += b
             print(x) }
         _ => print("?")
@@ -390,13 +396,17 @@ fn main() -> ! uses io {
 """.replace('fn number() -> Int!', 'fn number() -> Int! uses io')
 def edges(d, r):
     """Each case is a run of its own, because a stop ends the program."""
-    f = str(Path(d) / 'edge.codi'); Path(f).write_text(EDGE); m = Numbers(0); line = {o: i + 1 for i, l in enumerate(EDGE.splitlines()) for o in re.findall(r'"([^"?]+)" =>', l)}; line['sum'] += 1; cases = []
+    f = str(Path(d) / 'edge.codi'); Path(f).write_text(EDGE); m = Numbers(0); line = {o: i + 1 for i, l in enumerate(EDGE.splitlines()) for o in re.findall(r'"([^"?]+)" =>', l)}; line['sum'] += 1; line['place'] += 1; cases = []
     for o in line:
-        n = [(a, b) for a in EDGES for b in ([-1, 0, 1, 62, 63, 64, 65, LOW] if o in ('<<', '>>') else EDGES if o not in ('neg', 'at', 'int') else [0])]; cases += [(o, a, b) for a, b in r.sample(n, min(len(n), 24))] + [(o, *x) for x in {'at': [(2, 0), (3, 0), (-1, 0)], 'int': [(2 ** 62, 0), (2 ** 62 - 1000, 0), (-2 ** 62, 0)], '/': [(LOW, -1), (LOW, 0), (-7, 2)], '%': [(LOW, -1), (-7, 2), (7, -2)], '>>': [(-5, 1), (LOW, 63), (LOW, 64)]}.get(o, [])]
+        n = [(a, b) for a in EDGES for b in ([-1, 0, 1, 62, 63, 64, 65, LOW] if o in ('<<', '>>') else EDGES if o not in ('neg', 'at', 'int') else [0])]; cases += [(o, a, b) for a, b in r.sample(n, min(len(n), 24))] + [(o, *x) for x in {'at': [(2, 0), (3, 0), (-1, 0)], 'int': [(2 ** 62, 0), (2 ** 62 - 1000, 0), (-2 ** 62, 0)], '/': [(LOW, -1), (LOW, 0), (-7, 2)], '%': [(LOW, -1), (-7, 2), (7, -2)], 'left': [(TOP, TOP), (TOP, 1), (1, TOP), (1, 2)], 'right': [(5, 0), (LOW, -1), (5, LOW), (0, LOW), (0, 1), (5, 1)], 'place': [(5, TOP), (5, 1), (1, TOP), (1, 1)], '>>': [(-5, 1), (LOW, 63), (LOW, 64)]}.get(o, [])]
     def want(o, a, b):
         try: x = m.fit(-a) if o == 'neg' else around(a + b) if o == 'wrap_add' else around(a * b) if o == 'wrap_mul' else m.fit(a + b) if o == 'sum' else None
         except Stop as e: return str(e)
         if x is not None: return x
+        if o in ('left', 'right', 'place'): # What stops first is what stands first. A place that is changed comes last.
+            for y, *z in {'left': [('+', a, 1), ('int', b * 2, 0)], 'right': [('/', a, b), ('-', b, 1), ('at', a if a == 0 else 9, 0)], 'place': [('+', b, 1), ('at', a if a in (0, 1) else 9, 0)]}[o]:
+                if isinstance(w := want(y, *z), str): return w
+            return (a + 1) & int(float(b) * 4) if o == 'left' else 3 if o == 'right' else b + 1
         if o == 'at': return a + 5 if 0 <= a < 3 else 'index outside the list'
         if o == 'int': x = float(a) * 2; return int(x) if -2.0 ** 63 < x < 2.0 ** 63 else 'Float does not fit in Int'
         try: return m.two(o, a, b)

@@ -375,7 +375,9 @@ impl Gen {
         // A function that returns or fills in a list may keep storage it was lent.
         let keeps = |g: &Self, t: &Type| g.holds_list(t, &mut BTreeSet::new());
         if keeps(self, &ret) || out.iter().any(|a| matches!(a, Arg::Var(_, t, _) if keeps(self, t))) { for a in &out { let c = match a { Arg::Val(x, ..) => &x.code, Arg::Var(l, ..) => l }; self.shared.insert(c.clone()); } }
-        let vals: Vec<A> = out.iter().filter_map(|a| if let Arg::Val(x, ..) = a { Some(self.look(x)) } else { None }).collect();
+        let mut vals: Vec<A> = out.iter().filter_map(|a| if let Arg::Val(x, ..) = a { Some(self.look(x)) } else { None }).collect();
+        // Finding the place that is changed may stop the program too. It comes after the values.
+        if out.iter().any(|a| matches!(a, Arg::Var(l, ..) if l.contains("ct_ix("))) { vals.push(A { code: "0".into(), ty: Type::Int, fx: ACTS, owned: false, take: false }); }
         let (code, _) = self.seq(&vals, |x| { let mut x = x.iter(); format!("fn_{}({})", cid(&name), out.iter().map(|a| match a { Arg::Val(..) => x.next().unwrap().clone(), Arg::Var(l, ..) => format!("&{l}") }).collect::<Vec<_>>().join(", ")) });
         Ok(vfx(code, ret))
     }

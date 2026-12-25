@@ -94,14 +94,14 @@ def mute():
 
 def large(start, certs):
     """Two programs, and 10 MB in both directions at once."""
-    one, two = start(), start(); root, chain, key = ((certs / f).read_text() for f in ('root.pem', 'good.pem', 'good.key')); port = postgres.free_port(); one.say('serve', port, 1, chain, key); time.sleep(3)
+    one, two = start(), start(); root, chain, key = ((certs / f).read_text() for f in ('root.pem', 'good.pem', 'good.key')); port = postgres.quiet_port(); one.say('serve', port, 1, chain, key); time.sleep(3)
     got = two.ask('ask', 'localhost', port, 'large', 60000, root); ok(got == '10000000', '10 MB in both directions at once', got); said = one.hear(); ok(said == '100 lines\n' or mute() and said == UNSAID + '\n', 'and the other side is content', said); one.end(); two.end()
 
 def serving(start, peer, certs, reach=lambda port: port, java=False):
     """Codi listens, and Go calls. `reach` gives the port that leads to one of the program. These callers say that they are done before they
     get an answer. Android then ends the other direction too, and so does Java with TLS 1.2, unless the answer was quicker."""
     p = start(); chain, key = ((certs / f'good.{x}').read_text() for x in ('pem', 'key')); hows = (('tls10', None), ('tls11', None), ('rsa-exchange', None), ('cbc', None), ('tls12', 'TLS 1.2'), ('any', 'TLS 1'), ('again12', 'TLS 1.2'), ('cut', None))
-    port = postgres.free_port(); calls = sum(2 if h.startswith('again') else 1 for h, _ in hows); p.say('serve', port, calls, chain, key); there = reach(port); time.sleep(3)
+    port = postgres.quiet_port(); calls = sum(2 if h.startswith('again') else 1 for h, _ in hows); p.say('serve', port, calls, chain, key); there = reach(port); time.sleep(3)
     for how, good in hows:
         r = subprocess.run([peer, 'ask', str(there), certs, how], capture_output=True, text=True, timeout=60); got = r.stdout.strip()
         if how != 'cut': early = not java or good == 'TLS 1.2'; ok((got.startswith(('"" ', '"say hi\\n" ') if early else '"say hi\\n" ') and '<nil> ' + good in got and got.endswith('resumed false')) if good else got.startswith('refused: '), f'a caller with {how}', got + r.stderr[-500:])
