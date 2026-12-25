@@ -58,12 +58,12 @@ def same_as_model(program, store, name, shim, port, steps, seed, clear):
 def a_day(program, store, name, shim, port, clear):
     """What somebody gets who never stops, with the rules that a program has at first."""
     rules = (5, 20, 30, 900, 86400); clear(); p = Program(program, store, rules, shim, port); start = p.now; tried = 0
-    while p.now - start < 86400 * S:
+    while p.now - start < 86400 * S and tried < 1000:
         r = p.say(f'check 9.9.{tried % 250}.{tried // 250} ada wrong')
         if r == 'wrong': tried += 1
         else: p.later(int(r.split()[1]) * S)
     ok(95 <= tried <= 110, f'guesses for one person from everywhere in a day, kept in {name}', tried); ok(p.say('check 8.8.8.8 eve right') == 'right', 'others notice nothing'); p.end(); clear(); p = Program(program, store, rules, shim, port); start = p.now; day = [tried]; tried = 0
-    while p.now - start < 86400 * S:
+    while p.now - start < 86400 * S and tried < 1000:
         r = p.say(f'check 9.9.9.9 p{tried} wrong')
         if r == 'wrong':
             tried += 1; r = p.say('check 9.9.9.9 me right')
@@ -92,7 +92,8 @@ if __name__ == '__main__':
         all_of(base, 'SQLite', 0, STEPS // 2, clear); a_day(program, base, 'SQLite', shim, 0, clear)
         # It is still there after a new start, it holds no name and no address, and what is old goes.
         clear(); rules = (2, 50, 60, 600, 3600); p = Program(program, base, rules, shim); [p.say('check 7.7.7.7 zoe wrong') for _ in range(3)]; [p.say(f'check 7.7.7.8 n{i} wrong') for i in range(5)]; p.end(); p = Program(program, base, rules, shim); ok(p.say('check 7.7.7.7 zoe right') == 'wait 60', 'a new start clears nothing'); raw = base.read_bytes(); ok(b'zoe' not in raw and b'7.7.7.7' not in raw and hashlib.sha256(b'zoe').hexdigest().encode() in raw, 'no names and no addresses are kept')
-        rows = lambda: sqlite3.connect(base).execute('select count(*) from codi_guesses').fetchone()[0]; ok(rows() == 8, 'one line for each', rows()); p.later(3601 * S); p.say('check 1.1.1.1 new wrong'); ok(rows() == 2, 'what is old goes', rows()); p.end()
+        rows = lambda: sqlite3.connect(base).execute('select count(*) from codi_guesses').fetchone()[0]; ok(rows() == 8, 'one line for each', rows()); p.later(3601 * S); p.say('check 1.1.1.1 new wrong'); ok(rows() == 2, 'what is old goes', rows()); p.say('forgive new'); p.say('check 3.3.3.3 fine right'); ok(rows() == 1, 'nothing is left of somebody who was right', rows()); p.end()
+        for wait, want in ((3600 * S - 1, 'wait 60'), (3600 * S, 'wrong')): clear(); p = Program(program, base, (1, 50, 600, 600, 3600), shim); p.say('check 1.1.1.1 zoe wrong'); p.later(wait); p.say('check 1.1.1.1 zoe wrong'); got = p.say('check 1.1.1.1 zoe wrong'); ok(got == want.replace('60', '600'), f'forgotten after exactly the time that the rules say: {wait}', got); p.end()
         bins = programs()
         if bins and shutil.which('go'):
             certs = t / 'certs'; certs.mkdir(); subprocess.run(['go', 'build', '-o', str(t / 'peer'), '.'], cwd=ROOT / 'tests/net/peer', check=True, env={**os.environ, 'GOFLAGS': '-mod=mod', 'GOTOOLCHAIN': 'local'}); run(t / 'peer', 'certs', certs); pg = Postgres(bins, t / 'pg', certs)
@@ -106,7 +107,7 @@ if __name__ == '__main__':
             ok(p.say(f'network {a}') == network(a), f'the network of {a}')
         for a in ('1.2.3.4', '1.2.3.4:5', '[::ffff:1.2.3.4]:5', '::ffff:1.2.3.4', '::FFFF:1.2.3.4', '::', '::1', 'fe80::1%eth0', '1::', '1:2:3:4:5:6:7::'): ok(p.say(f'network {a}') == network(a), f'the network of {a}', p.say(f'network {a}'))
         # Whoever tries thousands of names does not push out what is known about one that is under attack.
-        [p.say('check 5.5.5.5 ada wrong') for _ in range(6)]; start = time.time(); p.say('fill 6000'); spent = (time.time() - start) / 6; ok(p.say('check 5.5.5.6 ada right') == 'wait 30', 'many names do not clear the one that matters'); p.end()
+        [p.say('check 5.5.5.5 ada wrong') for _ in range(6)]; start = time.time(); p.say('fill 6000'); spent = (time.time() - start) / 6; ok(p.say('check 5.5.5.6 ada right') == 'wait 30', 'many names do not clear the one that matters'); got = [p.say(f'check 6.6.6.{i} n0 wrong') for i in range(6)]; ok(got == ['wrong'] * 6, 'but the oldest of those with one wrong password', got); p.end()
         for bad in ((0, 1, 1, 1, 1), (1, 0, 1, 1, 1), (1, 1, 0, 1, 1), (1, 1, 5, 4, 9), (1, 1, 1, 86401, 86401), (1, 1, 1, 10, 9)): p = Program(program, 'memory', bad, shim); code, err = p.end(); ok(code != 0 and 'at least one wrong' in err, f'rules {bad} are refused', err)
         q = Program(build('guessing-m', '--check-memory'), 'memory', (3, 9, 5, 60, 600), shim); [q.say(f'check 1.1.1.{i % 3} a{i % 4} {["wrong", "right", "trouble"][i % 3]}') for i in range(60)]; q.say('many 50 1.1.1.1 x'); code, err = q.end(); ok(code == 0 and 'all released' in err, 'all memory is given back', err)
         for name, flags in (('address', '-fsanitize=address,undefined -fno-sanitize-recover=all -O1 -g'), ('thread', '-fsanitize=thread -O1 -g')):
