@@ -1,0 +1,127 @@
+// A web server that lets everything pass bit by bit, for `tests/streams.py`.
+// Arguments: port, the longest pause, the idle time, the most that a request may bring, the address of a server behind it, and
+// files with a certificate and its key.
+use std.http
+use std.net
+use std.tasks
+
+fn number(x: http.Call, name: Text) -> Int! = x.request.param(name).otherwise("0").parse_int()
+fn blank(status: Int) -> http.Response = http.plain("").with_status(status)
+fn answer(x: http.Call, behind: Text) -> ! uses net.connect, clock, io {
+    let path = x.request.path
+    if path == "/canary" { print("canary") }
+    // Sends back what comes in, while it comes in.
+    if path == "/echo" {
+        try x.stream(blank(200), if x.request.param("sized").is_some() { x.size } else { Option.None }, fn(out) -> ! { let n = try x.pieces(fn(p) = out.send(p)) })
+        return
+    }
+    if path == "/count" {
+        let n = try x.pieces(fn(p) -> ! {})
+        try x.answer(http.plain("{n}"))
+        return
+    }
+    // Tells its owner how it went.
+    if path == "/told" {
+        let n = x.pieces(fn(p) -> ! {}) catch why {
+            print("lost: {why}")
+            fail why
+        }
+        print("whole: {n}")
+        try x.answer(http.plain("{n}"))
+        return
+    }
+    if path == "/body" {
+        let t = try x.body(try number(x, "most"))
+        try x.answer(http.plain(t))
+        return
+    }
+    if path == "/twice" {
+        let a = try x.pieces(fn(p) -> ! {})
+        let b = try x.pieces(fn(p) -> ! {})
+        try x.answer(http.plain("{a} {b}"))
+        return
+    }
+    if path == "/make" {
+        let n = try number(x, "n")
+        let size = try number(x, "says")
+        try x.stream(blank(200), if size > 0 { Option.Some(size) } else { Option.None }, fn(out) -> ! {
+            let block = large()
+            var left = n
+            while left > 0 {
+                let now = if left < block.len { left } else { block.len }
+                try out.send(block.slice(0, now))
+                left -= now
+            }
+        })
+        return
+    }
+    if path == "/news" {
+        try x.stream(http.reply(200, "text/event-stream", "").with_header("Cache-Control", "no-store"), Option.None, fn(out) -> ! {
+            var i = 0
+            while not net.stopping() {
+                try out.send("data: {i}\n\n")
+                i += 1
+                try tasks.sleep(50)
+            }
+            try out.send("data: over\n\n")
+        })
+        return
+    }
+    if path == "/half" {
+        try x.stream(blank(200), Option.None, fn(out) -> ! {
+            try out.send("half")
+            fail "it broke in the middle"
+        })
+        return
+    }
+    if path == "/crash" {
+        try x.stream(blank(200), Option.None, fn(out) -> ! {
+            try out.send("half")
+            try out.send("{1 / (try number(x, "zero"))}")
+        })
+        return
+    }
+    if path == "/fail" { fail "413 the reason is a secret" }
+    if path == "/nothing" { return }
+    if path == "/again" {
+        try x.answer(http.plain("one"))
+        try x.answer(http.plain("two"))
+        return
+    }
+    if path == "/early" {
+        try x.answer(blank(403))
+        return
+    }
+    if path.starts_with("/pass/") {
+        var q = http.ask(x.request.method, behind + path.slice(5, path.len) + (if x.request.query == "" { "" } else { "?" + x.request.query }))
+        q.limit = 3000
+        q.most = 8000000000
+        let back = fn(r: http.Response, body: http.Incoming) -> ! {
+            try x.stream(blank(r.status), body.size, fn(out) -> ! { let n = try body.pieces(fn(p) = out.send(p)) })
+        }
+        if x.size == Option.Some(0) { try q.open(back) } else { try q.open_sending(x.size, fn(out) -> ! { let n = try x.pieces(fn(p) = out.send(p)) }, back) }
+        return
+    }
+    try x.answer(http.not_found())
+}
+fn large() -> Text {
+    var out = "0123456789abcdef"
+    while out.len < 65536 { out += out }
+    return out
+}
+
+fn main() -> ! uses io, net.listen, net.connect, clock, env, fs.read {
+    let a = args()
+    var how = http.on(try a[0].parse_int())
+    how.place.limit = try a[1].parse_int()
+    how.idle = try a[2].parse_int()
+    how.body = try a[3].parse_int()
+    how.names = ["*"]
+    let behind = a[4]
+    if a.len > 5 { how.place = how.place.with_certificate(try read_file(a[5]), secret(try read_file(a[6]))) }
+    try net.listen(how.place, fn(l) -> ! {
+        print("port {l.port}")
+        try http.serve_calls_at(l, how, fn(x) = answer(x, behind), fn(why) { print("trouble: {why}") })
+    })
+    print("ended")
+}

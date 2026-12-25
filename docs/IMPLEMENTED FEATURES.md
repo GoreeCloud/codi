@@ -22,6 +22,7 @@ Evidence: `tests/run.sh`, run on Linux x86-64 and 64-bit ARM on 2026-12-24. `tes
 | Several tasks at once | Same answer as one after another, whatever fails or stops; tasks are cancelled, limited in time, and never outlive the call that started them; one after another on the web | `tests/tasks/`, `tests/tasks.py`, `tests/android.py`, `tests/fail/tasks_*.codi` |
 | Encryption | TLS 1.3 and 1.2 through the system's OpenSSL 3; refuses certificates that are expired, for another name, from a stranger, forged or weak; refuses old versions and weak ciphers; notices changed and missing data | `tests/tls.py`, `tests/net/peer`, `tests/net/secure.codi`, `tests/net/openssl.c` |
 | Web pages and services | HTTP/1.1 as a server and as the one that asks; refuses requests that could be read in two ways; limited in time and size; answers only to its own names; a mistake costs one answer and no memory | `tests/web.py`, `tests/http/`, `tests/net/peer/http.go`, `tests/fail/http_*.codi` |
+| Bodies that pass bit by bit | Requests and answers larger than memory, news that go out as they happen, and passing both on to another server, over HTTP/1.1. An end that is missing is never hidden; slow and stopped callers are let go; ends when the program is asked to | `tests/streams.py`, `tests/http/flow.codi` |
 | Signing in on a website | Sessions in memory, SQLite and PostgreSQL that end by time, one by one or all at once, of which only a hash is kept; cookies; forms with files; refuses requests that another website sends in somebody's name | `tests/sessions.py`, `tests/http/members.codi`, `tests/net/peer/forms.go`, `tests/net/peer/forged.go` |
 | Signing in through GoreeCloud Identity | OpenID Connect with PKCE and a signed proof instead of a password; signs out when the service says so; refuses answers that are forged, changed, used, old, or meant for somebody else | `tests/openid.py`, `tests/identity.py`, `tests/http/entry.codi` |
 | Databases in a file | SQLite from the system, and on Android SQLite 3.55.0 inside the library; values can't become commands, checked by the compiler; a change happens whole or not at all, also when the program is killed, the disk is full or the power fails | `tests/database.py`, `tests/android.py`, `tests/sqlite/`, `tests/fail/sql_*.codi` |
@@ -50,7 +51,7 @@ Evidence: `tests/run.sh`, run on Linux x86-64 and 64-bit ARM on 2026-12-24. `tes
 - Encryption on Android has not been tried inside an installed app yet, only in programs that run on the device. Android 7 does not end encrypted connections properly.
 - PostgreSQL has been tried with version 16 only, and not through a program in between, such as PgBouncer.
 - No SQLite on the web. One task at a time uses a database. On Android it has not been tried inside an installed app yet, and its repairs only come with a new build of the app.
-- HTTP answers and bodies are whole texts in memory. No HTTP/2, WebSocket or compression.
+- No HTTP/2, WebSocket or compression. A question sends its whole body before it reads the answer.
 - `net.connect` covers every computer; it can't be limited to one.
 - Looking up the name of a computer can't be cut short.
 - Each connection that is served takes a thread, 250 at most.

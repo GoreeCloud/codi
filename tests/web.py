@@ -171,6 +171,8 @@ if __name__ == '__main__':
         s3 = Site(echo, idle=300)
         with s3.call() as c: start = time.monotonic(); c.sendall(b'GET /plain HTTP/1.1\r\nHost: a\r\n\r\n'); got = everything(c); took = time.monotonic() - start; ok(got.endswith(b'hello') and .25 < took < 2, 'one that asks nothing more is let go', took)
         s3.end()
+        s3 = Site(echo, idle=9000)
+        with s3.call() as c: c.sendall(b'GET /plain HTTP/1.1\r\nHost: a\r\n\r\n'); c.recv(1000); start = time.monotonic(); code, _ = s3.end(); took = time.monotonic() - start; ok(code == 0 and took < 2, 'a connection that rests does not hold up the end', (code, took))
         with s.call(5) as c:
             c.sendall(b'POST /x HTTP/1.1\r\nHost: a\r\nContent-Length: 2\r\nExpect: 100-continue\r\n\r\n')
             try: got = c.recv(1000)

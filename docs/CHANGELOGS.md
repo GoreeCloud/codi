@@ -1,6 +1,14 @@
 # Changelogs
 
-## Unreleased: 0.0.25, 2026-12-24
+## Unreleased: 0.0.27, 2026-12-25
+
+- `http.serve_calls` hands over a request before its body has come. `x.pieces` reads the body, and `x.stream` sends an answer, both bit by bit. So files larger than memory pass, and news reach a browser as they happen. `serve` works as before.
+- `q.open` and `q.open_sending` do the same for the one that asks. Together they pass requests and answers on to another server.
+- `net.stopping()` says that the program was asked to stop, for answers that have no end of their own. `c.read_some(most)` reads what is there, up to a limit, and `c.next()` waits for the other side to go on, or for the end of the program.
+- A program that is asked to stop no longer waits for connections that rest between two requests. Before, one of them could hold up the end for as long as `idle` says.
+- See [Bit by bit](HTTP.md#bit-by-bit).
+
+## 0.0.25, not released, 2026-12-24
 
 - `std.openid` signs people in to a website through a sign-in service such as GoreeCloud Identity, and signs them out here when they are signed out there. The website proves who it is with a key, and no password is ever sent.
 - `tokens.list_keys` and `tokens.key_name` write down public keys for others. `hash.sha256_bytes` gives a hash as bytes. `r.param_all` gives all values with one name in an address.
