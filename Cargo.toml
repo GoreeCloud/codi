@@ -1,6 +1,6 @@
 [package]
 name = "codi"
-version = "0.0.25"
+version = "0.0.26"
 edition = "2021"
 description = "Codi: GoreeCloud's default programming language (stage-0 bootstrap compiler)"
 license = "Apache-2.0 WITH LLVM-exception"

@@ -15,7 +15,7 @@ fn main() -> ! uses io, random, secrets {
 }
 ```
 
-`random.code()` is a secret with 256 random bits, as 43 letters, digits, `-` and `_`. Use it for links and keys to a service. For keeping somebody signed in on a website, there is [`std.sessions`](SIGNING-IN.md). `random.bytes(n)` gives bytes, `random.int(from, to)` a number up to but not including `to`, and `random.shuffled(list)` a list in another order.
+`random.code()` is a secret with 256 random bits, as 43 letters, digits, `-` and `_`. Use it for links and keys to a service. For keeping somebody signed in on a website, there is [`std.sessions`](SIGNING-IN.md), and [`std.guesses`](SIGNING-IN.md#slowing-down-guesses) slows down whoever guesses passwords. `random.bytes(n)` gives bytes, `random.int(from, to)` a number up to but not including `to`, and `random.shuffled(list)` a list in another order.
 
 It needs the permission `random`, so everybody sees which code does something else each time.
 

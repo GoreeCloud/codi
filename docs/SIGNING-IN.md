@@ -1,20 +1,25 @@
 # Signing in on a website
 
-`std.openid` signs people in through [GoreeCloud Identity](#through-goreecloud-identity), so your website never sees a password. `std.sessions` remembers who is signed in on a website. `std.http` reads forms and cookies, and refuses what other websites try to do in somebody's name.
+`std.openid` signs people in through [GoreeCloud Identity](#through-goreecloud-identity), so your website never sees a password. `std.sessions` remembers who is signed in, and `std.guesses` slows down whoever guesses passwords. `std.http` reads forms and cookies, and refuses what other websites try to do in somebody's name.
 
 ## A site with members
 
 ```codi
+use std.guesses
 use std.http
 use std.passwords
 use std.sessions
 use std.sqlite
 
-fn site(db: sqlite.Database, s: sessions.Sessions) -> fn(http.Request) -> http.Response! uses clock, random = fn(r) -> http.Response! {
+fn site(db: sqlite.Database, s: sessions.Sessions, g: guesses.Guard) -> fn(http.Request) -> http.Response! uses clock, random = fn(r) -> http.Response! {
     if r.method == "POST" and r.path == "/in" {
         let name = r.form("name").otherwise("")
-        if not try right(db, name, secret(r.form("password").otherwise(""))) { return http.plain("The name or the password is wrong.").with_status(403) }
-        return s.start(r, name, http.redirect("/"))
+        let password = secret(r.form("password").otherwise(""))
+        return match try g.check(r.from, name, fn() = right(db, name, password)) {
+            Right => try s.start(r, name, http.redirect("/"))
+            Wrong => http.plain("The name or the password is wrong.").with_status(403)
+            Wait(seconds) => guesses.too_many(seconds)
+        }
     }
     if r.method == "POST" and r.path == "/out" { return s.end(r, http.redirect("/")) }
     if r.path != "/" { return http.not_found() }
@@ -33,7 +38,8 @@ fn main() -> ! uses io, net.listen, clock, random, fs.read, fs.write {
     try sqlite.open("site.db", fn(db) -> ! {
         let made = try db.run("create table if not exists people (name text primary key, hash text not null) strict")
         let s = try sessions.in_sqlite(sessions.rules(), db)
-        try http.serve(http.on(8080), site(db, s), fn(why) { print("trouble: {why}") })
+        let g = try guesses.in_sqlite(guesses.rules(), db)
+        try http.serve(http.on(8080), site(db, s, g), fn(why) { print("trouble: {why}") })
     })
 }
 ```
@@ -73,6 +79,31 @@ People who already have an account at GoreeCloud Identity should [sign in there]
 - Signing in always gives a new code. One that somebody else has put into the browser before is worth nothing.
 - Scripts in a page can't read the cookie. Its name starts with `__Host-`, so browsers don't take it from another server of the same domain.
 - Answers that set a cookie say `Cache-Control: no-store`, so they are not kept for somebody else. **Say that yourself on pages with personal things**, if a program between you and the browser keeps pages.
+
+## Slowing down guesses
+
+`g.check(from, who, right)` asks your function `right` whether the password is right, unless there were too many wrong ones. It works in the same way for a PIN, a recovery code, or anything else that can be guessed.
+
+| Rule | At first | What it means |
+| --- | --- | --- |
+| `rules.person` | 5 | So many wrong ones are free for one name, wherever they come from |
+| `rules.address` | 20 | So many are free from one address, whatever the names. With the newer kind of address, all that share their first four groups count as one |
+| `rules.wait` | 30 seconds | After that, each further one has to wait this long, and then twice as long each time |
+| `rules.most` | 15 minutes | The longest wait |
+| `rules.forget` | 1 day | Without a wrong one for this long, everything is forgotten |
+
+With these rules, somebody who never stops gets about 105 tries a day for one person, and 120 from one address. Without them, it would be more than a million.
+
+- While somebody has to wait, the password is not even looked at. So a right one is refused as well, and nobody learns that it was right. `guesses.too_many(seconds)` says how long, with status 429.
+- The right password clears what was counted for that person. It does not clear the address, so an account of one's own is no help in guessing others.
+- It counts for names that don't exist as well. If your program takes `Ada` and `ada` for the same person, give it one spelling.
+- Trouble, such as a database that does not answer, counts for nobody.
+- `guesses.in_sqlite`, `in_postgres` and `in_memory` work as for sessions. Names and addresses are only kept as hashes. That keeps them out of sight, but whoever has the database can find out which names were tried.
+- `g.forgive(who)` clears one person, for example after you have given them a new password.
+
+**Somebody who wants to annoy can keep a person from signing in** by guessing wrong all the time. Whoever is signed in stays so. That is the price of a limit that also holds when the guesses come from many places.
+
+**Behind another program that passes requests on,** all requests come from the same address. Then give `check` the address that this program tells you in a header, if nobody else can reach your program.
 
 ## Through GoreeCloud Identity
 
@@ -216,7 +247,7 @@ fn main() -> ! uses io, net.listen, clock {
 
 ## Limits
 
-- Nothing here limits how often somebody may guess a password. [Two are checked at a time](PASSWORDS-AND-SIGNATURES.md#passwords), which is about 20 in a second. Your program has to do the rest.
+- Guesses in memory are copied for each try. That takes about a thousandth of a second with thousands of names. It holds 10,000 names and addresses, and then forgets those with the fewest wrong ones.
 - Signing in through a service is tested with GoreeCloud Identity and the engine that it is built from. It needs PKCE and signed proofs, so services that only know passwords for websites don't work.
 - It does not ask the service again whether an account is still good, and does not use its tokens to call other services.
 - A program on the same computer as the browser, or an extension in it, can read all cookies.
