@@ -6,6 +6,13 @@ import net
 from net import CODI, ROOT, ok, run, until
 
 WORD = "it's geheim"
+def quiet_port():
+    """For a server on another device, such as a phone. Systems hand out ports from 32768 for calls, so one of those may be taken there."""
+    while True:
+        port = random.randrange(20000, 30000)
+        with socket.socket() as s:
+            try: s.bind(('127.0.0.1', port)); return port
+            except OSError: pass
 def free_port():
     with socket.socket() as s: s.bind(('127.0.0.1', 0)); return s.getsockname()[1]
 

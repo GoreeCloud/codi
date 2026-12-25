@@ -1,12 +1,24 @@
 # Changelogs
 
-## Unreleased: 0.0.27, 2026-12-25
+## Unreleased: 0.0.29, 2026-12-25
 
 - `http.serve_calls` hands over a request before its body has come. `x.pieces` reads the body, and `x.stream` sends an answer, both bit by bit. So files larger than memory pass, and news reach a browser as they happen. `serve` works as before.
 - `q.open` and `q.open_sending` do the same for the one that asks. Together they pass requests and answers on to another server.
 - `net.stopping()` says that the program was asked to stop, for answers that have no end of their own. `c.read_some(most)` reads what is there, up to a limit, and `c.next()` waits for the other side to go on, or for the end of the program.
 - A program that is asked to stop no longer waits for connections that rest between two requests. Before, one of them could hold up the end for as long as `idle` says.
 - See [Bit by bit](HTTP.md#bit-by-bit).
+
+## 0.0.28, not released, 2026-12-25
+
+- **Fixed:** programs with more than about 250 operators, `else if` or calls in a row did not build for the web, for Android or with clang. The compiler said it was fine, and then the C compiler stopped.
+- **Fixed:** decimal numbers could differ between a computer, a phone and a browser. `0.1 * 10.0 - 1.0` was `0.0` on one and `5.551115123125783e-17` on another, because some of them round `a * b + c` only once. Every step is now rounded, everywhere.
+- **Fixed:** when two parts of a calculation would both stop the program, such as a sum that is too large and a division by zero, C chose which one was reported. Now it is always the one that stands first.
+- **Fixed:** checking a very long sum took time that grew with its square. A sum of 100,000 numbers now takes 0.1 seconds instead of 33.
+- **Faster:** a table of 5,000 texts is built in 0.1 seconds instead of 9 with gcc and 45 with clang.
+- **Changed:** over 500 calls, fields and indexes in a row are refused with a message, and so are more than 200 `not` or `?` in a row.
+- New: [Codi Forge](FORGE.md) gives the compiler random programs at every change, builds each one in several ways, and makes a fault that it finds small.
+
+0.0.27 is another change that is not finished yet.
 
 ## 0.0.26, not released, 2026-12-25
 

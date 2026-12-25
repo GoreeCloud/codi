@@ -38,6 +38,7 @@ Text is a row of bytes, usually UTF-8. It can hold any bytes, so it is also used
 
 - `Int` is a whole number of 64 bits. A result that doesn't fit stops the program.
 - `Float` has about 16 digits. `0.1 + 0.2` is `0.30000000000000004`, as in most languages. Keep money in whole cents.
+- Every step of a calculation with `Float` is rounded on its own, so a computer, a phone and a browser give the same number.
 - `to_float(n)` and `to_int(x)` change one into the other. `to_int` drops what is after the point.
 - `parse_int` takes digits with an optional sign.
 - `parse_float` takes digits with an optional sign, point and exponent, as in `-2.5`, `.5` or `1e-3`. Nothing else is a number: not `NaN`, `inf`, `0x10`, `1,5` or a space. A number that is too large is an error. One that is too close to zero becomes `0.0`.

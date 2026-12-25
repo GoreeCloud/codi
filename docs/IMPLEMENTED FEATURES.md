@@ -36,7 +36,8 @@ Evidence: `tests/run.sh`, run on Linux x86-64 and 64-bit ARM on 2026-12-24. `tes
 | Command line | Arguments, typed input, error output, exit codes | `tests/run.sh`, `examples/ucli-file` |
 | A real parser | The GoreeMark parser in Codi gives the same pages as the Rust version, on Linux, the web and Android | `tests/goreemark.py`, `tests/android.py` |
 | Standard modules | `std.files`, `std.json`, `std.time`, `std.hash`, `std.tasks`, `std.net`, `std.http`, `std.sql`, `std.sqlite`, `std.postgres`, `std.base64`, `std.random`, `std.passwords`, `std.signatures`, `std.tokens`, `std.sessions`, `std.openid` and `std.guesses` | `tests/files.codi`, `tests/json.codi`, `tests/ucli.py`, `tests/tasks.py`, `tests/net.py`, `tests/tls.py`, `tests/web.py`, `tests/database.py`, `tests/postgres.py` |
-| Damaged input | Random damage to real files is refused with a message, without a crash or a hang | `tests/broken.py` |
+| Damaged input | Random damage to real files is refused with a message, without a crash or a hang | `tests/broken.py`, `tests/forge.py` |
+| Codi Forge | Random programs at every change: very long, very deep, with a known answer, and damaged. gcc, clang and the web give the same result, with and without optimizing. Faults are made small. See [Codi Forge](FORGE.md) | `tests/forge.py` |
 | Memory | Released automatically on every path, including early returns and errors; `--check-memory` proves it for a run | `tests/memory.codi`, `tests/fuzz.py`, `tests/run.sh` |
 | Targets | Native and web builds print identical output for the suite | "native and web agree" |
 
@@ -69,3 +70,4 @@ Evidence: `tests/run.sh`, run on Linux x86-64 and 64-bit ARM on 2026-12-24. `tes
 - Text positions are byte offsets, so slicing can split a multi-byte character.
 - Very deep recursion ends with a system stack fault rather than a clear message.
 - The compiler reports at most one error per function.
+- A text with a thousand values in `{ }`, or a hundred calls that give text in a row, takes clang several seconds to build. A struct with 25,000 fields takes 5 seconds to check.
