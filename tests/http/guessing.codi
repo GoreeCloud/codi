@@ -1,0 +1,53 @@
+// Does what `tests/guesses.py` says, line by line. Arguments: where it is kept ("memory", "postgres", or a file), and the rules in seconds.
+use std.guesses
+use std.postgres
+use std.sqlite
+use std.tasks
+use std.time
+
+fn said(a: guesses.Answer) -> Text = match a { Right => "right", Wrong => "wrong", Wait(n) => "wait {n}" }
+fn follow(g: guesses.Guard) -> ! uses io, clock {
+    while true {
+        let line = match read_line() { Some(l) => l, None => return }
+        let w = line.split(" ")
+        // check ADDRESS WHO right|wrong|trouble
+        let right = fn(what: Text) -> Bool! {
+            if what == "trouble" { fail "no database" }
+            return what == "right"
+        }
+        if w[0] == "check" {
+            let asked = fn() -> Text! = said(try g.check(w[1], w[2], fn() = right(w[3])))
+            print(asked() catch why { "trouble: {why}" })
+        }
+        if w[0] == "forgive" {
+            try g.forgive(w[1])
+            print("ok")
+        }
+        // many COUNT ADDRESS WHO: all at once, and how many of them got to try a password
+        if w[0] == "many" {
+            var all: List[Int] = []
+            for i in 0..try w[1].parse_int() { all.push(i) }
+            let got = try tasks.map_at_most(50, all, fn(i) -> Text! = said(try g.check(w[2], w[3], fn() -> Bool! {
+                try tasks.sleep(20)
+                return false
+            })))
+            print("{got.filter(fn(t) = t == "wrong").len} of {got.len}")
+        }
+        if w[0] == "network" { print(guesses.network(w[1])) }
+        if w[0] == "fill" {
+            for i in 0..try w[1].parse_int() { let a = try g.check("10.{i / 65536}.{i / 256 % 256}.{i % 256}", "n{i}", fn() = false) }
+            print("ok")
+        }
+    }
+}
+fn main() -> ! uses io, clock, env, net.connect, fs.read, fs.write {
+    let a = args()
+    let n = a[1].split(",").map(fn(t) = t.parse_int() catch _ { 0 })
+    let r = guesses.Rules { person: n[0], address: n[1], wait: n[2] * time.SECOND, most: n[3] * time.SECOND, forget: n[4] * time.SECOND }
+    if a[0] == "memory" { return guesses.in_memory(r, follow) }
+    if a[0] != "postgres" { return sqlite.open(a[0], fn(db) = follow(try guesses.in_sqlite(r, db))) }
+    var to = postgres.at("127.0.0.1", "test", "app").with_password(secret("it's geheim"))
+    to.port = try (try env_var("CODI_PG_PORT").or_fail("tests/guesses.py runs this")).parse_int()
+    to.plain = true
+    try postgres.open(to, fn(db) = follow(try guesses.in_postgres(r, db)))
+}

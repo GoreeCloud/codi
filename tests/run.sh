@@ -38,6 +38,7 @@ python3 tests/tls.py "${CODI_NET:-1500}" > "$T/s" 2>&1; ok $? "$(tail -1 "$T/s")
 python3 tests/secure.py > "$T/a" 2>&1; ok $? "$(tail -1 "$T/a")"; grep -A6 -E '^FAIL|^skip|Error' "$T/a"
 python3 tests/safety.py > "$T/a" 2>&1; ok $? "$(tail -1 "$T/a")"; grep -A6 -E '^FAIL|^skip|Error' "$T/a"
 python3 tests/sessions.py "${CODI_NET:-1500}" > "$T/h" 2>&1; ok $? "$(grep '^signing in' "$T/h" | tail -1)"; grep -A6 -E '^FAIL|^skip|Error' "$T/h"
+python3 tests/guesses.py > "$T/h" 2>&1; ok $? "$(grep '^guessing' "$T/h" | tail -1)"; grep -A6 -E '^FAIL|^skip|Error' "$T/h"
 python3 tests/openid.py > "$T/h" 2>&1; ok $? "$(grep '^signing in' "$T/h" | tail -1)"; grep -A6 -E '^FAIL|^skip|Error' "$T/h"
 python3 tests/web.py "${CODI_NET:-3000}" > "$T/h" 2>&1; ok $? "$(grep requests "$T/h" | tail -1)"; grep -A6 -E '^FAIL|^skip|Error' "$T/h"
 python3 tests/streams.py "${CODI_STREAMS:-200}" 1 "${CODI_STREAM_MB:-512}" > "$T/h" 2>&1; ok $? "$(grep -a '^bodies' "$T/h" | tail -1)"; grep -a -A6 -E '^FAIL|^skip|Error' "$T/h"

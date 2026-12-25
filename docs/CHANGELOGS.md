@@ -8,6 +8,10 @@
 - A program that is asked to stop no longer waits for connections that rest between two requests. Before, one of them could hold up the end for as long as `idle` says.
 - See [Bit by bit](HTTP.md#bit-by-bit).
 
+## 0.0.26, not released, 2026-12-25
+
+- `std.guesses` slows down whoever guesses passwords or codes, for each person and for each address. It works in memory, in SQLite and in PostgreSQL. See [Slowing down guesses](SIGNING-IN.md#slowing-down-guesses).
+
 ## 0.0.25, not released, 2026-12-24
 
 - `std.openid` signs people in to a website through a sign-in service such as GoreeCloud Identity, and signs them out here when they are signed out there. The website proves who it is with a key, and no password is ever sent.
