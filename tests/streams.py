@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """std.http with bodies that pass bit by bit, as a server, as the one that asks, and as both at once. Usage: tests/streams.py [requests] [seed] [megabytes]"""
-import os, random, re, socket, ssl, subprocess, sys, tempfile, threading, time
+import os, random, re, select, socket, ssl, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 import net
 from net import CODI, ROOT, everything, ok, run, until
@@ -32,6 +32,17 @@ def chunked(body, R):
 def post(path, body, R, way):
     head = b'POST ' + path + b' HTTP/1.1\r\n' + H
     return head + (b'Content-Length: %d\r\n\r\n' % len(body) + body if way else b'Transfer-Encoding: chunked\r\n\r\n' + chunked(body, R))
+def both_ways(c, data):
+    """Sends and gets at the same time over an encrypted connection. Python's may not be used by two threads at once."""
+    c.setblocking(False); at = 0; out = b''
+    while True:
+        if not c.pending(): select.select([c], [c] if at < len(data) else [], [], 30)
+        try: at += c.send(data[at:at + 65536]) if at < len(data) else 0
+        except (ssl.SSLWantReadError, ssl.SSLWantWriteError): pass
+        try: p = c.recv(1 << 20)
+        except (ssl.SSLWantReadError, ssl.SSLWantWriteError): continue
+        if not p: return out
+        out += p
 def whole(data):
     """Whether an answer in pieces has its end."""
     head, _, rest = data.partition(b'\r\n\r\n'); return b'chunked' in head and (rest == b'0\r\n\r\n' or rest.endswith(b'\r\n0\r\n\r\n'))
@@ -112,7 +123,7 @@ if __name__ == '__main__':
         safe = Flow(flow, behind=f'http://127.0.0.1:{behind.port}', more=(t / 'cert.pem', t / 'key.pem')); trust = ssl.create_default_context(cafile=t / 'cert.pem'); trust.check_hostname = False
         for way, path, size in ((w, p, n) for w in (0, 1) for p in (b'/echo', b'/pass/echo?sized') for n in (0, 9, 3000000)):
             body = R.randbytes(size); data = post(path, body, R, way) + CANARY + b'GET /make?n=5 HTTP/1.1\r\n' + H + b'Connection: close\r\n\r\n'
-            with trust.wrap_socket(safe.call(30)) as c: j = threading.Thread(target=c.sendall, args=(data,)); j.start(); got = answers(everything(c)); j.join(); ok([x[0] for x in got] == [200, 404, 200] and got[0][1] == body and got[2][1] == b'01234', f'encrypted: {path} with {size} bytes', [(a, b[:80]) for a, b in got])
+            with trust.wrap_socket(safe.call(30)) as c: got = answers(both_ways(c, data)); ok([x[0] for x in got] == [200, 404, 200] and got[0][1] == body and got[2][1] == b'01234', f'encrypted: {path} with {size} bytes', [(a, b[:80]) for a, b in got])
         with trust.wrap_socket(safe.call(10)) as c: c.sendall(post(b'/count', b'abc', R, 1)); c.recv(1000); start = time.monotonic(); code, err = safe.end(); took = time.monotonic() - start; ok(code == 0 and took < 1.5, 'an encrypted connection that rests does not hold up the end', (code, err, took))
 
         # Time. A steady sender may take as long as it needs, one that sends drop by drop may not, and one that has stopped is let go.

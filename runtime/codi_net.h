@@ -181,6 +181,8 @@ static int64_t ct_tls_move(struct ct_tls *t, char *to, const char *from, int64_t
     if (ct_net_wait(t->fd, e == CT_WANT_READ ? POLLIN : POLLOUT, -1, 0) == CT_NOT_WANTED) return -2;
   }
 }
+/* Whether reading gives something without waiting for the other side: what was opened already, or the end. */
+static bool ct_tls_held(struct ct_tls *t) { pthread_mutex_lock(&t->lock); bool b = t->broken || ct_ssl.SSL_pending(t->ssl) > 0; pthread_mutex_unlock(&t->lock); return b; }
 /* Tells the other side that this was all. */
 static void ct_tls_end(struct ct_tls *t, int64_t until) {
   for (;;) {
@@ -371,7 +373,7 @@ static bool rt_next(int64_t id) {
   (void)id; return true;
 #else
   ct_sock *s = ct_sock_of(id); if (!s || s->len) return true; int fd = (int)(id % CT_SOCKS);
-  if (s->tls) { pthread_mutex_lock(&s->tls->lock); int n = s->tls->broken ? 1 : ct_ssl.SSL_pending(s->tls->ssl); pthread_mutex_unlock(&s->tls->lock); if (n) return true; }
+  if (s->tls && ct_tls_held(s->tls)) return true;
   struct pollfd p = { .fd = fd, .events = POLLIN }; if (poll(&p, 1, 0) > 0) return true;
   return ct_net_wait(fd, POLLIN, ct_stop_pipe[0], 0) != CT_ALSO;
 #endif
