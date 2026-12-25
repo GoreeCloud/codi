@@ -14,9 +14,56 @@ pub fn Request.header(r: Request, name: Text) -> Option[Text] = lookup(r.headers
 // A value from the query, such as "tea" for `find` in "/shop?find=tea".
 pub fn Request.param(r: Request, name: Text) -> Option[Text] = pick(r.query, name)
 // A value from a form that a web page has sent.
-pub fn Request.form(r: Request, name: Text) -> Option[Text] {
-    let kind = lower(r.header("content-type").otherwise("").split(";")[0].trim())
-    return if kind == "application/x-www-form-urlencoded" { pick(r.body, name) } else { Option.None }
+pub fn Request.form(r: Request, name: Text) -> Option[Text] = if kind_of(r) == "application/x-www-form-urlencoded" { pick(r.body, name) } else { r.form_all(name).first() }
+// All values with this name, for boxes of which several can be ticked. A form that is damaged has none.
+pub fn Request.form_all(r: Request, name: Text) -> List[Text] {
+    let kind = kind_of(r)
+    if kind == "application/x-www-form-urlencoded" { return pick_all(r.body, name) }
+    if kind != "multipart/form-data" { return [] }
+    let all = r.parts() catch _ { return [] }
+    return all.filter(fn(p) = p.name == name and p.file == Option.None).map(fn(p) = p.data)
+}
+// A file from a form with `enctype="multipart/form-data"`. A browser also sends one that is empty if nobody has chosen a file.
+pub fn Request.file(r: Request, name: Text) -> Option[Part] {
+    let all = r.parts() catch _ { return Option.None }
+    return all.find(fn(p) = p.name == name and p.file.is_some() and (p.file != Option.Some("") or p.data != ""))
+}
+// One field of a form that can hold files. `file` is what the file was called, without folders, and `kind` what the browser
+// says that it is. Both come from whoever sent it, so they can be wrong.
+pub struct Part { pub name: Text, pub file: Option[Text], pub kind: Text, pub data: Text }
+// All fields of such a form, in their order. Says what is wrong if it is damaged.
+pub fn Request.parts(r: Request) -> List[Part]! {
+    if kind_of(r) != "multipart/form-data" { fail "this is not a form that can hold files" }
+    let mark = try boundary(r.header("content-type").otherwise(""))
+    let line = "\r\n--" + mark
+    if not r.body.starts_with(line.slice(2, line.len)) { fail "the form does not start with its mark" }
+    var out: List[Part] = []
+    var rest = r.body.slice(line.len - 2, r.body.len)
+    while true {
+        if rest == "--" or rest == "--\r\n" { return out }
+        if not rest.starts_with("\r\n") { fail "a mark in the form is damaged" }
+        if out.len == 1000 { fail "the form has too many fields" }
+        // Without any line, a field starts with the empty one that ends them.
+        let head = rest.find("\r\n\r\n")
+        let end = rest.find(line)
+        if head < 0 or end < head + 2 { fail "a field of the form has no end" }
+        out.push(try part_of(rest.slice(0, head), if end < head + 4 { "" } else { rest.slice(head + 4, end) }))
+        rest = rest.slice(end + line.len, rest.len)
+    }
+}
+// A cookie that the browser has sent back. If it sends two with the same name, one of them could come from somebody else, so
+// neither counts.
+pub fn Request.cookie(r: Request, name: Text) -> Option[Text] {
+    let all = all_of(r.headers, "cookie")
+    if all.len != 1 { return Option.None }
+    var found: Option[Text] = Option.None
+    for c in all[0].split(";") {
+        let mark = c.find("=")
+        if mark < 0 or trimmed(c.slice(0, mark)) != name { continue }
+        if found.is_some() { return Option.None }
+        found = Option.Some(trimmed(c.slice(mark + 1, c.len)))
+    }
+    return found
 }
 
 pub struct Response { pub status: Int, pub headers: List[Header], pub body: Text }
@@ -30,6 +77,28 @@ pub fn Response.with_status(r: Response, status: Int) -> Response {
     var new = r
     new.status = status
     return new
+}
+// A cookie to keep in the browser. It goes back to this server only, over an encrypted connection, not to scripts in a page,
+// and not when another website sends a form here. `seconds` is how long it stays; 0 is until the browser is closed. `name` is
+// a word, and `value` can hold what `encode` gives.
+pub struct Cookie { pub name: Text, pub value: Text, pub seconds: Int, pub scripts: Bool, pub plain: Bool }
+pub fn cookie(name: Text, value: Text) -> Cookie = Cookie { name: name, value: value, seconds: 0, scripts: false, plain: false }
+pub fn Response.with_cookie(r: Response, c: Cookie) -> Response! {
+    if not is_token(c.name) or not every(c.value, fn(b) = b > 32 and b < 127 and b != 34 and b != 44 and b != 59 and b != 92) { fail "the cookie `{c.name}` can't be sent; `encode` makes any text fit into one" }
+    if c.seconds < 0 { fail "the cookie `{c.name}` can't stay for less than no time; `without_cookie` takes one away" }
+    return set_cookie(r, c, if c.seconds == 0 { "" } else { "; Max-Age={c.seconds}" })
+}
+// Takes a cookie away. `c` has the same name and the same `plain` as when it was sent.
+pub fn Response.without_cookie(r: Response, c: Cookie) -> Response! {
+    if not is_token(c.name) { fail "`{c.name}` is not a name for a cookie" }
+    var empty = c
+    empty.value = ""
+    return set_cookie(r, empty, "; Max-Age=0")
+}
+fn set_cookie(r: Response, c: Cookie, age: Text) -> Response {
+    let new = r.with_header("Set-Cookie", "{c.name}={c.value}; Path=/; SameSite=Lax{age}" + (if c.scripts { "" } else { "; HttpOnly" }) + (if c.plain { "" } else { "; Secure" }))
+    // An answer that is for one person must not be kept for the next.
+    return if new.header("cache-control").is_some() { new } else { new.with_header("Cache-Control", "no-store") }
 }
 pub fn reply(status: Int, kind: Text, body: Text) -> Response = Response { status: status, headers: [Header { name: "Content-Type", value: kind }], body: body }
 pub fn plain(body: Text) -> Response = reply(200, "text/plain; charset=utf-8", body)
@@ -57,12 +126,14 @@ pub fn escape(t: Text) -> Text {
 // most that a request may bring along, in bytes, and `idle` how long a connection may wait for the next one. `names` are the ones
 // that it answers to, as in "https://notes.home/"; "*" means any. Without them, a server that only this computer can reach
 // answers to "localhost" and the like. Otherwise a web page from elsewhere could have its own name lead here, and read along.
-pub struct Server { pub place: net.Server, pub body: Int, pub idle: Int, pub names: List[Text] }
+// `guests` are other websites whose pages may change something here, as in "https://home.example"; "*" means any. From all
+// others, only requests that change nothing (GET, HEAD and OPTIONS) are let through.
+pub struct Server { pub place: net.Server, pub body: Int, pub idle: Int, pub names: List[Text], pub guests: List[Text] }
 // For programs on this computer, 64 connections at once, 30 seconds for each request, 1 MB of body and 5 seconds of waiting.
 pub fn on(port: Int) -> Server {
     var place = net.on(port)
     place.at_once = 64
-    return Server { place: place, body: 1000000, idle: 5000, names: [] }
+    return Server { place: place, body: 1000000, idle: 5000, names: [], guests: [] }
 }
 // Answers every request until the program is asked to stop. If `answer` fails, or makes a mistake such as an overflow, the caller
 // gets "500 Internal Server Error" without the reason, and the reason goes to `trouble`.
@@ -103,6 +174,11 @@ fn one(c: net.Connection, line: Text, how: Server, answer: fn(Request) -> Respon
         try refuse(c, 421)
         return false
     }
+    if is_forged(asked.request, how.guests) {
+        rt_alone(fn() -> ! { trouble("a {asked.request.method} from another website was refused; `guests` says which ones may do that") }) catch _ {}
+        try refuse(c, 403)
+        return false
+    }
     var keep = asked.keep
     let said = rt_alone(fn() -> Text! {
         let r = try answer(asked.request)
@@ -125,6 +201,19 @@ fn answers_to(how: Server, host: Text) -> Bool {
     let end = if host.starts_with("[") { host.find("]") + 1 } else { host.find(":") }
     let name = lower(if end < 0 { host } else { host.slice(0, end) })
     return names.any(fn(n) = lower(n) == name)
+}
+// Whether a page of another website has sent this. It would come with the cookies of whoever looks at that page. All browsers say
+// where such a request comes from, and no page can change that. Programs that are no browsers say nothing, and have no cookies to misuse.
+fn is_forged(r: Request, guests: List[Text]) -> Bool {
+    if ["GET", "HEAD", "OPTIONS"].contains(r.method) or guests.contains("*") { return false }
+    let site = all_of(r.headers, "sec-fetch-site")
+    let origin = all_of(r.headers, "origin")
+    if site.len > 1 or origin.len > 1 { return true }
+    if origin.len == 1 and guests.any(fn(g) = lower(g) == lower(origin[0])) { return false }
+    if site.len == 1 { return site[0] != "same-origin" and site[0] != "none" }
+    if origin.len == 0 { return false }
+    let at = origin[0].find("://")
+    return at < 1 or lower(origin[0].slice(at + 3, origin[0].len)) != lower(r.header("host").otherwise(""))
 }
 fn refuse(c: net.Connection, status: Int) -> ! uses clock = c.send(try written(plain("{reason(status)}\n").with_status(status), false, false))
 
@@ -236,6 +325,8 @@ fn written(r: Response, head: Bool, keep: Bool) -> Text! uses clock {
     }
     // Browsers should take the kind that is written there, and not guess another one.
     if r.header("x-content-type-options") == Option.None { out += "X-Content-Type-Options: nosniff\r\n" }
+    // Another website could show the page inside its own, and lead somebody to click on what is there.
+    if r.header("content-type").otherwise("").starts_with("text/html") and r.header("x-frame-options") == Option.None and r.header("content-security-policy") == Option.None { out += "X-Frame-Options: SAMEORIGIN\r\n" }
     if not keep { out += "Connection: close\r\n" }
     if r.status == 204 or r.status == 304 {
         if r.body != "" { fail "an answer with status {r.status} has no body" }
@@ -387,6 +478,71 @@ fn pick(query: Text, name: Text) -> Option[Text] {
         if key == name { return Option.Some(decode(plus(if mark < 0 { "" } else { pair.slice(mark + 1, pair.len) })) catch _ { return Option.None }) }
     }
     return Option.None
+}
+fn pick_all(query: Text, name: Text) -> List[Text] {
+    var out: List[Text] = []
+    for pair in query.split("&") { match pick(pair, name) { Some(v) => out.push(v), None => {} } }
+    return out
+}
+
+fn kind_of(r: Request) -> Text = lower(r.header("content-type").otherwise("").split(";")[0].trim())
+// What stands between the fields of a form with files. The browser makes it up, and says it in the header.
+fn boundary(kind: Text) -> Text! {
+    var found: List[Text] = []
+    for p in kind.split(";") { if lower(trimmed(p)).starts_with("boundary=") { found.push(trimmed(p).slice(9, trimmed(p).len)) } }
+    if found.len != 1 { fail "the form does not say what stands between its fields" }
+    let b = if found[0].len > 2 and found[0].starts_with("\"") and found[0].ends_with("\"") { found[0].slice(1, found[0].len - 1) } else { found[0] }
+    if b == "" or b.len > 70 or not every(b, fn(c) = is_letter(c) or is_digit(c) or c == 39 or (c >= 43 and c <= 47) or c == 58 or c == 61 or c == 95) { fail "the mark between the fields of the form is damaged" }
+    return b
+}
+fn part_of(head: Text, data: Text) -> Part! {
+    var name: List[Text] = []
+    var file: Option[Text] = Option.None
+    var kind = ""
+    var count = 0
+    if head.len > 16384 { fail "a field of the form says too much about itself" }
+    for line in head.split("\r\n") {
+        if line == "" and count == 0 {
+            count += 1
+            continue
+        }
+        count += 1
+        let colon = line.find(":")
+        if colon < 1 or not is_token(line.slice(0, colon)) or not is_value(line) { fail "a field of the form is damaged" }
+        let value = trimmed(line.slice(colon + 1, line.len))
+        let what = lower(line.slice(0, colon))
+        if what == "content-type" { kind = value }
+        if what == "content-transfer-encoding" and not ["binary", "8bit", "7bit"].contains(lower(value)) { fail "a field of the form is packed in a way that is not known here" }
+        if what == "content-disposition" {
+            if name.len > 0 or not lower(value).starts_with("form-data;") { fail "a field of the form is damaged" }
+            var rest = trimmed(value.slice(10, value.len))
+            while rest != "" {
+                let mark = rest.find("=\"")
+                let word = if mark < 0 { "" } else { lower(rest.slice(0, mark)) }
+                let end = if mark < 0 { -1 } else { rest.slice(mark + 2, rest.len).find("\"") }
+                if end < 0 or not is_token(word) { fail "a field of the form is damaged" }
+                let said = rest.slice(mark + 2, mark + 2 + end)
+                rest = trimmed(rest.slice(mark + 3 + end, rest.len))
+                if rest != "" {
+                    if not rest.starts_with(";") { fail "a field of the form is damaged" }
+                    rest = trimmed(rest.slice(1, rest.len))
+                    if rest == "" { fail "a field of the form is damaged" }
+                }
+                if said.contains("\\") and word == "name" { fail "a field of the form is damaged" }
+                if word == "name" { name.push(unquoted(said)) } else { if word == "filename" and file == Option.None { file = Option.Some(last_part(unquoted(said))) } else { fail "a field of the form says something twice, or something unknown" } }
+            }
+        }
+    }
+    if name.len != 1 { fail "a field of the form has no name, or two" }
+    return Part { name: name[0], file: file, kind: kind, data: data }
+}
+// Browsers write these three in a name in another way, and nothing else.
+fn unquoted(t: Text) -> Text = t.split("%22").join("\"").split("%0D").join("\r").split("%0A").join("\n")
+// Without any folder, and never a name that means one.
+fn last_part(t: Text) -> Text {
+    let a = t.split("/").last().otherwise("")
+    let b = a.split("\\").last().otherwise("")
+    return if b == "." or b == ".." or b.contains("\r") or b.contains("\n") { "file" } else { b }
 }
 fn plus(t: Text) -> Text = t.split("+").join(" ")
 

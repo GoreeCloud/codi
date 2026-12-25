@@ -1,0 +1,83 @@
+// A website that people sign in to, for `tests/sessions.py`.
+// Arguments: where sessions are kept ("memory", "postgres", or a file), other websites that may send forms, and "plain", "short", both or neither.
+use std.http
+use std.net
+use std.postgres
+use std.sessions
+use std.sqlite
+use std.time
+
+const HEX = "0123456789abcdef"
+fn hex(t: Text) -> Text {
+    var out: List[Text] = []
+    for at in 0..t.len {
+        let b = t.byte(at)
+        out.push(HEX.slice(b / 16, b / 16 + 1) + HEX.slice(b % 16, b % 16 + 1))
+    }
+    return out.join("")
+}
+fn shown(x: sessions.Session) -> Text = "{x.id} {x.who} {x.since.ns} {x.seen.ns}\n"
+
+fn site(s: sessions.Sessions) -> fn(http.Request) -> http.Response! uses clock, random = fn(r) -> http.Response! {
+    let me = try s.of(r)
+    let who = match me { Some(x) => x.who, None => "" }
+    if r.path == "/" { return http.html("<!doctype html><title>Members</title><p id=who>{http.escape(if who == "" { "nobody" } else { who })}</p>") }
+    // Pages that fill in and send their form by themselves, as a person would.
+    if r.path == "/door" { return http.html("<!doctype html><form method=post action=/in><input name=who value=\"Zoë\"></form><script>document.forms[0].submit()</script>") }
+    if r.path == "/post" {
+        return http.html("<!doctype html><form method=post action=/parts enctype=multipart/form-data><input name='a\"b' value='é &amp;\r\nx'><input type=file name=none><input type=file name=photo></form><script>const d = new DataTransfer(); d.items.add(new File([new Uint8Array([0, 13, 10, 45, 45, 255])], 'a \"é\".bin', \{type: 'image/png'})); document.forms[0].photo.files = d.files; document.forms[0].submit()</script>")
+    }
+    if r.path == "/guard" { return http.plain("fine") }
+    if r.path == "/parts" {
+        let all = r.parts() catch why { return http.plain("damaged: {why}").with_status(400) }
+        return http.plain(all.map(fn(p) = "n{hex(p.name)} {match p.file { Some(f) => "f" + hex(f), None => "-" }} k{hex(p.kind)} d{hex(p.data)}\n").join(""))
+    }
+    if r.path == "/form" {
+        let file = match r.file("photo") { Some(p) => "{p.file.otherwise("?")} {p.kind} {hex(p.data)}", None => "none" }
+        return http.plain("{hex(r.form("a").otherwise("none"))}|{r.form_all("tick").join(",")}|{file}")
+    }
+    if r.path == "/cookie" { return http.plain(match r.cookie(r.param("name").otherwise("a")) { Some(c) => "=" + c, None => "none" }) }
+    if r.path == "/set" {
+        var c = http.cookie(r.param("name").otherwise(""), r.param("value").otherwise(""))
+        c.seconds = try r.param("seconds").otherwise("0").parse_int()
+        c.scripts = r.param("scripts").is_some()
+        c.plain = r.param("plain").is_some()
+        let page = http.plain("ok")
+        if r.param("gone").is_some() { return page.without_cookie(c) }
+        return (if r.param("keep").is_some() { page.with_header("Cache-Control", "private") } else { page }).with_cookie(c)
+    }
+    if r.path == "/framed" { return http.html("<p>x").with_header("Content-Security-Policy", "frame-ancestors https://friend.example") }
+    if r.method != "POST" { return http.not_found() }
+    if r.path == "/in" { return s.start(r, r.form("who").otherwise(""), http.redirect("/")) }
+    if r.path == "/out" { return s.end(r, http.redirect("/")) }
+    if who == "" { return http.plain("sign in first").with_status(401) }
+    if r.path == "/all" { return http.plain((try s.all(who)).map(shown).join("")) }
+    if r.path == "/end-one" { return http.plain("{try s.end_one(who, r.form("id").otherwise(""))}") }
+    if r.path == "/end-all" {
+        try s.end_all(who, if r.form("me").is_some() { Option.None } else { me })
+        return http.plain("ok")
+    }
+    return http.not_found()
+}
+
+fn main() -> ! uses io, net.listen, net.connect, clock, random, env, fs.read, fs.write {
+    let a = args()
+    var how = http.on(0)
+    how.names = ["*"]
+    how.guests = a[1].split(",").filter(fn(g) = g != "")
+    var rules = sessions.rules()
+    rules.plain = a[2].contains("plain")
+    if a[2].contains("short") { rules.stays = false }
+    let open = fn(s: sessions.Sessions) -> ! {
+        try net.listen(how.place, fn(l) -> ! {
+            print("port {l.port}")
+            try http.serve_at(l, how, site(s), fn(why) { print("trouble: {why}") })
+        })
+    }
+    if a[0] == "memory" { return sessions.in_memory(rules, open) }
+    if a[0] != "postgres" { return sqlite.open(a[0], fn(db) = open(try sessions.in_sqlite(rules, db))) }
+    var to = postgres.at("127.0.0.1", "test", "app").with_password(secret("it's geheim"))
+    to.port = try (try env_var("CODI_PG_PORT").or_fail("tests/sessions.py runs this")).parse_int()
+    to.plain = true
+    try postgres.open(to, fn(db) = open(try sessions.in_postgres(rules, db)))
+}

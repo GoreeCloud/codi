@@ -368,6 +368,8 @@ func main() {
 		talk(a[1], a[2], must(strconv.Atoi(a[3])), must(strconv.ParseInt(a[4], 10, 64)), len(a) > 5)
 	case "web":
 		web(a[1:])
+	case "members":
+		members(a[1])
 	case "visit":
 		visit(a[1], must(strconv.Atoi(a[2])), must(strconv.ParseInt(a[3], 10, 64)), append(a, "")[4])
 	case "speed":
