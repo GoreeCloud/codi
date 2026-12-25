@@ -5,7 +5,7 @@ Phases end at gates, not dates.
 1. **Stage 0: prove the core (done).** Gate: suite passes on native and web. Met on 2026-12-22, locally and in hosted CI.
 2. **Usable for tools (done).** Gate: one UCLI tool rewritten in Codi matches the Python version (met: `examples/ucli-file`, over 6,000 comparisons), and memory stays steady for 24 hours (met on 2026-12-23: 9 to 13 MB from start to finish, everything released).
 3. **Shared libraries (done).** Functions as values, interfaces, packages, and libraries for C, the web and Android, with types for TypeScript and Kotlin. Gate: the GoreeMark parser runs from one source on Android, web and Linux. Met on 2026-12-23: `examples/goreemark` gives the same pages on a real phone, on the web and on Linux.
-4. **Services (current).** Started: several tasks at once in `std.tasks`, connections with encryption in `std.net`, also on Android, web pages and services in `std.http`, databases in a file in `std.sqlite`, also on Android, PostgreSQL in `std.postgres`, and what signing in needs in `std.random`, `std.passwords`, `std.signatures`, `std.tokens`, `std.sessions` and `std.openid`. The first service is the one of [Overview](https://github.com/GoreeCloud/overview), which gives the same answers as the version in Go in its tests. Gate: a non-critical service runs 30 days beside its existing version.
+4. **Services (current).** Started: several tasks at once in `std.tasks`, connections with encryption in `std.net`, also on Android, web pages and services in `std.http`, databases in a file in `std.sqlite`, also on Android, PostgreSQL in `std.postgres`, and what signing in needs in `std.random`, `std.passwords`, `std.signatures`, `std.tokens`, `std.sessions` and `std.openid`. The first service is the one of [Overview](https://github.com/GoreeCloud/overview), which gives the same answers as the version in Go in its tests. Gate: a non-critical service runs beside its existing version with the same results, every difference is explained, and restart and the way back are tested. No fixed number of days is required.
 5. **Interfaces.** Bindings that let GC UI and the approved UI frameworks call Codi logic. Those frameworks keep drawing the screens. Gate: accessibility checks pass on each platform.
 6. **Self-hosting and 1.0.** Gate: reproducible bootstrap, security review, written compatibility promise.
 
@@ -13,7 +13,7 @@ Phases end at gates, not dates.
 
 Approved by the founder on 2026-12-24. Once Codi is a Candidate, every GoreeCloud product needs it to become Stable. None of these is met yet.
 
-1. **Services:** the 30 days of phase 4 ended well.
+1. **Services:** the gate of phase 4 has passed. The founder removed the 30-day wait on 2026-12-25: a Candidate waits for evidence, never for a number of days.
 2. **No product is stuck:** what products wait for in [planned features](PLANNED%20FEATURES.md) is built, or the founder agreed that it can wait.
 3. **A real app:** one GoreeCloud app runs Codi code inside an installed Android app on a real phone, and one does so in the browser.
 4. **Settled language:** a written reference. What compiles with the Candidate also compiles with Stable.
