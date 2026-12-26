@@ -215,3 +215,13 @@ test "exported functions work inside Codi too" {
     let export = 3
     expect exported_sum(export, 4) == 7
 }
+
+struct Tower { height: Int }
+fn Tower.push(t: Tower, n: Int) -> Int = t.height + n
+fn Tower.pop(var t: Tower) -> Int { t.height -= 1; return t.height }
+
+test "a type may have a push and a pop of its own" {
+    var t = Tower { height: 3 }
+    let fixed = t
+    expect fixed.push(4) == 7 and Tower { height: 1 }.push(1) == 2 and t.pop() == 2 and fixed.height == 3
+}

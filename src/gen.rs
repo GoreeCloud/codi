@@ -117,7 +117,7 @@ pub struct Gen {
     /// Functions without a name: declarations and code. While one is generated, the outside values it uses.
     pub lambdas: Vec<(String, String)>, held_by: Vec<Vec<(String, Type)>>,
     // The function being generated.
-    scopes: Vec<HashMap<String, Var>>, n: usize, pub may_try: bool, /** This is code for a `T` that stands for nothing, so there `T` has no value. */ empty: bool, pub finding: usize, pub found: HashMap<String, Type>, ret: Option<Type>, uses: Vec<String>, held: Vec<&'static str>, seen_uses: BTreeSet<&'static str>, loops: usize, frozen: Vec<String>, pub changed: Vec<String>, pub shared: BTreeSet<String>, indexed: BTreeSet<String>, pub fname: String,
+    scopes: Vec<HashMap<String, Var>>, n: usize, pub may_try: bool, /** Where a function without a known result returns without a value. */ bare: Option<Pos>, /** This is code for a `T` that stands for nothing, so there `T` has no value. */ empty: bool, pub finding: usize, pub found: HashMap<String, Type>, ret: Option<Type>, uses: Vec<String>, held: Vec<&'static str>, seen_uses: BTreeSet<&'static str>, loops: usize, frozen: Vec<String>, pub changed: Vec<String>, pub shared: BTreeSet<String>, indexed: BTreeSet<String>, pub fname: String,
     pub calls: BTreeMap<String, Vec<(String, usize)>>, pub reach: BTreeMap<String, Vec<(String, String, usize)>>,
     pub warnings: Vec<Error>,
     // Mistakes. The check goes on after each one, and what only follows from it is not reported.
@@ -522,7 +522,7 @@ impl Gen {
             StmtKind::Return(e) => {
                 let Some(ret) = self.ret.clone() else {
                     if e.is_some() { return hint(s.pos, "this function does not say what it returns", "write it down, as in `fn(x: Int) -> Int { ... }`"); }
-                    let _ = writeln!(o, "return 0;"); return Ok(Type::Never);
+                    self.bare.get_or_insert(s.pos); let _ = writeln!(o, "return 0;"); return Ok(Type::Never);
                 };
                 let (inner, fall) = match &ret { Type::Fallible(t) => ((**t).clone(), true), t => (t.clone(), false) };
                 let rc = ctype(&ret);
@@ -875,7 +875,7 @@ impl Gen {
                 let (k, r, t) = (self.tmp(), self.tmp(), (**t).clone());
                 let (hc, ht) = match h {
                     Handler::Value(d) => { let d = self.value(d, Some(&t))?; (format!("{{ CT_CLEAN(drop_T) ct_text ignored = ct_take_error({k}.e); }}\n{r} = {};\n", self.own(&d)), t.clone()) }
-                    Handler::Block(n, b) => { self.scopes.push(HashMap::new()); let c = self.bind(n, Type::Text, false, true, pos)?; let q = self.stmts(b, Some(&r), Some(&t)); self.scopes.pop(); let (bc, bt) = q?; (format!("CT_CLEAN(drop_T) ct_text {c} = ct_take_error({k}.e); (void){c};\n{bc}"), bt) }
+                    Handler::Block(n, b) => { self.scopes.push(HashMap::new()); let c = self.bind(n, Type::Text, false, true, pos)?; let q = if t == Type::Nothing { self.stmts(b, None, None) } else { self.stmts(b, Some(&r), Some(&t)) }; self.scopes.pop(); let (bc, bt) = q?; (format!("CT_CLEAN(drop_T) ct_text {c} = ct_take_error({k}.e); (void){c};\n{bc}"), bt) }
                 };
                 if ht != Type::Never { if ht == Type::Nothing && t != Type::Nothing { return hint(pos, format!("this `catch` must give a value of type {t}"), "end the block with a fallback value, or leave with return, fail or break"); } if t != Type::Nothing { self.fit(&ht, &t, pos)?; } }
                 vfx(format!("({{ {} {k} = {}; {} {r} = {k}.v;\nif (__builtin_expect(!!{k}.e, 0)) {{\n{hc}}}\n{r}; }})", ctype(&x.ty), x.code, ctype(&t)), t)
@@ -888,17 +888,20 @@ impl Gen {
                     if let Some(t) = t { return if let Shape::Enum(_) = self.defs[&t].def.shape { self.variant(&t, m, args, want, pos) } else { err(pos, format!("`{p}` has no function named `{m}`")) }; }
                     if self.is_module(&p) { return err(pos, format!("the module `{p}` has no shared function named `{m}`")); }
                 }
-                if m == "push" || m == "pop" {
-                    let (lv, t) = self.target(a)?;
-                    if let Type::List(et) = &t {
+                let mut fixed = None;
+                if m == "push" || m == "pop" { match self.target(a) {
+                    // A type of one's own may have a `push` that changes nothing. Below, it turns out whether this is a list.
+                    Err(e) => fixed = Some(e),
+                    Ok((lv, t)) => if let Type::List(et) = &t {
                         if args.len() != (m == "push") as usize { return err(pos, format!("`{m}` takes {} value(s)", (m == "push") as usize)); }
                         let (c, k) = (ctype(&t), self.tmp());
                         if m == "pop" { return Ok(vfx(format!("({{ {c} *{k} = &{lv}; uniq_{}({k}); {k}->d[{k}->len = ct_ix({k}->len - 1, {k}->len, {line})]; }})", mangle(&t)), (**et).clone())); }
                         let x = self.value(&args[0], Some(et))?;
                         return Ok(vfx(format!("({{ {} {k} = {}; push_{}(&{lv}, CT_MOVE({k})); }})", self.decl(et), self.own(&x), mangle(&t)), Type::Nothing));
                     }
-                }
+                } }
                 let mut x = self.value(a, None)?; let mark = self.changed.len();
+                if let (Some(e), Type::List(_)) = (fixed, &x.ty) { return Err(e); }
                 let here = (pos.file, pos.line, pos.col);
                 if let Type::Param(k) = &x.ty {
                     let asks: Vec<String> = self.pcons.get(k).into_iter().flatten().filter(|c| self.asked.contains_key(&format!("{c}.{m}"))).cloned().collect();
@@ -1090,13 +1093,14 @@ static int one_{id}(void *all, int64_t i) {{ struct all_{id} *x = all; {cr} r = 
         if !short && ret.is_none() && want.is_some() { return hint(pos, "this function does not say what it returns", "write it down, as in `fn(x) -> Int { ... }`"); }
         // Its body starts afresh, but still sees the variables around it.
         let inside = if may_try && ret.is_none() { Some(Type::Fallible(Box::new(Type::Nothing))) } else { ret.clone() };
-        let (loops, frozen, outer) = (std::mem::take(&mut self.loops), std::mem::take(&mut self.frozen), std::mem::replace(&mut self.ret, inside));
+        let (loops, frozen, outer) = (std::mem::take(&mut self.loops), std::mem::take(&mut self.frozen), std::mem::replace(&mut self.ret, inside)); let bare = self.bare.take();
         self.held_by.push(vec![]); self.scopes.push(HashMap::new());
         let r = (|| {
             let mut cs = String::new(); for (p, t) in params.iter().zip(&ps) { let c = self.bind(&p.name, t.clone(), false, false, p.pos)?; let _ = write!(cs, ", {} {c}", ctype(t)); }
             let code = match (&body[..], &ret) {
                 ([Stmt { kind: StmtKind::Expr(b), .. }], None) if *short => {
-                    let x = self.expr(b, None)?; let code = match &x.ty {
+                    let x = self.expr(b, None)?; if let (Some(p), false) = (self.bare, matches!(x.ty, Type::Never | Type::Nothing)) { return hint(p, "this function does not say what it returns", format!("in one place it gives {}, and here nothing; give a value here as well", x.ty)); }
+                    let code = match &x.ty {
                         Type::Never => return hint(b.pos, "this function does not say what it returns", "write it down, as in `fn(x: Int) -> Int = ...`"),
                         Type::Nothing => format!("{};\nreturn 0;\n", x.code), Type::Fallible(_) => format!("return {};\n", x.code), _ => format!("return {};\n", self.own(&x)) };
                     ret = Some(x.ty); code
@@ -1109,7 +1113,7 @@ static int one_{id}(void *all, int64_t i) {{ struct all_{id} *x = all; {cr} r = 
             };
             Ok((cs, code))
         })();
-        self.scopes.pop(); let held = self.held_by.pop().unwrap(); self.loops = loops; self.frozen = frozen; self.ret = outer;
+        self.scopes.pop(); let held = self.held_by.pop().unwrap(); self.loops = loops; self.frozen = frozen; self.ret = outer; self.bare = bare;
         let ((cs, code), ret) = (r?, ret.unwrap()); let code = self.settle(&code);
         let t = Type::Func(ps, Box::new(ret.clone())); self.know(&t); self.n += 1; let id = self.n;
         let head = format!("static {} lam_{id}(void *env{cs})", ctype(&ret));

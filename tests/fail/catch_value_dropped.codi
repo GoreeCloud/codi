@@ -1,0 +1,3 @@
+// expect: this value is never used
+fn save() -> ! { fail "no room" }
+fn main() { save() catch { "a" + "b" } }

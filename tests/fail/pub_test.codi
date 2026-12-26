@@ -1,0 +1,3 @@
+// expect: expected a declaration, found `test`
+pub test "shared" {}
+fn main() {}
