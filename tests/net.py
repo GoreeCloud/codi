@@ -108,6 +108,10 @@ if __name__ == '__main__':
         t = Path(t); (t / 'probe.c').write_text('int main(void) { return 0; }\n')
         def build(name, cc='cc', flags='', *more, src='tests/net/service.codi'):
             r = run(CODI, 'build', src, '-o', t / name, *more, env={'CODI_CC': cc, 'CODI_CFLAGS': flags}); ok(r.returncode == 0, f'builds {src} as {name}', r.stderr.decode()); return t / name
+        # New compilers refuse a function that nobody named: Clang 16 and GCC 14. An older GCC keeps quiet, so Clang matters most
+        # here. Also with all extensions of the C library, where the names are others.
+        for cc in filter(shutil.which, ('gcc', 'clang')):
+            for more in ('', ' -D_GNU_SOURCE'): build(f'strict-{cc}{len(more)}', cc, '-Werror=implicit-function-declaration' + more)
         # Conversations, with every kind of build.
         for name, flags, n in (('plain', '', COUNT), ('thread-sanitizer', TSAN, COUNT // 4), ('address-sanitizer', ASAN, COUNT // 4)):
             if flags and (not shutil.which('gcc') or run('gcc', *flags.split(), t / 'probe.c', '-o', t / 'probe').returncode or run(t / 'probe').returncode): print(f'skip  {name}: not possible here'); continue
