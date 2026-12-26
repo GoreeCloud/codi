@@ -181,3 +181,71 @@ test "what can't be reached" uses net {
         expect (net.listen(net.on(l.port), fn(m) = "twice") catch why { why }) == "can't listen on 127.0.0.1, port {l.port}: Address already in use"
     })
 }
+
+// Runs both sides of a conversation in packets at once.
+fn post[A, B](server: fn(net.PacketListener) -> A!, client: fn(net.Packets) -> B!) -> tasks.Both[A, B]! uses net = net.listen_packets(net.on(0), fn(l) = tasks.both(fn() = server(l), fn() = net.packets(net.plain(HOME, l.port), client)))
+test "packets keep their borders" uses net {
+    let r = try post(fn(l) -> List[Text]! {
+        var got: List[Text] = []
+        for i in 0..4 {
+            let p = try l.receive(3000)
+            expect p.address == HOME and p.port > 0
+            got.push(p.data)
+            try l.answer(p, "{p.data.len}")
+        }
+        return got
+        }, fn(p) -> List[Text]! {
+            var got: List[Text] = []
+            for t in ["one", "", "a\0b", many("x", 3000)] {
+                try p.send(t)
+                got.push(try p.receive(10))
+            }
+            return got
+    })
+    expect r.first == ["one", "", "a\0b", many("x", 3000)] and r.second == ["3", "0", "3", "3000"]
+}
+test "a packet that is too long is an error, and the next one is not" uses net {
+    let r = try post(fn(l) -> Text! {
+        let first = l.receive(4) catch why {
+            expect why == "a packet is longer than 4 bytes"
+            return (try l.receive(4)).data
+        }
+        fail "a long packet got through"
+        }, fn(p) -> Bool! {
+            try p.send("12345")
+            try p.send("1234")
+            return true
+    })
+    expect r.first == "1234"
+}
+fn too_large(p: net.Packets) -> Text {
+    p.send(many("x", 65508)) catch why { return why }
+    return "sent"
+}
+test "the largest packet, and one that is larger" uses net {
+    let r = try post(fn(l) = l.receive(65535), fn(p) -> Text! {
+        let refused = too_large(p)
+        try p.send(many("x", 65507))
+        return refused
+    })
+    expect r.first.data.len == 65507 and r.second == "a packet of 65508 bytes is too large"
+}
+test "packets end with their time" uses net.connect, clock {
+    tasks.within(100, fn() = net.packets(net.plain(HOME, 9), fn(p) = p.receive(10))) catch why { expect why == "this took longer than 100 ms"; return }
+    fail "nobody sent anything"
+}
+test "packets that are kept find themselves closed" uses net.connect {
+    let kept = try net.packets(net.plain(HOME, 9), fn(p) -> net.Packets! = p)
+    kept.send("x") catch why { expect why == "this connection is closed"; return }
+    fail "it was still open"
+}
+test "packets don't pretend to be encrypted" uses net {
+    let one = net.packets(net.to(HOME, 9), fn(p) -> Text! = "in") catch why { why }
+    expect one == "packets are not encrypted, so their target has to be made with net.plain"
+    var how = net.on(0)
+    how.address = "0.0.0.0"
+    let two = net.listen_packets(how, fn(l) -> Text! = "in") catch why { why }
+    expect two.contains("others could read and change everything")
+    let three = net.listen_packets(net.on(0).with_certificate("", secret("")), fn(l) -> Text! = "in") catch why { why }
+    expect three == "packets are not encrypted, so a certificate has no use here"
+}

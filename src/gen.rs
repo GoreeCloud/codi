@@ -28,7 +28,10 @@ fn system(n: &str) -> Option<(&'static str, Vec<Type>, Type, &'static str)> {
         "rt_there" => ("rt_there", vec![Text], f(Bool), "fs.read"), "rt_load" => ("rt_load", vec![Text, Bool, Int], f(l(Text)), "fs.read"), "rt_replace" => ("rt_replace", vec![Text, Text], f(Nothing), "fs.write"), "rt_remove" => ("rt_remove", vec![Text], f(Bool), "fs.write"),
         "rt_folder" => ("rt_folder", vec![Text], f(Bool), "fs.write"), "rt_lock" => ("rt_lock", vec![Text], f(Int), "fs.write"), "rt_unlock" => ("rt_unlock", vec![Int], Bool, ""),
         "rt_limit" => ("rt_limit", vec![Int], Int, "clock"), "rt_unlimit" => ("rt_unlimit", vec![], Bool, "clock"), "rt_sleep" => ("rt_sleep", vec![Int], f(Nothing), "clock"), "rt_wanted" => ("rt_wanted", vec![], Bool, ""),
-        "rt_connect" => ("rt_connect", vec![Text, Int, Bool], f(Int), "net.connect"), "rt_outside" => ("rt_outside", vec![Text], Bool, ""), "rt_listen" => ("rt_listen", vec![Text, Int], f(Int), "net.listen"), "rt_accept" => ("rt_accept", vec![Int, Bool], f(Int), "net.listen"),
+        "rt_connect" => ("rt_connect", vec![Text, Int, Bool], f(Int), "net.connect"), "rt_outside" => ("rt_outside", vec![Text], Bool, ""), "rt_listen" => ("rt_listen", vec![Text, Int], f(Int), "net.listen"),
+        "rt_packets_to" => ("rt_packets_to", vec![Text, Int, Bool], f(Int), "net.connect"), "rt_packets_on" => ("rt_packets_on", vec![Text, Int], f(Int), "net.listen"), "rt_packet_read" => ("rt_packet_read", vec![Int, Int, Bool], f(l(Text)), ""),
+        "rt_packet_send" => ("rt_packet_send", vec![Int, Text, Text], f(Nothing), ""),
+        "rt_accept" => ("rt_accept", vec![Int, Bool], f(Int), "net.listen"),
         "rt_watch" => ("rt_watch", vec![Bool], Bool, "net.listen"), "rt_port" => ("rt_port", vec![Int], Int, ""), "rt_stopping" => ("rt_stopping", vec![], Bool, ""), "rt_next" => ("rt_next", vec![Int], Bool, ""), "rt_address" => ("rt_address", vec![Int], Text, ""), "rt_close" => ("rt_close", vec![Int, Bool], Bool, ""),
         "rt_read" => ("rt_read", vec![Int, Int], f(Text), ""), "rt_line" => ("rt_line", vec![Int, Int, Bool], f(l(Text)), ""), "rt_send" => ("rt_send", vec![Int, Text], f(Nothing), ""), "rt_finish" => ("rt_finish", vec![Int], f(Nothing), ""),
         "rt_protect" => ("rt_protect", vec![Int, Text, Int, l(Text)], f(Nothing), "net.connect"), "rt_certify" => ("rt_certify", vec![Int, Text, Type::Secret(Box::new(Text))], f(Nothing), "net.listen"), "rt_greet" => ("rt_greet", vec![Int, Int], f(Nothing), "net.listen"),
@@ -55,7 +58,7 @@ fn system(n: &str) -> Option<(&'static str, Vec<Type>, Type, &'static str)> {
 /// What needs `runtime/codi_secure.h`.
 const SECURE: &[&str] = &["rt_random", "rt_secret_len", "rt_password_hash", "rt_password_check", "rt_key_new", "rt_key_kind", "rt_key_public", "rt_key_opens", "rt_sign", "rt_signed", "rt_seal_key", "rt_seal", "rt_unseal"];
 /// What needs `runtime/codi_net.h`.
-const NET: &[&str] = &["rt_connect", "rt_outside", "rt_listen", "rt_accept", "rt_watch", "rt_stopping", "rt_next", "rt_port", "rt_address", "rt_close", "rt_read", "rt_line", "rt_send", "rt_finish", "rt_protect", "rt_certify", "rt_greet", "rt_message"];
+const NET: &[&str] = &["rt_connect", "rt_outside", "rt_listen", "rt_packets_to", "rt_packets_on", "rt_packet_read", "rt_packet_send", "rt_accept", "rt_watch", "rt_stopping", "rt_next", "rt_port", "rt_address", "rt_close", "rt_read", "rt_line", "rt_send", "rt_finish", "rt_protect", "rt_certify", "rt_greet", "rt_message"];
 
 pub const EFFECTS: &[(&str, &str)] = &[("io", "print to the console"), ("fs.read", "read files"), ("fs.write", "write files"), ("clock", "read the time"), ("secrets", "open Secret values"),
     ("net.connect", "call other computers"), ("net.listen", "let other computers call it"), ("env", "read its arguments and environment"), ("random", "use random numbers"), ("process", "start other programs")];

@@ -30,16 +30,17 @@ static void ct_quiet(int fd) {
   setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
 #endif
 }
-static int ct_socket(int family) {
+static int ct_socket_of(int family, int kind) {
 #ifdef SOCK_CLOEXEC
-  int fd = socket(family, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  int fd = socket(family, kind | SOCK_CLOEXEC, 0);
 #else
-  int fd = socket(family, SOCK_STREAM, 0);
+  int fd = socket(family, kind, 0);
 #endif
   if (fd >= CT_SOCKS) { close(fd); errno = EMFILE; return -1; }
   if (fd >= 0) ct_quiet(fd);
   return fd;
 }
+static int ct_socket(int family) { return ct_socket_of(family, SOCK_STREAM); }
 /* From here on it belongs to the task that runs, and is closed at the latest when that ends. */
 static int64_t ct_open(int fd) {
   int64_t id = __atomic_add_fetch(&ct_serial, 1, __ATOMIC_RELAXED) * CT_SOCKS + fd; ct_sock *s = &ct_socks[fd];
@@ -226,7 +227,7 @@ static ct_text *ct_look_up(const char *what, ct_text host, int64_t port, bool pl
 }
 #endif
 
-#if (defined(CT_USE_rt_connect) || defined(CT_USE_rt_outside)) && !defined(__wasm__)
+#if (defined(CT_USE_rt_connect) || defined(CT_USE_rt_packets_to) || defined(CT_USE_rt_outside)) && !defined(__wasm__)
 /* Whether an address belongs to a computer on the internet. The blocks are those that IANA lists as not reachable from
    everywhere, and those that lead somewhere else, such as into another network through a tunnel. */
 static bool ct_outside_4(const unsigned char *b) {
@@ -245,6 +246,8 @@ static bool ct_outside_6(const unsigned char *b) {
   if (b[0] == 32 && (b[1] == 2 || (b[1] == 1 && (b[2] < 2 || (b[2] == 13 && b[3] == 184))))) return false;
   return !(b[0] == 63 && b[1] == 255 && b[2] < 16);
 }
+static bool ct_outside(const struct addrinfo *a) { return a->ai_family == AF_INET ? ct_outside_4((const unsigned char *)&((struct sockaddr_in *)a->ai_addr)->sin_addr) : a->ai_family == AF_INET6 && ct_outside_6(((struct sockaddr_in6 *)a->ai_addr)->sin6_addr.s6_addr); }
+#define CT_INSIDE "it is not on the internet, but on this computer or in a private network"
 #endif
 #ifdef CT_USE_rt_outside
 static bool rt_outside(ct_text address) {
@@ -267,9 +270,7 @@ static ty_FI rt_connect(ct_text host, int64_t port, bool outside) {
   struct addrinfo *all = NULL; if ((r.e = ct_look_up("can't reach ", host, port, false, &all))) return r;
   const char *why = "it has no address"; bool wanted = true;
   for (struct addrinfo *a = all; a && wanted; a = a->ai_next) {
-    if (outside && !(a->ai_family == AF_INET ? ct_outside_4((const unsigned char *)&((struct sockaddr_in *)a->ai_addr)->sin_addr) : a->ai_family == AF_INET6 && ct_outside_6(((struct sockaddr_in6 *)a->ai_addr)->sin6_addr.s6_addr))) {
-      why = "it is not on the internet, but on this computer or in a private network"; continue;
-    }
+    if (outside && !ct_outside(a)) { why = CT_INSIDE; continue; }
     int fd = ct_socket(a->ai_family), on = 1; if (fd < 0) { why = strerror(errno); continue; }
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
     if (connect(fd, a->ai_addr, a->ai_addrlen)) {
@@ -324,7 +325,7 @@ static ct_text rt_address(int64_t id) {
 #endif
 
 /* A program that serves is asked to stop with the usual signals. The first one is a request, and the second one ends it. */
-#if defined(CT_USE_rt_watch) || defined(CT_USE_rt_accept) || defined(CT_USE_rt_stopping) || defined(CT_USE_rt_next)
+#if defined(CT_USE_rt_watch) || defined(CT_USE_rt_accept) || defined(CT_USE_rt_packet_read) || defined(CT_USE_rt_stopping) || defined(CT_USE_rt_next)
 #ifndef __wasm__
 static int ct_stop_pipe[2] = { -1, -1 }, ct_watching; static struct sigaction ct_before[2]; static const int ct_signals[2] = { SIGTERM, SIGINT };
 static void ct_asked_to_stop(int s) { int e = errno; (void)s; ssize_t n = write(ct_stop_pipe[1], "", 1); (void)n; errno = e; }
@@ -352,6 +353,155 @@ static bool rt_stopping(void) {
 #else
   struct pollfd p = { .fd = ct_stop_pipe[0], .events = POLLIN }; return p.fd >= 0 && poll(&p, 1, 0) > 0;
 #endif
+}
+#endif
+/* Packets (UDP). Each is sent and read whole, and the sender of one that came in is kept, so that the answer goes back to it. */
+#if (defined(CT_USE_rt_packets_to) || defined(CT_USE_rt_packets_on)) && !defined(__wasm__)
+/* The system does not lower the size of packets because of a message that anybody on the way could have made up. */
+static void ct_packet_ways(int fd, int family) {
+  int v = 0; (void)v; (void)fd; (void)family;
+#if defined(IP_MTU_DISCOVER) && defined(IP_PMTUDISC_OMIT)
+  v = IP_PMTUDISC_OMIT; setsockopt(fd, IPPROTO_IP, IP_MTU_DISCOVER, &v, sizeof v);
+#endif
+#if defined(IPV6_MTU_DISCOVER) && defined(IPV6_PMTUDISC_OMIT)
+  v = IPV6_PMTUDISC_OMIT; if (family == AF_INET6) setsockopt(fd, IPPROTO_IPV6, IPV6_MTU_DISCOVER, &v, sizeof v);
+#endif
+}
+#endif
+#ifdef CT_USE_rt_packets_to
+/* A place for packets to one other side. The system drops those of everybody else. Nothing is sent yet. */
+static ty_FI rt_packets_to(ct_text host, int64_t port, bool outside) {
+  ty_FI r = { 0 };
+#ifdef __wasm__
+  (void)host; (void)port; (void)outside; r.e = ct_fail(CT_NO_NET);
+#else
+  if (!ct_wanted()) { r.e = ct_fail(CT_UNWANTED); return r; }
+  struct addrinfo *all = NULL; if ((r.e = ct_look_up("can't reach ", host, port, false, &all))) return r;
+  const char *why = "it has no address";
+  for (struct addrinfo *a = all; a; a = a->ai_next) {
+    if (outside && !ct_outside(a)) { why = CT_INSIDE; continue; }
+    int fd = ct_socket_of(a->ai_family, SOCK_DGRAM); if (fd < 0) { why = strerror(errno); continue; }
+    ct_packet_ways(fd, a->ai_family); if (connect(fd, a->ai_addr, a->ai_addrlen)) { why = strerror(errno); close(fd); continue; }
+    freeaddrinfo(all); r.v = ct_open(fd); return r;
+  }
+  freeaddrinfo(all); r.e = ct_say_net("can't reach ", host, port, why);
+#endif
+  return r;
+}
+#endif
+#ifdef CT_USE_rt_packets_on
+static ty_FI rt_packets_on(ct_text address, int64_t port) {
+  ty_FI r = { 0 };
+#ifdef __wasm__
+  (void)address; (void)port; r.e = ct_fail(CT_NO_NET);
+#else
+  struct addrinfo *a = NULL; if ((r.e = ct_look_up("can't listen on ", address, port, true, &a))) return r;
+  int fd = ct_socket_of(a->ai_family, SOCK_DGRAM), on = 1, off = 0; (void)on;
+  if (fd >= 0) {
+    ct_packet_ways(fd, a->ai_family);
+    /* A computer can have several addresses. An answer has to come from the one that was asked, or nobody waits for it. */
+#ifdef IP_PKTINFO
+    setsockopt(fd, IPPROTO_IP, IP_PKTINFO, &on, sizeof on);
+#endif
+    if (a->ai_family == AF_INET6) {
+      setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &off, sizeof off);
+#ifdef IPV6_RECVPKTINFO
+      setsockopt(fd, IPPROTO_IPV6, IPV6_RECVPKTINFO, &on, sizeof on);
+#endif
+    }
+  }
+  /* Without SO_REUSEADDR: with it, a second program could take the packets of the first one. */
+  if (fd < 0 || bind(fd, a->ai_addr, a->ai_addrlen)) { r.e = ct_say_net("can't listen on ", address, port, strerror(errno)); if (fd >= 0) close(fd); }
+  else r.v = ct_open(fd);
+  freeaddrinfo(a);
+#endif
+  return r;
+}
+#endif
+#if (defined(CT_USE_rt_packet_read) || defined(CT_USE_rt_packet_send)) && !defined(__wasm__)
+/* The C library shows its own `in6_pktinfo` only to programs that ask for all of its extensions. */
+typedef struct { struct in6_addr at; unsigned int through; } ct_asked_6;
+/* Who sent a packet, and which address of this computer it was for: `kind` is 4 or 6, or 0 if the system did not say. */
+typedef struct { struct sockaddr_storage who; socklen_t size; int kind; struct in_addr four; ct_asked_6 six; } ct_sender;
+typedef union { struct cmsghdr first; char room[256]; } ct_extra;
+#endif
+#ifdef CT_USE_rt_packet_read
+/* Waits for the next packet of at most `most` bytes. Gives what is in it, the address and the port of its sender, and what an answer
+   needs. A longer one is dropped, and gives one empty text. Gives nothing if `stops` and the program was asked to stop. */
+static ty_FLT rt_packet_read(int64_t id, int64_t most, bool stops) {
+  ty_FLT r = { 0 };
+#ifdef __wasm__
+  (void)id; (void)most; (void)stops; r.e = ct_fail(CT_NO_NET);
+#else
+  if (!ct_sock_of(id)) { r.e = ct_fail(CT_CLOSED); return r; } int fd = (int)(id % CT_SOCKS);
+  if (most < 0) most = 0; if (most > 65535) most = 65535; char *b = ct_alloc(most + 1);
+  for (;;) {
+    int w = ct_net_wait(fd, POLLIN, stops ? ct_stop_pipe[0] : -1, 0); if (w == CT_ALSO) break;
+    if (w == CT_NOT_WANTED) { r.e = ct_fail(CT_UNWANTED); break; }
+    ct_sender from; memset(&from, 0, sizeof from); ct_extra extra; struct iovec v = { b, (size_t)most + 1 };
+    struct msghdr m = { .msg_name = &from.who, .msg_namelen = sizeof from.who, .msg_iov = &v, .msg_iovlen = 1, .msg_control = &extra, .msg_controllen = sizeof extra };
+    ssize_t n = recvmsg(fd, &m, 0);
+    if (n < 0) {
+      /* Another task may have been faster. */
+      if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;
+      r.e = ct_os_fail(CT_T("waiting for a packet")); break;
+    }
+    from.size = m.msg_namelen;
+    for (struct cmsghdr *c = CMSG_FIRSTHDR(&m); c; c = CMSG_NXTHDR(&m, c)) {
+#ifdef IP_PKTINFO
+      if (c->cmsg_level == IPPROTO_IP && c->cmsg_type == IP_PKTINFO) { struct in_pktinfo i; memcpy(&i, CMSG_DATA(c), sizeof i); from.kind = 4; from.four = i.ipi_spec_dst; }
+#endif
+#ifdef IPV6_PKTINFO
+      if (c->cmsg_level == IPPROTO_IPV6 && c->cmsg_type == IPV6_PKTINFO) { memcpy(&from.six, CMSG_DATA(c), sizeof from.six); from.kind = 6; }
+#endif
+    }
+    char a[128], *p = a; int64_t port = ntohs(from.who.ss_family == AF_INET6 ? ((struct sockaddr_in6 *)&from.who)->sin6_port : ((struct sockaddr_in *)&from.who)->sin_port);
+    /* Nobody can be answered at port 0, so nobody honest sends from there. */
+    if (!port || getnameinfo((struct sockaddr *)&from.who, from.size, a, sizeof a, NULL, 0, NI_NUMERICHOST)) continue;
+    if (n > most || (m.msg_flags & MSG_TRUNC)) { push_LT(&r.v, CT_T("")); break; }
+    if (!strncmp(a, "::ffff:", 7) && strchr(a, '.')) p += 7;
+    push_LT(&r.v, ct_copy_text(b, n)); push_LT(&r.v, ct_copy_text(p, (int64_t)strlen(p))); push_LT(&r.v, ct_number(port)); push_LT(&r.v, ct_copy_text((char *)&from, sizeof from)); break;
+  }
+  ct_free(b);
+#endif
+  return r;
+}
+#endif
+#ifdef CT_USE_rt_packet_send
+/* Sends one packet: to the other side of this place, or as the answer to the one that `to` came with. */
+static ty_FN rt_packet_send(int64_t id, ct_text data, ct_text to) {
+  ty_FN r = { 0 };
+#ifdef __wasm__
+  (void)id; (void)data; (void)to; r.e = ct_fail(CT_NO_NET);
+#else
+  if (!ct_sock_of(id)) { r.e = ct_fail(CT_CLOSED); return r; } int fd = (int)(id % CT_SOCKS);
+  ct_sender s; ct_extra extra; memset(&extra, 0, sizeof extra); struct iovec v = { (char *)data.p, (size_t)data.len }; struct msghdr m = { .msg_iov = &v, .msg_iovlen = 1 };
+  if (to.len) {
+    if (to.len != (int64_t)sizeof s) { r.e = ct_fail(CT_T("this packet has no sender")); return r; }
+    memcpy(&s, to.p, sizeof s); m.msg_name = &s.who; m.msg_namelen = s.size;
+    int level = 0, type = 0; size_t n = 0; const void *with = NULL; (void)level; (void)type;
+#ifdef IP_PKTINFO
+    struct in_pktinfo four = { .ipi_spec_dst = s.four }; if (s.kind == 4 && s.four.s_addr) { level = IPPROTO_IP; type = IP_PKTINFO; with = &four; n = sizeof four; }
+#endif
+#ifdef IPV6_PKTINFO
+    /* A group is no sender. An address that only counts on one cable needs to know which. */
+    if (s.kind == 6 && s.six.at.s6_addr[0] != 255) { if (!IN6_IS_ADDR_LINKLOCAL(&s.six.at)) s.six.through = 0; level = IPPROTO_IPV6; type = IPV6_PKTINFO; with = &s.six; n = sizeof s.six; }
+#endif
+    if (with) {
+      m.msg_control = &extra; m.msg_controllen = CMSG_SPACE(n); struct cmsghdr *c = CMSG_FIRSTHDR(&m); c->cmsg_level = level; c->cmsg_type = type; c->cmsg_len = CMSG_LEN(n); memcpy(CMSG_DATA(c), with, n);
+    }
+  }
+  for (;;) {
+    if (!ct_wanted()) { r.e = ct_fail(CT_UNWANTED); break; }
+    if (sendmsg(fd, &m, MSG_NOSIGNAL) >= 0) break;
+    if (errno == EINTR) continue;
+    if (errno == EMSGSIZE) { ct_text n = ct_number(data.len), p[3] = { CT_T("a packet of "), n, CT_T(" bytes is too large") }; r.e = ct_fail(ct_cat(3, p)); drop_T(&n); break; }
+    if (errno != EAGAIN && errno != EWOULDBLOCK && errno != ENOBUFS) { r.e = ct_os_fail(CT_T("sending a packet")); break; }
+    /* A full queue of the network card does not show up as something to wait for. */
+    int64_t until = errno == ENOBUFS ? ct_clock() + 10 : 0; if (ct_net_wait(until ? -1 : fd, POLLOUT, -1, until) == CT_NOT_WANTED) { r.e = ct_fail(CT_UNWANTED); break; }
+  }
+#endif
+  return r;
 }
 #endif
 #ifdef CT_USE_rt_accept

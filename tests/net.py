@@ -128,6 +128,87 @@ def python_server(act, family=socket.AF_INET):
         finally: l.close()
     threading.Thread(target=work, daemon=True).start(); return l.getsockname()[1]
 
+def packets(t, name, cc, flags, count, R, *more):
+    """Packets, with a Codi service and a Codi program that asks."""
+    six = socket.has_ipv6 and not run(sys.executable, '-c', "import socket; socket.socket(socket.AF_INET6).bind(('::1', 0))").returncode
+    program = t / f'packets-{name}'; r = run(CODI, 'build', 'tests/net/packets.codi', '-o', program, *more, env={'CODI_CC': cc, 'CODI_CFLAGS': flags}); ok(r.returncode == 0, f'{name}: packets.codi builds', r.stderr.decode())
+    def post(host='127.0.0.1', family=socket.AF_INET, port=None): s = socket.socket(family, socket.SOCK_DGRAM); s.settimeout(10); s.connect((host, port or serve.port)); return s
+    def ask(s, data): s.send(data); return s.recv(65536)
+    def serving(address='127.0.0.1', at_once=16, limit=20000, most=65535): return Service(program, 'serve', address, at_once, limit, most=most)
+    class Service(globals()['Service']):
+        def __init__(self, program, mode, address, at_once, limit, most):
+            self.said = []; self.p = subprocess.Popen([str(x) for x in (program, mode, address, at_once, limit, most)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors='replace')
+            first = self.p.stdout.readline().split(); self.port = int(first[1]) if len(first) == 2 else 0
+            self.reader = threading.Thread(target=lambda: self.said.extend(l.rstrip('\n') for l in self.p.stdout), daemon=True); self.reader.start()
+    serve = serving(); wrong = []; seeds = [R.getrandbits(32) for _ in range(8)]
+    # Packets can get lost, also on one computer, so a question that stays without an answer is asked again. A wrong answer never is.
+    def caller(seed):
+        r = random.Random(seed)
+        with post() as s:
+            s.settimeout(3)
+            for _ in range(count):
+                data = r.randbytes(4) + r.randbytes(r.choice([0, 1, 30, 508, 1232, 1500, 4096, 40000, 65499]))
+                for turn in range(5):
+                    s.send(data)
+                    try:
+                        # An answer to the turn before may still come.
+                        while (got := s.recv(65536)) != b'got ' + data and turn: pass
+                    except TimeoutError: continue
+                    if got != b'got ' + data: wrong.append((len(data), len(got), got[:20]))
+                    break
+                else: wrong.append((len(data), 'no answer'))
+    callers = [threading.Thread(target=caller, args=(x,)) for x in seeds]; [x.start() for x in callers]; [x.join() for x in callers]
+    ok(not wrong, f'{name}: {len(wrong)} of {count * 8} packets went wrong', wrong[:3]); ok(not serve.trouble(), f'{name}: no trouble with polite packets', serve.trouble()[:3])
+    with post() as s:
+        host, port = s.getsockname(); got = ask(s, b'who'); ok(got == f'{host} {port}'.encode(), f'{name}: the sender is known', got); ok(ask(s, b'') == b'got ', f'{name}: an empty packet is one too')
+        for x in (b'fail', b'nothing'): s.send(x)
+        if not more: s.send(b'crash')
+        ok(ask(s, b'after') == b'got after', f'{name}: it goes on after trouble, and nothing was sent for the three before')
+        ok(until(lambda: 'asked to fail' in serve.trouble() and (bool(more) or any('division by zero' in x and 'packets.codi, line' in x for x in serve.trouble()))), f'{name}: trouble is told', serve.trouble())
+    code, err = serve.end(); ok(code == 0 and serve.said[-1:] == ['ended'] and (not err or more), f'{name}: ends when asked to', f'{code} {serve.said[-3:]} {err[-2000:]}')
+    if more: ok('all released' in err, f'{name}: all memory is given back', err)
+    # Too long for this service: dropped, told, and the next one is fine.
+    serve = serving(most=512)
+    with post() as s:
+        s.send(b'x' * 513); ok(ask(s, b'y' * 512) == b'got ' + b'y' * 512, f'{name}: only the packet that is too long is dropped'); ok(until(lambda: serve.trouble() == ['a packet is longer than 512 bytes']), f'{name}: and that is told', serve.trouble())
+    serve.end()
+    # One that takes too long, and one that must not hold up the end.
+    serve = serving(at_once=2, limit=300)
+    with post() as s: s.send(b'slow'); s.send(b'slow'); ok(until(lambda: serve.trouble() == ['this took longer than 300 ms'] * 2), f'{name}: work that takes too long is stopped', serve.trouble()); ok(ask(s, b'now') == b'got now', f'{name}: and others get their turn')
+    code, err = serve.end(); ok(code == 0, f'{name}: ends after slow work', err[-2000:])
+    # The answer comes from the address that was asked. A socket that is connected does not even see another one.
+    if sys.platform == 'linux':
+        for address, asked in (('0.0.0.0', ('127.0.0.1', '127.0.0.5', '127.9.8.7')), ('::', ('::1', '127.0.0.6'))):
+            serve = serving(address)
+            for a in asked:
+                if ':' in a and not six: continue
+                with post(a, socket.AF_INET6 if ':' in a else socket.AF_INET) as s:
+                    s.settimeout(3)
+                    try: got = ask(s, b'who')
+                    except OSError as e: got = repr(e).encode()
+                    ok(got == f'{s.getsockname()[0]} {s.getsockname()[1]}'.encode(), f'{name}: {a} answers for itself on {address}', got)
+            serve.end()
+    # The one that asks. A stranger that answers first is not heard, even if it knows the port.
+    def other(answers):
+        l = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); l.bind(('127.0.0.1', 0)); l.settimeout(20)
+        def work():
+            try: data, who = l.recvfrom(65536); answers(l, data, who)
+            except OSError: pass
+        x = threading.Thread(target=work, daemon=True); x.start(); return l, x
+    def said(mode, port, most, limit, text='hello', host='127.0.0.1'): r = run(program, mode, host, port, most, limit, text); return (r.stdout + r.stderr).decode(errors='replace').split('\n')[0].removeprefix('codi: ')
+    def stranger(l, data, who):
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s: s.bind(('127.0.0.1', 0)); [s.sendto(b'a lie', who) for _ in range(5)]
+        time.sleep(.2); l.sendto(b'the truth about ' + data, who)
+    l, x = other(stranger); got = said('ask', l.getsockname()[1], 100, 10000); ok(got == 'answer the truth about hello', f'{name}: a stranger is not heard', got); x.join(5); l.close()
+    l, x = other(lambda l, d, w: l.sendto(b'x' * 101, w)); got = said('ask', l.getsockname()[1], 100, 10000); ok(got == 'error: a packet is longer than 100 bytes', f'{name}: an answer that is too long is an error', got); l.close()
+    l, x = other(lambda *a: None); start = time.monotonic(); got = said('ask', l.getsockname()[1], 100, 300); ok(got == 'error: this took longer than 300 ms' and time.monotonic() - start < 10, f'{name}: no answer', got); nobody = l.getsockname()[1]; l.close()
+    got = said('ask', nobody, 100, 5000); ok(got.startswith('error: ') and 'refused' in got, f'{name}: nobody is there', got)
+    l = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); l.bind(('127.0.0.1', 0)); l.settimeout(.5)
+    for host in ('127.0.0.1', 'localhost', '0.0.0.0'): got = said('ask-outside', l.getsockname()[1], 100, 5000, host=host); ok('private network' in got, f'{name}: {host} gets no packet', got)
+    try: l.recvfrom(100); came = True
+    except TimeoutError: came = False
+    ok(not came, f'{name}: and none arrives'); l.close()
+
 if __name__ == '__main__':
     COUNT = int(sys.argv[1]) if len(sys.argv) > 1 else 600; SEED = int(sys.argv[2]) if len(sys.argv) > 2 else random.randrange(1 << 32); R = random.Random(SEED)
     TSAN = '-fsanitize=thread -O1 -g'; ASAN = '-fsanitize=address,undefined -fno-sanitize-recover=all -O1 -g'; QUIET = {'ASAN_OPTIONS': 'detect_leaks=0'}; os.environ.update(QUIET)
@@ -146,6 +227,8 @@ if __name__ == '__main__':
             ok(until(lambda: any('division by zero' in x and 'service.codi, line' in x for x in s.trouble()), 5), f'{name}: a crash is told, with its line', s.trouble()[:5])
             ok(until(lambda: s.files() <= files and s.threads() <= threads), f'{name}: every connection and thread is given back', f'{files} files and {threads} threads, now {s.files()} and {s.threads()}')
             code, err = s.end(); ok(code == 0 and s.said[-1:] == ['ended'] and not err, f'{name}: ends when asked to', f'{code} {s.said[-3:]} {err[-2000:]}')
+            packets(t, name, 'gcc' if flags else 'cc', flags, max(n // 8, 5), R)
+        packets(t, 'memory', 'cc', '', 20, R, '--check-memory')
         # Memory, with callers that make it fail but not crash.
         s = Service(build('memory', 'cc', '', '--check-memory')); wrong = conversations(s, COUNT // 4, SEED + 3)
         for bad_order in (b'fail\n', b'back 10\nabc', b'x' * 300, b'sum 1 x\n', b'half'):
