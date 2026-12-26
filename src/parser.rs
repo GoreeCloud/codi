@@ -47,6 +47,8 @@ impl<'a> Parser<'a> {
 
     // ---- after a mistake ----
     fn report(&mut self, e: Error) { if self.errs.len() < MOST { self.errs.push(e); } }
+    /// Every bracket has a partner by now, so a block never reaches the end of the file. If it did, this would go on for ever.
+    fn more(&self) -> Res<()> { if matches!(self.peek(), Tok::Eof) { err(self.pos(), "the file ended while `{` was still open") } else { Ok(()) } }
     /// Goes to the end of what starts at `from`: the end of its line, `,` if that ends it too, or the bracket that closes what it stands in.
     fn skip(&mut self, from: usize, comma: bool) {
         let (bad, mut k, mut d) = (self.i, from, 0usize);
@@ -128,7 +130,7 @@ impl<'a> Parser<'a> {
                 self.want("{", "to open the struct")?;
                 let (mut f, mut places) = (vec![], vec![]);
                 loop {
-                    self.nl(); if self.eat("}") { break; }
+                    self.nl(); if self.eat("}") { break; } self.more()?;
                     let public = self.eat("pub");
                     let (from, depth) = (self.i, self.depth); let r = (|| { let n = self.lower_ident("a field name")?; self.want(":", "and a type after the field name")?; Ok(Field { name: n, ty: self.ty()?, public }) })();
                     match r { Ok(x) => { places.push(self.t[from].1); f.push(x) } Err(e) => { self.report(e); self.depth = depth; self.broken.push(name.clone()); self.skip(from, true); } }
@@ -140,7 +142,7 @@ impl<'a> Parser<'a> {
                 self.want("{", "to open the enum")?;
                 let (mut v, mut places) = (vec![], vec![]);
                 loop {
-                    self.nl(); if self.eat("}") { break; }
+                    self.nl(); if self.eat("}") { break; } self.more()?;
                     let (from, depth) = (self.i, self.depth);
                     let r = (|| {
                         let n = self.type_name()?; let mut tys = vec![];
@@ -155,7 +157,7 @@ impl<'a> Parser<'a> {
             } else if matches!((self.peek(), self.t.get(self.i + 1)), (Tok::Id(s), Some((Tok::Id(_), _))) if s == "interface") {
                 self.next(); let name = self.type_name()?; if self.is("[") { return hint(self.pos(), "an interface can't have type parameters yet", "write the real types in its functions"); }
                 self.want("{", "to open the interface")?; let mut funcs = vec![];
-                loop { self.nl(); if self.eat("}") { break; } funcs.push(self.asked(&name)?); }
+                loop { self.nl(); if self.eat("}") { break; } self.more()?; funcs.push(self.asked(&name)?); }
                 if funcs.is_empty() { return hint(pos, format!("the interface `{name}` asks for nothing"), "list what a type has to be able to do, as in `fn area(self) -> Float`"); }
                 g.interfaces.push(Interface { name, pos, funcs, public });
             } else if self.eat("const") {
@@ -273,6 +275,7 @@ impl<'a> Parser<'a> {
         loop {
             self.nl();
             if self.eat("}") { return Ok(v); }
+            self.more()?;
             let (pos, from, depth) = (self.pos(), self.i, self.depth);
             let r = match self.stmt() { Ok(s) => { v.push(s); if self.is("}") || self.is(";") || matches!(self.peek(), Tok::Nl) { Ok(()) } else { err(self.pos(), format!("expected a new line, found {}", self.show())) } } Err(e) => Err(e) };
             let Err(e) = r else { continue }; self.report(e); self.depth = depth;
@@ -372,7 +375,7 @@ impl<'a> Parser<'a> {
     }
     fn struct_fields(&mut self) -> Res<Vec<(String, Expr)>> {
         self.want("{", "to open the struct")?; let mut f = vec![];
-        loop { self.nl(); if self.eat("}") { break; } let n = self.lower_ident("a field name")?; self.want(":", "and a value after the field name")?; f.push((n, self.expr()?)); if !self.eat(",") { self.nl(); self.want("}", "to close the struct")?; break; } }
+        loop { self.nl(); if self.eat("}") { break; } self.more()?; let n = self.lower_ident("a field name")?; self.want(":", "and a value after the field name")?; f.push((n, self.expr()?)); if !self.eat(",") { self.nl(); self.want("}", "to close the struct")?; break; } }
         Ok(f)
     }
     fn args(&mut self) -> Res<Vec<Expr>> {
@@ -427,7 +430,7 @@ impl<'a> Parser<'a> {
                     self.next(); let s = self.expr()?; self.want("{", "to open the match")?;
                     let mut arms = vec![];
                     loop {
-                        self.nl(); if self.eat("}") { break; }
+                        self.nl(); if self.eat("}") { break; } self.more()?;
                         let (p, from, depth) = (self.pos(), self.i, self.depth);
                         let r = (|| {
                         let pat = match self.next() {
@@ -446,7 +449,10 @@ impl<'a> Parser<'a> {
                         })();
                         let Err(e) = r else { continue }; self.report(e); self.depth = depth;
                         // What the arm does is looked at if it can be found.
-                        let mut names = vec![]; let mut k = from; while k + 1 < self.t.len() && !matches!(self.t[k].0, Tok::Sym("=>") | Tok::Nl) { if let Tok::Id(n) = &self.t[k].0 { if !upper(n) { names.push(n.clone()); } } k += 1; }
+                        let mut names = vec![]; let (mut k, mut d) = (from, 0usize); while k + 1 < self.t.len() && !matches!(self.t[k].0, Tok::Sym("=>") | Tok::Nl) {
+                            // Behind the end of this `match`, an arrow belongs to something else.
+                            match &self.t[k].0 { Tok::Sym("(" | "[" | "{") => d += 1, Tok::Sym(")" | "]" | "}") if d == 0 => break, Tok::Sym(")" | "]" | "}") => d -= 1, _ => {} }
+                            if let Tok::Id(n) = &self.t[k].0 { if !upper(n) { names.push(n.clone()); } } k += 1; }
                         let body = if k > self.i && matches!((&self.t[k].0, self.t.get(k + 1)), (Tok::Sym("=>"), Some((Tok::Sym("{"), _)))) { self.i = k + 1; self.block().unwrap_or_default() } else { self.skip(from, true); vec![] };
                         self.depth = depth; arms.push((Pattern::Bad(names), p, body)); self.eat(","); if self.i == from { self.next(); }
                     }
