@@ -589,8 +589,8 @@ fn sendable(h: Header) -> ! {
 
 // A question to a web server. `limit` is how many thousandths of a second all of it may take, and `most` how many bytes may
 // come back.
-pub struct Question { pub method: Text, pub url: Text, pub headers: List[Header], pub body: Text, pub limit: Int, pub most: Int, trust: List[Text] }
-pub fn ask(method: Text, url: Text) -> Question = Question { method: method, url: url, headers: [], body: "", limit: 30000, most: 10000000, trust: [] }
+pub struct Question { pub method: Text, pub url: Text, pub headers: List[Header], pub body: Text, pub limit: Int, pub most: Int, trust: List[Text], host: List[Text] }
+pub fn ask(method: Text, url: Text) -> Question = Question { method: method, url: url, headers: [], body: "", limit: 30000, most: 10000000, trust: [], host: [] }
 pub fn Question.with_header(q: Question, name: Text, value: Text) -> Question {
     var new = q
     new.headers.push(Header { name: name, value: value })
@@ -605,6 +605,13 @@ pub fn Question.with_body(q: Question, kind: Text, body: Text) -> Question {
 pub fn Question.trusting(q: Question, certificates: Text) -> Question {
     var new = q
     new.trust = [certificates]
+    return new
+}
+// Tells the server another name than the one in the address. For a program that passes on what somebody asked of that name. Whom to
+// call, and who has to prove who it is, still comes from the address.
+pub fn Question.for_host(q: Question, name: Text) -> Question {
+    var new = q
+    new.host = [name]
     return new
 }
 // Gets what is at an address. "https://" is encrypted, and "http://" is not. An answer such as 404 is an answer, not an error.
@@ -689,7 +696,10 @@ fn Question.target(q: Question, at: Address) -> net.Target {
 // The first line and the headers, without how long the body is.
 fn Question.opening(q: Question, at: Address) -> Text! {
     if not is_token(q.method) or q.method == "CONNECT" { fail "`{q.method}` is not a method" }
-    var out = "{q.method} {at.target} HTTP/1.1\r\nHost: {at.name}\r\n"
+    let name = q.host.first().otherwise(at.name)
+    // The same rule that a server has for a name, so nothing gets out that one here would refuse. It also keeps line breaks out.
+    if not is_host(name) { fail "`{name}` can't be the name of a server" }
+    var out = "{q.method} {at.target} HTTP/1.1\r\nHost: {name}\r\n"
     for h in q.headers {
         try sendable(h)
         out += "{h.name}: {h.value}\r\n"

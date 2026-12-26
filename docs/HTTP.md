@@ -92,6 +92,7 @@ fn main() -> ! uses io, net.connect, clock {
 }
 ```
 
+- `.for_host("photos.example.org")` tells the server that name instead of the one in the address, for a program that passes requests on. Whom to call, and whose certificate has to fit, still comes from the address.
 - `https://` is encrypted, and checks who answers. `http://` is not encrypted. `.trusting(certificates)` works as it does [for connections](NETWORKING.md#calling).
 - An answer such as 404 is an answer, not an error. Errors are for when there is no whole answer.
 - All of it may take 30 seconds and give back 10 MB. `question.limit` and `question.most` change that.
