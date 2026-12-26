@@ -60,6 +60,7 @@ The runtime below every program is about 2,600 lines of C. That is the only part
 - **A name from somebody else can lead into your own network.** Call it with `outside_only`, see [Networking](NETWORKING.md#names-that-somebody-else-typed).
 - **Text from somebody else in a web page** has to go through `http.escape`.
 - **`plain`** switches encryption off, and `"*"` in `names` or `guests` switches off a protection of the web server.
+- **Packets (UDP) are not encrypted**, and their sender can be made up. Don't believe an address, and don't answer with much more than was asked.
 - **`expose`** opens a secret. After that it is an ordinary text, and can end up in a log.
 - **Who may do what** in your program is a question that no compiler can answer.
 - **Keys and passwords** do not belong in the code.
@@ -95,5 +96,7 @@ The whole runtime, the parts of the standard library that touch files, connectio
 | With clang, no program that uses `std.net` could be built. A function of the system was used without its declaration. | No danger, but Android and the web use clang |
 | A question to PostgreSQL says in 4 bytes how long it is, and only each value had a limit. With several values of up to 1 GB each, the length could have started again at zero, and a part of a value could have passed for a question of its own. | Low. It takes more than 4 GB from outside, and `std.http` takes 1 MB unless told otherwise. |
 | Two places in the C code trusted that their callers had checked a length. They had. Now both check for themselves. | None today |
+
+What came in on the same day, `outside_only` and packets over UDP, was read as well before it was put together with this. Nothing was found there.
 
 Nothing serious that was found is still open.
