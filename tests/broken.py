@@ -50,6 +50,28 @@ def nudge(r, s):
             s = '\n'.join(l)
     return s
 
+def redeclare(r, s):
+    """Changes what one declaration says, and leaves the rest of the program as it was: a value, a field, a type or a promise is gone, twice or another one."""
+    heads = [m for m in re.finditer(r'^[ ]*(?:pub |export )*(?:fn|struct|enum|interface) [^\n]*', s, re.M)]
+    for _ in range(r.choice([1, 1, 1, 2, 3])):
+        if not heads: return s
+        m = r.choice(heads); t = TOKEN.findall(m[0]); k = r.random(); spans = []; deep = []
+        for i, x in enumerate(t): # Every item between commas, in every pair of brackets.
+            if x in ('(', '[', '{'): deep.append([i + 1])
+            elif x == ',' and deep: spans.append((deep[-1][-1], i, i + 1)); deep[-1].append(i + 1)
+            elif x in (')', ']', '}') and deep: spans.append((deep.pop()[-1], i, i))
+        spans = [x for x in spans if x[0] < x[1]]; types = [i for i, x in enumerate(t) if x[0].isupper()]
+        if k < .55 and spans:
+            a, b, end = r.choice(spans); w = r.random(); c, d, _ = r.choice(spans)
+            if w < .6: del t[a:end]
+            elif w < .8: t[a:a] = t[a:b] + [', ']
+            else: t[a:b] = t[c:d]
+        elif k < .85 and types: t[r.choice(types)] = r.choice([t[r.choice(types)], 'Int', 'Text', 'List[Int]', 'Nothing', 'Bool', 'Self', 'T', 'Show', 'Order', 'fn(Int) -> Int', 'Secret[Text]', 'Text!'])
+        elif k < .93 and '->' in t: i = t.index('->'); del t[i:i + 3]
+        else: s = s[:m.start()] + s[m.end():]; heads = [m for m in re.finditer(r'^[ ]*(?:pub |export )*(?:fn|struct|enum|interface) [^\n]*', s, re.M)]; continue
+        s = s[:m.start()] + ''.join(t) + s[m.end():]; heads = [m for m in re.finditer(r'^[ ]*(?:pub |export )*(?:fn|struct|enum|interface) [^\n]*', s, re.M)]
+    return s
+
 SOUP = 'fn fn main test let let var if if else else while for in match match return fail try catch break and or not true uses use pub export struct enum interface const'.split() + list('((()))[[]]{{{{}}}},,::;..==<>+-*/!?_') + ['=>', '=>', '->', '==', '+=', '..', 'a', 'b', 'x', 'T', 'Some', 'None', 'Int', 'Text', 'List', 'Point', 'print', '1', '2.5', '"t"', '"{a}"', '"', '"{', 'self', '//'] + ['\n'] * 12
 def soup(r):
     """A short heap of words and signs, in which almost nothing is where it belongs. Pieces of real code keep it from ending at once."""
@@ -104,7 +126,7 @@ def main():
             if not f or r.random() < .08:
                 if f: f.write_bytes(whole)
                 f = r.choice(fails if r.random() < .15 else good); whole = f.read_bytes(); base = whole.decode()
-            s = (nudge(r, base) if r.random() < .7 else damage(r, base, other)).encode()
+            s = (nudge(r, base) if (k := r.random()) < .55 else redeclare(r, base) if k < .75 else damage(r, base, other)).encode()
             if r.random() < .02: n = r.randrange(len(s) + 1); s = s[:n] + bytes([r.randrange(128, 256)]) + s[n:]
             f.write_bytes(s)
             # A part of a bigger program is checked through its main file, unless it can be built by itself.

@@ -1,0 +1,4 @@
+// expect: `Point.show` does not match what `Show` asks for
+struct Point: Show { x: Int }
+fn Point.show() -> Text = "point"
+fn main() uses io { print("{Point { x: 1 }}") }

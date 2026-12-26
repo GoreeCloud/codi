@@ -353,7 +353,9 @@ impl Gen {
     }
     /// Code that calls a type's own function for a promise the compiler makes use of: `show` or `before`.
     pub fn kept(&mut self, t: &Type, f: &str, pos: Pos) -> Res<String> {
-        let Type::User(n) = t else { unreachable!() }; let full = format!("{}.{f}", self.insts[n].0); let Some(sig) = self.funcs.get(&full).cloned() else { return known(pos) }; let mut map = Binds::new();
+        let Type::User(n) = t else { unreachable!() }; let full = format!("{}.{f}", self.insts[n].0); let mut map = Binds::new();
+        // One that does not match the promise was refused where it is written.
+        let Some(sig) = self.funcs.get(&full).filter(|_| self.promised.contains(&full)).cloned() else { return known(pos) };
         self.unify(&sig.params[0].0, t, &mut map, &sig.keys); let who = pretty(&full); let me = self.fname.clone(); self.calls.entry(me).or_default().push((who.clone(), pos.code()));
         let targs = self.solved(&map, &sig.keys, &who, pos)?; Ok(format!("fn_{}", cid(&self.instance(&full, targs, pos)?)))
     }
