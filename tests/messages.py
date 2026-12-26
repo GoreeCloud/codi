@@ -231,6 +231,8 @@ error C201: there is no variable named `nö`
     f.write_text('fn main() uses io {\n' + ''.join(f'    print(no{i})\n' for i in range(80)) + '}\n'); code, o, e = run('check', f); ok(e.count('error C201') == 50 and '... and 30 more' in e and '80 error(s)' in e, 'at most fifty', e[-300:]); ok(len(found(f)['errors']) == 80, 'but JSON has all of them')
     f.write_text('fn quiet() uses io {}\nfn main() uses io { print("\\"\\t{1}é") }\n'); got = found(f); ok(got['ok'] and [(w['number'], w['line'], w['text']) for w in got['warnings']] == [('C951', 1, 'fn quiet() uses io {}')], 'warnings in JSON', got); code, o, e = run('check', f); ok(code == 0 and e.startswith('warning C951: ') and o.startswith('ok: '), 'and as text', e)
     f.write_text('fn main() uses io {\n\tprint("a\\\\\\"é")\tx\n}\n'); got = found(f)['errors'][0]; ok((got['text'], got['line'], got['column']) == ('\tprint("a\\\\\\"é")\tx', 2, 18), 'signs that JSON writes in its own way', got)
+    for name, want in (('cuont', 'count'), ('Count', 'count'), ('counts', 'count'), ('prnt', None), ('xouny1', None), ('zzz', None), ('co', None)):
+        f.write_text(f'fn main() uses io {{\n    let count = 1\n    print(count + {name})\n}}\n'); got = found(f)['errors'][0]; ok(got['help'] == (want and f'did you mean `{want}`?'), f'a suggestion for {name}', got)
     code, o, e = run('run', f, '--json'); ok(code == 2 and 'codi check' in e, '--json without check', e)
     p = Path(d) / 'pack'; p.mkdir(); (p / 'codi.package').write_text('package pack 1\n'); (p / 'pack.codi').write_text('fn main() {}\n'); got = found(p / 'pack.codi')['errors']; ok(len(got) == 1 and got[0]['number'] == 'C804', 'a package file with a mistake', got)
 
