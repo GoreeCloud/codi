@@ -5,6 +5,7 @@
 #ifdef __wasm__
 #define CT_NO_NET CT_T("connections are not available on the web target")
 #else
+#include <arpa/inet.h>
 #include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
@@ -225,16 +226,50 @@ static ct_text *ct_look_up(const char *what, ct_text host, int64_t port, bool pl
 }
 #endif
 
+#if (defined(CT_USE_rt_connect) || defined(CT_USE_rt_outside)) && !defined(__wasm__)
+/* Whether an address belongs to a computer on the internet. The blocks are those that IANA lists as not reachable from
+   everywhere, and those that lead somewhere else, such as into another network through a tunnel. */
+static bool ct_outside_4(const unsigned char *b) {
+  switch (b[0]) {
+    case 0: case 10: case 127: return false;
+    case 100: return b[1] < 64 || b[1] > 127; case 169: return b[1] != 254; case 172: return b[1] < 16 || b[1] > 31;
+    case 192: return b[1] != 168 && !(b[1] == 0 && (b[2] == 0 || b[2] == 2)) && !(b[1] == 88 && b[2] == 99);
+    case 198: return b[1] != 18 && b[1] != 19 && !(b[1] == 51 && b[2] == 100); case 203: return !(b[1] == 0 && b[2] == 113);
+    default: return b[0] < 224;
+  }
+}
+static bool ct_outside_6(const unsigned char *b) {
+  static const unsigned char mapped[12] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255 }, bridge[12] = { 0, 100, 255, 155 };
+  if (!memcmp(b, mapped, 12) || !memcmp(b, bridge, 12)) return ct_outside_4(b + 12);
+  if (b[0] >> 5 != 1) return false;
+  if (b[0] == 32 && (b[1] == 2 || (b[1] == 1 && (b[2] < 2 || (b[2] == 13 && b[3] == 184))))) return false;
+  return !(b[0] == 63 && b[1] == 255 && b[2] < 16);
+}
+#endif
+#ifdef CT_USE_rt_outside
+static bool rt_outside(ct_text address) {
+#ifndef __wasm__
+  char t[64]; unsigned char b[16]; if (address.len < 1 || address.len > 63 || memchr(address.p, 0, (size_t)address.len)) return false;
+  memcpy(t, address.p, (size_t)address.len); t[address.len] = 0;
+  if (inet_pton(AF_INET, t, b) == 1) return ct_outside_4(b);
+  if (inet_pton(AF_INET6, t, b) == 1) return ct_outside_6(b);
+#endif
+  (void)address; return false;
+}
+#endif
 #ifdef CT_USE_rt_connect
-static ty_FI rt_connect(ct_text host, int64_t port) {
+static ty_FI rt_connect(ct_text host, int64_t port, bool outside) {
   ty_FI r = { 0 };
 #ifdef __wasm__
-  (void)host; (void)port; r.e = ct_fail(CT_NO_NET);
+  (void)host; (void)port; (void)outside; r.e = ct_fail(CT_NO_NET);
 #else
   if (!ct_wanted()) { r.e = ct_fail(CT_UNWANTED); return r; }
   struct addrinfo *all = NULL; if ((r.e = ct_look_up("can't reach ", host, port, false, &all))) return r;
   const char *why = "it has no address"; bool wanted = true;
   for (struct addrinfo *a = all; a && wanted; a = a->ai_next) {
+    if (outside && !(a->ai_family == AF_INET ? ct_outside_4((const unsigned char *)&((struct sockaddr_in *)a->ai_addr)->sin_addr) : a->ai_family == AF_INET6 && ct_outside_6(((struct sockaddr_in6 *)a->ai_addr)->sin6_addr.s6_addr))) {
+      why = "it is not on the internet, but on this computer or in a private network"; continue;
+    }
     int fd = ct_socket(a->ai_family), on = 1; if (fd < 0) { why = strerror(errno); continue; }
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
     if (connect(fd, a->ai_addr, a->ai_addrlen)) {

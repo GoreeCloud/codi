@@ -31,6 +31,18 @@ net.connect(net.to("files.home", 8443).trusting(try read_file("home-authority.pe
 
 There is no way to encrypt without checking the certificate, because that would only look safe.
 
+### Names that somebody else typed
+
+A name can lead anywhere, also to `127.0.0.1` or to a computer behind your router. If the people who use your program may type a name, they could use it to reach what only your server can reach. So say that you want none of that:
+
+```
+net.connect(net.to(host, 993).outside_only(), work)
+```
+
+The addresses are checked after the name was looked up, and just those are called, so a name that changes its mind in between gains nothing. Refused are this computer, private and shared networks, addresses without a fixed meaning such as `169.254.169.254`, groups, examples, and tunnels such as 6to4. `net.is_outside(address)` gives the same answer for one written address.
+
+**It can't know your own addresses on the internet.** If computers in your network have public IPv6 addresses, protect them with a firewall as well.
+
 ## Serving
 
 ```codi
@@ -100,7 +112,7 @@ Whatever comes from outside can be large, so every call that collects data asks 
 
 ## Time
 
-Waits end when a task is cancelled, or when a limit from `tasks.within` has passed. See [Several tasks at once](TASKS.md). Without a limit, a call to a computer that is switched off can take minutes.
+Waits end when a task is cancelled, or when a limit from `tasks.within` has passed. See [Several tasks at once](TASKS.md). Without a limit, a call to a computer that is switched off can take minutes. To limit only that part, and not what you do with the connection, set `limit` of the target: `var to = net.to(host, 993)`, then `to.limit = 20000`.
 
 ## What the encryption is
 
@@ -130,7 +142,7 @@ Apps can't reach an OpenSSL there, so Codi uses the encryption that belongs to A
 - On a system without OpenSSL 3, encrypted connections fail with a message.
 - No UDP yet.
 - Looking up a name, such as `example.com`, can't be cut short. The system gives up by itself after a while. Written addresses don't have this problem.
-- `net.connect` allows calling any computer. It can't be limited to one yet.
+- `net.connect` allows calling any computer. It can't be limited to one yet. A program can limit itself with `outside_only`.
 - One task at a time can read from a connection, and one can send. They can do that at the same time as each other.
 - In a [library](LIBRARIES.md), other calls wait while one waits for a connection. `serve` doesn't listen for the stop signal there.
 - A web page can't open connections of this kind. There they fail with a message.

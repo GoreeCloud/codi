@@ -4,25 +4,58 @@ use std.tasks
 
 pub struct Connection { id: Int }
 
-// Whom to call. The connection is encrypted, and it only comes about if the other side proves that it is `host`.
-pub struct Target { pub host: Text, pub port: Int, pub plain: Bool, trust: List[Text] }
-pub fn to(host: Text, port: Int) -> Target = Target { host: host, port: port, plain: false, trust: [] }
+// Whom to call. The connection is encrypted, and it only comes about if the other side proves that it is `host`. `limit` is how many
+// thousandths of a second that may take, once the name was looked up. With 0, the system decides, which can take minutes.
+pub struct Target { pub host: Text, pub port: Int, pub plain: Bool, pub limit: Int, trust: List[Text], outside: Bool }
+pub fn to(host: Text, port: Int) -> Target = Target { host: host, port: port, plain: false, limit: 0, trust: [], outside: false }
 // The same without encryption: everybody on the way can read and change what is sent. For this computer, or a network that you
 // trust.
-pub fn plain(host: Text, port: Int) -> Target = Target { host: host, port: port, plain: true, trust: [] }
+pub fn plain(host: Text, port: Int) -> Target = Target { host: host, port: port, plain: true, limit: 0, trust: [], outside: false }
 // Trusts only these certificates, in the form that starts with "-----BEGIN CERTIFICATE-----", instead of the system's list.
 // They can be of a private authority, or of the server itself.
-pub fn Target.trusting(t: Target, certificates: Text) -> Target = Target { host: t.host, port: t.port, plain: t.plain, trust: [certificates] }
+pub fn Target.trusting(t: Target, certificates: Text) -> Target {
+    var new = t
+    new.trust = [certificates]
+    return new
+}
+// Only calls addresses that `is_outside` allows, whatever the name leads to. For names that somebody else typed: without this,
+// such a name can lead to this computer or into the network around it, which nobody outside can reach.
+pub fn Target.outside_only(t: Target) -> Target {
+    var new = t
+    new.outside = true
+    return new
+}
+// Whether this address, such as "9.9.9.9", belongs to a computer on the internet, and not to this one, a private network or
+// something with a special meaning. A name is not an address, so it gives false.
+pub fn is_outside(address: Text) -> Bool = rt_outside(address)
 
 // Calls another computer, and hands the connection to `work`.
 pub fn connect[T](target: Target, work: fn(Connection) -> T!) -> T! uses net.connect {
     if target.plain and target.trust.len > 0 { fail "a connection without encryption has no certificates to trust" }
-    let id = try rt_connect(target.host, target.port)
-    return during(id, fn(c) -> T! {
-        if not target.plain { try rt_protect(id, target.host, target.port, target.trust) }
-        return work(c)
+    let id = try target.hurry(fn() -> Int! {
+        let id = try rt_connect(target.host, target.port, target.outside)
+        if not target.plain {
+            rt_protect(id, target.host, target.port, target.trust) catch why {
+                let closed = rt_close(id, false)
+                fail why
+            }
+        }
+        return id
     })
+    return during(id, work)
 }
+fn Target.hurry(t: Target, work: fn() -> Int!) -> Int! {
+    if t.limit < 1 { return work() }
+    let start = rt_dial_limit(t.limit)
+    let id = work() catch why {
+        let late = rt_dial_done()
+        if late and why == UNWANTED { fail "can't reach {t.host}, port {t.port}: it took longer than {t.limit} ms" }
+        fail why
+    }
+    let late = rt_dial_done()
+    return id
+}
+const UNWANTED = "stopped, because the result is no longer needed"
 
 // Everything is sent, or it fails.
 pub fn Connection.send(c: Connection, data: Text) -> ! = rt_send(c.id, data)
