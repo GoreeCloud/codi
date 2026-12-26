@@ -54,6 +54,7 @@ fn main() -> ! uses io, net.listen, clock {
 - `net.on(7070)` lets in **only programs on the same computer**, 16 at once, for at most 30 seconds each. To change that, change its fields: `var how = net.on(7070)`, then `how.address = "0.0.0.0"` to let in everybody who can reach the computer. That needs a certificate. `at_once` can be up to 250, and `limit` is in thousandths of a second.
 - What goes wrong in one connection ends only that connection. That includes a mistake such as a division by zero. The memory it held is given back, and the third argument is told about it.
 - When the program is asked to stop, with Ctrl+C or by the system, it takes no new calls and finishes the ones it has. Then `serve` returns. Asked a second time, it stops at once.
+- `net.stopping()` says whether that has happened, for work that would go on by itself. A connection that only waits for the other side's next question should use `c.next()`, or it holds up the end.
 
 ### With a certificate
 
@@ -77,6 +78,8 @@ Without a certificate, a server on any address but this computer's own refuses t
 | --- | --- |
 | `c.send(data)` | Sends everything, or fails |
 | `c.read()` | Gives what has come in, as soon as there is something. Empty at the end |
+| `c.read_some(most)` | The same, but at most this many bytes. The rest stays for the next one who reads |
+| `c.next()` | Waits for the other side to go on. False if the program was asked to stop first |
 | `c.read_line(most)` | The next line, or `None` at the end. Fails if the line is longer than `most` bytes, or stops in the middle |
 | `c.read_strict_line(most)` | The same, but a line has to end with `\r\n`, as the rules of the web ask |
 | `c.read_exactly(count)` | Exactly that many bytes |

@@ -122,6 +122,8 @@ static int64_t ct_tls_move(struct ct_tls *t, char *to, const char *from, int64_t
     if (wait && ct_net_wait(t->fd, (short)wait, -1, 0) == CT_NOT_WANTED) return -2;
   }
 }
+/* Whether reading gives something without waiting for the other side: what was opened already, or the end. */
+static bool ct_tls_held(struct ct_tls *t) { pthread_mutex_lock(&t->lock); bool b = t->broken || t->ended || t->in_at < t->in_len; pthread_mutex_unlock(&t->lock); return b; }
 /* Tells the other side that this was all. */
 static void ct_tls_end(struct ct_tls *t, int64_t until) {
   for (bool said = false;; said = true) {

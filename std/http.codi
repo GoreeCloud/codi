@@ -147,13 +147,13 @@ fn conversation(c: net.Connection, how: Server, answer: fn(Request) -> Response!
     var wait = how.place.limit
     while true {
         // Nobody has to be told that somebody left, or never asked.
-        let line = tasks.within(wait, fn() = opening(c)) catch why {
+        let line = tasks.within(wait, fn() -> Text! { return if c.next() { try opening(c) } else { "" } }) catch why {
             let bad = status_in(why)
             if bad > 0 { try tasks.within(how.place.limit, fn() = refuse(c, bad)) }
             return
         }
         if line == "" { return }
-        if not try tasks.within(how.place.limit, fn() = one(c, line, how, answer, trouble)) { return }
+        if not try tasks.within(how.place.limit, fn() = one(c, line, how, answer, trouble)) or net.stopping() { return }
         wait = how.idle
     }
 }
@@ -164,21 +164,15 @@ fn opening(c: net.Connection) -> Text! {
 }
 // Answers one request, and says whether there may be another one.
 fn one(c: net.Connection, line: Text, how: Server, answer: fn(Request) -> Response!, trouble: fn(Text)) -> Bool! uses clock {
-    let asked = read_request(c, line, how.body) catch why {
+    let asked = read_whole(c, line, how.body) catch why {
         let bad = status_in(why)
         if bad == 0 { fail why }
         try refuse(c, bad)
         return false
     }
-    let host = asked.request.header("host").otherwise("")
-    if not answers_to(how, host) {
-        rt_alone(fn() -> ! { trouble("a call for `{host}` was refused; `names` says what this server answers to") }) catch _ {}
-        try refuse(c, 421)
-        return false
-    }
-    if is_forged(asked.request, how.guests) {
-        rt_alone(fn() -> ! { trouble("a {asked.request.method} from another website was refused; `guests` says which ones may do that") }) catch _ {}
-        try refuse(c, 403)
+    let unwanted = unwelcome(asked.request, how, trouble)
+    if unwanted > 0 {
+        try refuse(c, unwanted)
         return false
     }
     var keep = asked.keep
@@ -194,6 +188,239 @@ fn one(c: net.Connection, line: Text, how: Server, answer: fn(Request) -> Respon
     }
     try c.send(said)
     return keep
+}
+// A request of which the body is still on its way, and the answer to it. Both can go through bit by bit, so neither has to fit
+// into memory. `size` is how long the body will be, if the caller has said so.
+pub struct Call { pub request: Request, pub size: Option[Int], head: Head, c: net.Connection, most: Int, limit: Int, at: tasks.Shared[Progress] }
+// How far a call is. `bad` is the status for a caller who sent something that is wrong.
+struct Progress { read: Int, said: Int, keep: Bool, bad: Int }
+const NOT_YET = 0
+const BEGUN = 1
+const DONE = 2
+// Answers every request like `serve`, but hands it over before its body has come. The function answers with `answer` or `stream`.
+// Here `how.place.limit` is the longest pause: how long either side may take for the next piece. `how.body` is still the most that
+// a request may bring along, so set it to what you expect.
+pub fn serve_calls(how: Server, answer: fn(Call) -> !, trouble: fn(Text)) -> ! uses net.listen, clock = net.listen(how.place, fn(l) = serve_calls_at(l, how, answer, trouble))
+// The same for a listener that is there already.
+pub fn serve_calls_at(l: net.Listener, how: Server, answer: fn(Call) -> !, trouble: fn(Text)) -> ! uses net.listen, clock = l.serve_long(fn(c) = calls(c, how, answer, trouble), trouble)
+fn calls(c: net.Connection, how: Server, answer: fn(Call) -> !, trouble: fn(Text)) -> ! uses clock {
+    var wait = how.place.limit
+    while true {
+        let head = tasks.within(wait, fn() -> List[Head]! {
+            if not c.next() { return [] }
+            let line = try opening(c)
+            return if line == "" { [] } else { [try read_head(c, line, how.body)] }
+        }) catch why {
+            let bad = status_in(why)
+            if bad > 0 { try tasks.within(how.place.limit, fn() = refuse(c, bad)) }
+            return
+        }
+        if head.len == 0 { return }
+        let bad = unwelcome(head[0].request, how, trouble)
+        if bad > 0 {
+            try tasks.within(how.place.limit, fn() = refuse(c, bad))
+            return
+        }
+        if not try tasks.share(Progress { read: if head[0].size == NONE or head[0].size == 0 { DONE } else { NOT_YET }, said: NOT_YET, keep: false, bad: 0 }, fn(at) = one_call(Call { request: head[0].request, size: if head[0].size == CHUNKED { Option.None } else { Option.Some(if head[0].size < 0 { 0 } else { head[0].size }) }, head: head[0], c: c, most: how.body, limit: how.place.limit, at: at }, answer, trouble)) or net.stopping() { return }
+        wait = how.idle
+    }
+}
+// Answers one call, and says whether there may be another one.
+fn one_call(x: Call, answer: fn(Call) -> !, trouble: fn(Text)) -> Bool! uses clock {
+    rt_alone(fn() = answer(x)) catch why {
+        if not tasks.wanted() { fail why }
+        let at = try x.at.get()
+        // Half an answer can't be taken back. Without its end, the caller sees that something is missing.
+        if at.said != NOT_YET { fail "{x.request.method} {x.request.path}: {why}" }
+        if at.bad == 0 { rt_alone(fn() -> ! { trouble("{x.request.method} {x.request.path}: {why}") }) catch _ {} }
+        try tasks.within(x.limit, fn() = x.c.send(try written(plain(if at.bad > 0 { "{reason(at.bad)}\n" } else { "Something went wrong\n" }).with_status(if at.bad > 0 { at.bad } else { 500 }), x.request.method == "HEAD", false)))
+        return false
+    }
+    let at = try x.at.get()
+    if at.said == NOT_YET {
+        rt_alone(fn() -> ! { trouble("{x.request.method} {x.request.path}: it got no answer") }) catch _ {}
+        try tasks.within(x.limit, fn() = x.c.send(try written(plain("Something went wrong\n").with_status(500), x.request.method == "HEAD", false)))
+        return false
+    }
+    return at.keep and at.said == DONE
+}
+// Hands over the body, piece by piece, as it comes in, and says how long it was. It can be read once.
+pub fn Call.pieces(x: Call, each: fn(Text) -> !) -> Int! uses clock {
+    let before = try x.at.get()
+    if before.read != NOT_YET {
+        if x.head.size == NONE or x.head.size == 0 { return 0 }
+        fail "the body of this request was read before"
+    }
+    try x.at.set(Progress { read: BEGUN, said: before.said, keep: before.keep, bad: 0 })
+    if x.head.waits and before.said == NOT_YET { try tasks.within(x.limit, fn() = x.c.send("HTTP/1.1 100 Continue\r\n\r\n")) }
+    return tasks.share(false, fn(own) -> Int! {
+        let count = flow(x.c, x.head.size, x.most, x.limit, fn(p) -> ! {
+            each(p) catch why {
+                try own.set(true)
+                fail why
+            }
+        }) catch why {
+            // Only what the caller did wrong is told to the caller.
+            if not try own.get() {
+                let now = try x.at.get()
+                try x.at.set(Progress { read: BEGUN, said: now.said, keep: now.keep, bad: status_in(why) })
+            }
+            fail why
+        }
+        let now = try x.at.get()
+        try x.at.set(Progress { read: DONE, said: now.said, keep: now.keep, bad: 0 })
+        return count
+    })
+}
+// The whole body, if it is at most this many bytes.
+pub fn Call.body(x: Call, most: Int) -> Text! uses clock = tasks.share("", fn(all) -> Text! {
+    let count = try x.pieces(fn(p) -> ! {
+        let now = try all.get()
+        if now.len + p.len > most { fail "the body is larger than {most} bytes" }
+        try all.set(now + p)
+    })
+    return all.get()
+})
+// Answers with something that is there as a whole.
+pub fn Call.answer(x: Call, r: Response) -> ! uses clock {
+    let keep = try x.may_stay()
+    let text = try written(r, x.request.method == "HEAD", keep)
+    try x.begin(keep)
+    try send_all(x.c, text, x.limit)
+    try x.finish()
+}
+// Answers bit by bit. `r` has the status and the headers, and no body. `size` is how long the body will be, if you know that;
+// then exactly so much has to be sent. If `send` fails, the caller sees that the end is missing.
+pub fn Call.stream(x: Call, r: Response, size: Option[Int], send: fn(Stream) -> !) -> ! uses clock {
+    if r.body != "" { fail "this answer has a body already; `answer` sends it" }
+    if r.status == 204 or r.status == 304 { fail "an answer with status {r.status} has no body" }
+    let known = size.otherwise(CHUNKED)
+    if known < 0 and size.is_some() { fail "an answer can't be shorter than nothing" }
+    // Old callers don't know pieces. For them, the end of the connection is the end of the answer.
+    let kind = if known == CHUNKED and not x.head.now { NONE } else { known }
+    // Whether the body of the request gets read as well shows only at the end.
+    try x.unanswered()
+    let keep = kind != NONE and x.head.keep
+    let text = (try head_of(r, keep)) + (if kind == NONE { "" } else { if kind == CHUNKED { "Transfer-Encoding: chunked\r\n" } else { "Content-Length: {kind}\r\n" } }) + "\r\n"
+    try x.begin(keep)
+    try send_all(x.c, text, x.limit)
+    if x.request.method != "HEAD" { try pour(x.c, kind, x.limit, send) }
+    try x.finish()
+}
+// What comes after an unread body can't be told from it, so then the connection has to end.
+fn Call.may_stay(x: Call) -> Bool! {
+    try x.unanswered()
+    return x.head.keep and (try x.at.get()).read == DONE
+}
+fn Call.unanswered(x: Call) -> ! { if (try x.at.get()).said != NOT_YET { fail "this request was answered before" } }
+fn Call.begin(x: Call, keep: Bool) -> ! {
+    let at = try x.at.get()
+    try x.at.set(Progress { read: at.read, said: BEGUN, keep: keep, bad: at.bad })
+}
+fn Call.finish(x: Call) -> ! {
+    let at = try x.at.get()
+    try x.at.set(Progress { read: at.read, said: DONE, keep: at.keep and at.read == DONE, bad: at.bad })
+}
+
+// Where a body goes that is sent bit by bit.
+pub struct Stream { c: net.Connection, kind: Int, limit: Int, at: tasks.Shared[Sent] }
+struct Sent { count: Int, broke: Text }
+// Sends this piece now. It waits while the other side can't take more, so nothing piles up here.
+pub fn Stream.send(s: Stream, piece: Text) -> ! uses clock {
+    if piece == "" { return }
+    let count = (try s.at.get()).count + piece.len
+    if s.kind >= 0 and count > s.kind { fail "more than the {s.kind} bytes that were announced" }
+    try s.at.set(Sent { count: count, broke: "" })
+    var from = 0
+    while from < piece.len {
+        let part = piece.slice(from, if from + PIECE < piece.len { from + PIECE } else { piece.len })
+        send_all(s.c, if s.kind == CHUNKED { "{hex(part.len)}\r\n{part}\r\n" } else { part }, s.limit) catch why {
+            try s.at.set(Sent { count: count, broke: why })
+            fail why
+        }
+        from += part.len
+    }
+}
+const PIECE = 65536
+// Every 64 KB get the time of one pause. So a slow reader is waited for, and one that has stopped is not.
+fn send_all(c: net.Connection, data: Text, limit: Int) -> ! uses clock {
+    var from = 0
+    while from < data.len {
+        let part = data.slice(from, if from + PIECE + 16 < data.len { from + PIECE + 16 } else { data.len })
+        try tasks.within(limit, fn() = c.send(part))
+        from += part.len
+    }
+}
+// Runs `send`, and ends the body in the way that was announced.
+fn pour(c: net.Connection, kind: Int, limit: Int, send: fn(Stream) -> !) -> ! uses clock = tasks.share(Sent { count: 0, broke: "" }, fn(at) -> ! {
+    try send(Stream { c: c, kind: kind, limit: limit, at: at })
+    let sent = try at.get()
+    if sent.broke != "" { fail sent.broke }
+    if kind >= 0 and sent.count < kind { fail "only {sent.count} of the {kind} bytes that were announced" }
+    if kind == CHUNKED { try tasks.within(limit, fn() = c.send("0\r\n\r\n")) }
+})
+// Hands over a body as it comes in. `pause` is how long the next piece may take. Whoever sends drop by drop has to reach 1000
+// bytes a second after that, or a few callers could keep all places taken.
+fn flow(c: net.Connection, size: Int, most: Int, pause: Int, each: fn(Text) -> !) -> Int! uses clock {
+    var all = 0
+    var waited = 0
+    while true {
+        let start = rt_time()
+        // A piece says how long it is. Without pieces, everything is one.
+        var left = size
+        if size == CHUNKED { left = try in_time(pause, fn() = piece_size(c)) } else { if size == NONE { left = PIECE } }
+        if size == CHUNKED and left == 0 {
+            let rest = try in_time(pause, fn() = read_headers(c))
+            return all
+        }
+        if size != NONE and left > most - all { fail "413 the body is too large" }
+        waited += (rt_time() - start) / 1000000
+        while left > 0 {
+            let want = left
+            let begun = rt_time()
+            let piece = try in_time(pause, fn() = c.read_some(want))
+            waited += (rt_time() - begun) / 1000000
+            if piece == "" {
+                if size == NONE { return all }
+                fail ENDED
+            }
+            all += piece.len
+            if all > most { fail "413 the body is too large" }
+            if waited > pause + all { fail "408 the body comes in too slowly" }
+            if size != NONE { left -= piece.len }
+            try each(piece)
+        }
+        if size >= 0 { return all }
+        let behind = rt_time()
+        let end = in_time(pause, fn() = c.read_exactly(2)) catch why { fail if why.starts_with("the connection ended after ") { ENDED } else { why } }
+        if end != "\r\n" { fail "400 a piece is longer than it says" }
+        waited += (rt_time() - behind) / 1000000
+    }
+}
+const ENDED = "400 the connection ended in the middle of a body"
+fn in_time[T](pause: Int, work: fn() -> T!) -> T! uses clock = tasks.within(pause, work) catch why { fail if why == "this took longer than {pause} ms" { "408 {why}" } else { why } }
+fn hex(n: Int) -> Text {
+    var out = ""
+    var rest = n
+    while rest > 0 or out == "" {
+        out = HEX.slice(rest % 16, rest % 16 + 1) + out
+        rest = rest / 16
+    }
+    return out
+}
+
+// The status for a request that this server should not even look at, or 0.
+fn unwelcome(r: Request, how: Server, trouble: fn(Text)) -> Int {
+    let host = r.header("host").otherwise("")
+    if not answers_to(how, host) {
+        rt_alone(fn() -> ! { trouble("a call for `{host}` was refused; `names` says what this server answers to") }) catch _ {}
+        return 421
+    }
+    if is_forged(r, how.guests) {
+        rt_alone(fn() -> ! { trouble("a {r.method} from another website was refused; `guests` says which ones may do that") }) catch _ {}
+        return 403
+    }
+    return 0
 }
 fn answers_to(how: Server, host: Text) -> Bool {
     let home = how.place.address.starts_with("127.") or how.place.address == "::1"
@@ -220,6 +447,9 @@ fn is_forged(r: Request, guests: List[Text]) -> Bool {
 fn refuse(c: net.Connection, status: Int) -> ! uses clock = c.send(try written(plain("{reason(status)}\n").with_status(status), false, false))
 
 struct Asked { request: Request, keep: Bool }
+// What stands in front of a body. `now` is false for callers that speak HTTP/1.0, and `waits` true for one that wants to be told
+// to go on.
+struct Head { request: Request, size: Int, keep: Bool, now: Bool, waits: Bool }
 // Errors that start with a number are what the caller is told.
 fn status_in(why: Text) -> Int = if why.len > 4 and why.slice(3, 4) == " " { why.slice(0, 3).parse_int() catch 0 } else { 0 }
 fn strict_line(c: net.Connection, most: Int, too_long: Int) -> Option[Text]! = c.read_strict_line(most) catch why {
@@ -227,7 +457,14 @@ fn strict_line(c: net.Connection, most: Int, too_long: Int) -> Option[Text]! = c
     if why == "a line ends in the wrong way" { fail "400 {why}" }
     fail why
 }
-fn read_request(c: net.Connection, line: Text, most: Int) -> Asked! {
+fn read_whole(c: net.Connection, line: Text, most: Int) -> Asked! {
+    let head = try read_head(c, line, most)
+    if head.waits { try c.send("HTTP/1.1 100 Continue\r\n\r\n") }
+    var request = head.request
+    request.body = if head.size == CHUNKED { try read_chunks(c, most) } else { try c.read_exactly(if head.size < 0 { 0 } else { head.size }) }
+    return Asked { request: request, keep: head.keep }
+}
+fn read_head(c: net.Connection, line: Text, most: Int) -> Head! {
     let part = line.split(" ")
     if part.len != 3 or not is_token(part[0]) or not is_visible(part[1]) { fail "400 this is not a request" }
     if part[2] != "HTTP/1.1" and part[2] != "HTTP/1.0" {
@@ -261,11 +498,9 @@ fn read_request(c: net.Connection, line: Text, most: Int) -> Asked! {
     let expects = all_of(headers, "expect")
     if expects.len > 0 {
         if expects.len > 1 or lower(expects[0]) != "100-continue" { fail "417 this can't be done" }
-        if now and size != 0 { try c.send("HTTP/1.1 100 Continue\r\n\r\n") }
     }
-    let body = if size == CHUNKED { try read_chunks(c, most) } else { try c.read_exactly(if size < 0 { 0 } else { size }) }
-    let request = Request { method: part[0], path: if path == "*" and part[0] == "OPTIONS" { path } else { try clean_path(path) }, query: if mark < 0 { "" } else { target.slice(mark + 1, target.len) }, headers: headers, body: body, from: c.address() }
-    return Asked { request: request, keep: now and not has_word(headers, "connection", "close") }
+    let request = Request { method: part[0], path: if path == "*" and part[0] == "OPTIONS" { path } else { try clean_path(path) }, query: if mark < 0 { "" } else { target.slice(mark + 1, target.len) }, headers: headers, body: "", from: c.address() }
+    return Head { request: request, size: size, keep: now and not has_word(headers, "connection", "close"), now: now, waits: expects.len > 0 and now and size != 0 }
 }
 
 const MOST_HEADERS = 100
@@ -299,13 +534,17 @@ fn body_size(headers: List[Header], now: Bool) -> Int! {
     if lengths.len > 1 or not is_number(lengths[0]) { fail "400 its length is not clear" }
     return try lengths[0].parse_int()
 }
+fn piece_size(c: net.Connection) -> Int! {
+    let line = (try strict_line(c, 1024, 400)).otherwise("")
+    let mark = line.find(";")
+    let size = hex_number(if mark < 0 { line } else { line.slice(0, mark) })
+    if size < 0 or not is_value(line) { fail "400 a piece does not say how long it is" }
+    return size
+}
 fn read_chunks(c: net.Connection, most: Int) -> Text! {
     var all = ""
     while true {
-        let line = (try strict_line(c, 1024, 400)).otherwise("")
-        let mark = line.find(";")
-        let size = hex_number(if mark < 0 { line } else { line.slice(0, mark) })
-        if size < 0 or not is_value(line) { fail "400 a piece does not say how long it is" }
+        let size = try piece_size(c)
         if size == 0 {
             // What comes after the last piece is read, and dropped.
             let rest = try read_headers(c)
@@ -319,6 +558,15 @@ fn read_chunks(c: net.Connection, most: Int) -> Text! {
 
 // The text to send for a response.
 fn written(r: Response, head: Bool, keep: Bool) -> Text! uses clock {
+    let out = try head_of(r, keep)
+    if r.status == 204 or r.status == 304 {
+        if r.body != "" { fail "an answer with status {r.status} has no body" }
+        return out + "\r\n"
+    }
+    return out + "Content-Length: {r.body.len}\r\n\r\n" + if head { "" } else { r.body }
+}
+// The first line and the headers, without how long the body is.
+fn head_of(r: Response, keep: Bool) -> Text! uses clock {
     if r.status < 200 or r.status > 599 { fail "{r.status} is not a status for an answer" }
     var out = "HTTP/1.1 {r.status} {reason(r.status)}\r\nDate: {date(rt_unix())}\r\n"
     for h in r.headers {
@@ -330,11 +578,7 @@ fn written(r: Response, head: Bool, keep: Bool) -> Text! uses clock {
     // Another website could show the page inside its own, and lead somebody to click on what is there.
     if r.header("content-type").otherwise("").starts_with("text/html") and r.header("x-frame-options") == Option.None and r.header("content-security-policy") == Option.None { out += "X-Frame-Options: SAMEORIGIN\r\n" }
     if not keep { out += "Connection: close\r\n" }
-    if r.status == 204 or r.status == 304 {
-        if r.body != "" { fail "an answer with status {r.status} has no body" }
-        return out + "\r\n"
-    }
-    return out + "Content-Length: {r.body.len}\r\n\r\n" + if head { "" } else { r.body }
+    return out
 }
 // A line break in a header would let whoever wrote it add headers, or a whole second answer.
 fn sendable(h: Header) -> ! {
@@ -368,6 +612,82 @@ pub fn Question.trusting(q: Question, certificates: Text) -> Question {
 pub fn get(url: Text) -> Response! uses net.connect, clock = ask("GET", url).send()
 pub fn Question.send(q: Question) -> Response! uses net.connect, clock {
     let at = try parsed(q.url)
+    let out = (try q.opening(at)) + (if q.body != "" or ["POST", "PUT", "PATCH"].contains(q.method) { "Content-Length: {q.body.len}\r\n" } else { "" }) + "\r\n"
+    return tasks.within(q.limit, fn() = net.connect(q.target(at), fn(c) -> Response! {
+        // A server may answer before it has everything, and stop listening. What it says then matters more.
+        var broke = ""
+        c.send(out + q.body) catch why { broke = why }
+        return read_response(c, q.method, q.most) catch why { fail q.told(at, broke, why) }
+    }))
+}
+// Asks, and hands over the answer before its body has come. `work` gets the status and the headers, and reads the body bit by
+// bit. Here `limit` is the longest pause, and `most` still the most that may come back.
+pub fn Question.open[T](q: Question, work: fn(Response, Incoming) -> T!) -> T! uses net.connect, clock {
+    if q.body == "" and not ["POST", "PUT", "PATCH"].contains(q.method) { return q.exchange(NONE, fn(s) {}, work) }
+    return q.exchange(q.body.len, fn(s) = s.send(q.body), work)
+}
+// The same with a body that is sent bit by bit. `size` is how long it will be, if you know that. If `send` fails, the server sees
+// that the end is missing, and `open_sending` fails with the same reason.
+pub fn Question.open_sending[T](q: Question, size: Option[Int], send: fn(Stream) -> !, work: fn(Response, Incoming) -> T!) -> T! uses net.connect, clock {
+    if q.body != "" { fail "this question has a body already; `open` sends it" }
+    if size.otherwise(0) < 0 { fail "a body can't be shorter than nothing" }
+    return q.exchange(size.otherwise(CHUNKED), send, work)
+}
+fn Question.exchange[T](q: Question, kind: Int, send: fn(Stream) -> !, work: fn(Response, Incoming) -> T!) -> T! uses net.connect, clock {
+    let at = try parsed(q.url)
+    let out = (try q.opening(at)) + (if kind == NONE { "" } else { if kind == CHUNKED { "Transfer-Encoding: chunked\r\n" } else { "Content-Length: {kind}\r\n" } }) + "\r\n"
+    return net.connect(q.target(at), fn(c) -> T! {
+        // What breaks on the way there is one thing, and what `send` could not get is another. Only after the first can there be an answer.
+        let broke = try tasks.share("", fn(lost) -> Text! {
+            send_all(c, out, q.limit) catch why { return why }
+            if kind != NONE {
+                pour(c, kind, q.limit, fn(s) -> ! {
+                    send(s) catch why {
+                        try lost.set((try s.at.get()).broke)
+                        fail why
+                    }
+                }) catch why {
+                    let said = try lost.get()
+                    if said == "" { fail why }
+                    return said
+                }
+            }
+            return ""
+        })
+        let head = tasks.within(q.limit, fn() = read_answer_head(c, q.method)) catch why { fail q.told(at, broke, why) }
+        return tasks.share(false, fn(read) = work(head.response, Incoming { size: if head.size < 0 { Option.None } else { Option.Some(head.size) }, kind: head.size, c: c, q: q, at: at, read: read }))
+    })
+}
+// The body of an answer that is still on its way.
+pub struct Incoming { pub size: Option[Int], kind: Int, c: net.Connection, q: Question, at: Address, read: tasks.Shared[Bool] }
+// Hands over the body, piece by piece, as it comes in, and says how long it was. It can be read once.
+pub fn Incoming.pieces(b: Incoming, each: fn(Text) -> !) -> Int! uses clock {
+    if try b.read.get() { fail "the body of this answer was read before" }
+    try b.read.set(true)
+    if b.kind == 0 { return 0 }
+    return tasks.share("", fn(own) -> Int! = flow(b.c, b.kind, b.q.most, b.q.limit, fn(p) -> ! {
+        each(p) catch why {
+            try own.set(why)
+            fail why
+        }
+        }) catch why {
+            if (try own.get()) == why { fail why }
+            fail b.q.told(b.at, "", why)
+    })
+}
+fn Question.told(q: Question, at: Address, broke: Text, why: Text) -> Text {
+    let bad = status_in(why)
+    if bad == 413 { return "the answer of {at.name} is larger than {q.most} bytes; `most` sets that limit" }
+    if broke != "" { return broke }
+    return if bad == 408 { "the answer of {at.name} takes too long: {why.slice(4, why.len)}" } else { if bad > 0 { "the answer of {at.name} is damaged: {why.slice(4, why.len)}" } else { why } }
+}
+fn Question.target(q: Question, at: Address) -> net.Target {
+    var to = if at.safe { net.to(at.host, at.port) } else { net.plain(at.host, at.port) }
+    for t in q.trust { to = to.trusting(t) }
+    return to
+}
+// The first line and the headers, without how long the body is.
+fn Question.opening(q: Question, at: Address) -> Text! {
     if not is_token(q.method) or q.method == "CONNECT" { fail "`{q.method}` is not a method" }
     var out = "{q.method} {at.target} HTTP/1.1\r\nHost: {at.name}\r\n"
     for h in q.headers {
@@ -376,22 +696,17 @@ pub fn Question.send(q: Question) -> Response! uses net.connect, clock {
     }
     if lookup(q.headers, "user-agent") == Option.None { out += "User-Agent: codi\r\n" }
     if lookup(q.headers, "accept") == Option.None { out += "Accept: */*\r\n" }
-    if q.body != "" or ["POST", "PUT", "PATCH"].contains(q.method) { out += "Content-Length: {q.body.len}\r\n" }
-    out += "Accept-Encoding: identity\r\nConnection: close\r\n\r\n"
-    var to = if at.safe { net.to(at.host, at.port) } else { net.plain(at.host, at.port) }
-    for t in q.trust { to = to.trusting(t) }
-    return tasks.within(q.limit, fn() = net.connect(to, fn(c) -> Response! {
-        // A server may answer before it has everything, and stop listening. What it says then matters more.
-        var broke = ""
-        c.send(out + q.body) catch why { broke = why }
-        return read_response(c, q.method, q.most) catch why {
-            let bad = status_in(why)
-            if bad == 413 { fail "the answer of {at.name} is larger than {q.most} bytes; `most` sets that limit" }
-            fail if broke != "" { broke } else { if bad > 0 { "the answer of {at.name} is damaged: {why.slice(4, why.len)}" } else { why } }
-        }
-    }))
+    return out + "Accept-Encoding: identity\r\nConnection: close\r\n"
 }
 fn read_response(c: net.Connection, method: Text, most: Int) -> Response! {
+    let head = try read_answer_head(c, method)
+    var r = head.response
+    if head.size > most { fail "413 the answer is too large" }
+    r.body = if head.size == CHUNKED { try read_chunks(c, most) } else { if head.size == NONE { try c.read_all(most) } else { try c.read_exactly(head.size) } }
+    return r
+}
+struct AnswerHead { response: Response, size: Int }
+fn read_answer_head(c: net.Connection, method: Text) -> AnswerHead! {
     // Some servers first say that they are at work.
     for i in 0..10 {
         let line = (try strict_line(c, 8192, 400)).otherwise("")
@@ -399,10 +714,7 @@ fn read_response(c: net.Connection, method: Text, most: Int) -> Response! {
         if status < 100 or status == 101 { fail "400 it does not start as an answer should" }
         let headers = try read_headers(c)
         if status < 200 { continue }
-        let size = if method == "HEAD" or status == 204 or status == 304 { 0 } else { try body_size(headers, line.starts_with("HTTP/1.1")) }
-        if size > most { fail "413 the answer is too large" }
-        let body = if size == CHUNKED { try read_chunks(c, most) } else { if size == NONE { try c.read_all(most) } else { try c.read_exactly(size) } }
-        return Response { status: status, headers: headers, body: body }
+        return AnswerHead { response: Response { status: status, headers: headers, body: "" }, size: if method == "HEAD" or status == 204 or status == 304 { 0 } else { try body_size(headers, line.starts_with("HTTP/1.1")) } }
     }
     fail "400 it never comes to the point"
 }
@@ -630,7 +942,7 @@ fn two(n: Int) -> Text = if n < 10 { "0{n}" } else { "{n}" }
 fn reason(status: Int) -> Text = match status {
     200 => "OK", 201 => "Created", 202 => "Accepted", 204 => "No Content", 206 => "Partial Content"
     301 => "Moved Permanently", 302 => "Found", 303 => "See Other", 304 => "Not Modified", 307 => "Temporary Redirect", 308 => "Permanent Redirect"
-    400 => "Bad Request", 401 => "Unauthorized", 403 => "Forbidden", 404 => "Not Found", 405 => "Method Not Allowed", 409 => "Conflict", 410 => "Gone", 413 => "Content Too Large", 414 => "URI Too Long", 415 => "Unsupported Media Type"
+    400 => "Bad Request", 401 => "Unauthorized", 403 => "Forbidden", 404 => "Not Found", 405 => "Method Not Allowed", 408 => "Request Timeout", 409 => "Conflict", 410 => "Gone", 413 => "Content Too Large", 414 => "URI Too Long", 415 => "Unsupported Media Type"
     417 => "Expectation Failed", 421 => "Misdirected Request", 422 => "Unprocessable Content", 429 => "Too Many Requests", 431 => "Request Header Fields Too Large"
     500 => "Internal Server Error", 501 => "Not Implemented", 502 => "Bad Gateway", 503 => "Service Unavailable", 504 => "Gateway Timeout", 505 => "HTTP Version Not Supported"
     _ => "Status"
