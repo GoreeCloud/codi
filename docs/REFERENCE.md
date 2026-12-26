@@ -240,6 +240,7 @@ A text stands between two `"` in one line. These signs have a meaning after a ba
 | `\r` | A carriage return |
 | `\0` | A byte with the value 0 |
 | `\"`, `\\`, `\{`, `\}` | The sign itself |
+| `\u{e9}` | The character with this number in Unicode, in one to six digits from 0 to f |
 
 A `}` alone needs no backslash.
 
@@ -248,6 +249,7 @@ Works:
 ```codi
 print("Grüße\t\"Ada\"\\ \{x\} }")
 print("a\0b".len)
+print("caf\u{e9} \u{1F600}")
 ```
 
 Prints:
@@ -255,6 +257,7 @@ Prints:
 ```text
 Grüße	"Ada"\ {x} }
 3
+café 😀
 ```
 
 Refused, `C110`:
@@ -337,6 +340,25 @@ Prints:
 ```
 
 Refused, `C115`: see [not_too_deep.codi](../tests/fail/not_too_deep.codi) and [calls_in_a_row.codi](../tests/fail/calls_in_a_row.codi).
+
+### 112 Hidden characters
+
+Some characters can't be seen, but change how the text around them looks: they move the cursor, or turn the direction of writing. With them, code could look harmless and do something else. So they are refused everywhere in a file, also in texts and comments. These are the characters below U+0020 except tab and the end of a line, U+007F to U+009F, U+2028 to U+202E and U+2066 to U+2069. A text can hold them as `\u{202e}`. Languages that are written from right to left don't need them.
+
+Works:
+
+```codi
+// שלום
+print("\u{1b}[1mbold\u{1b}[0m".len)
+```
+
+Prints:
+
+```text
+12
+```
+
+Refused, `C122`: see [hidden_direction.codi](../tests/fail/hidden_direction.codi) and [hidden_in_comment.codi](../tests/fail/hidden_in_comment.codi).
 
 ## 2. What a file holds
 
@@ -3518,7 +3540,8 @@ Handler     = Block / small Block / !(small '{') Either
 Either      = Both ('or' Both)*
 Both        = Compared ('and' Compared)*
 Compared    = 'not' Compared
-            / Joined (('==' / '!=' / '<' / '<=' / '>' / '>=') Joined)?
+            / Joined (Sign Joined)? !Sign
+Sign        = '==' / '!=' / '<' / '<=' / '>' / '>='
 Joined      = Masked (('|' / '^') Masked)*
 Masked      = Shifted ('&' Shifted)*
 Shifted     = Sum (('<<' / '>>') Sum)*

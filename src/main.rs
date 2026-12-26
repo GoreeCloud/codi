@@ -175,7 +175,19 @@ fn lock(args: &[String]) {
     for n in old.keys().filter(|n| !g.all.contains_key(*n)) { println!("removed  {n}"); }
     println!("wrote {} with {} package(s)", package::LOCK, g.others().count());
 }
-fn die(m: &str) -> ! { eprintln!("codi: {m}"); exit(2) }
+fn die(m: &str) -> ! { eprintln!("codi: {m}"); clear(); exit(2) }
+
+/// The folder that this build works in, once there is one.
+static WORK: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+fn clear() { if let Some(d) = WORK.get() { let _ = std::fs::remove_dir_all(d); } }
+/// A new folder that only this user can open, with a name that nobody can guess. On a computer with several people, somebody else
+/// could otherwise have made it before, and put code of their own into the program that is built there.
+fn work() -> PathBuf {
+    use std::hash::{BuildHasher, Hasher};
+    let d = std::env::temp_dir().join(format!("codi-{}-{:016x}", std::process::id(), std::collections::hash_map::RandomState::new().build_hasher().finish()));
+    let mut b = std::fs::DirBuilder::new(); #[cfg(unix)] std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+    b.create(&d).unwrap_or_else(|e| die(&format!("can't make a build folder: {e}"))); let _ = WORK.set(d.clone()); d
+}
 
 fn main() {
     // Checking recurses with the source, so give it room.
@@ -225,19 +237,19 @@ fn cli() {
             if args.iter().any(|a| a == "--kotlin") && (web || library.is_none()) { die("`--kotlin` goes with `--library`, for native or android") }
             let build = cmd == "build";
             let stem = Path::new(file).file_stem().unwrap().to_string_lossy().to_string();
-            let dir = std::env::temp_dir().join(format!("codi-{}", std::process::id()));
-            std::fs::create_dir_all(&dir).unwrap_or_else(|e| die(&format!("can't make a build folder: {e}")));
+            let dir = work();
             let dest = if build { opt("-o").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(if web { format!("{stem}.wasm") } else { stem })) } else { dir.join("program") };
             let c = dir.join("program.c");
             std::fs::write(&c, &out.c).unwrap_or_else(|e| die(&format!("can't write the build file: {e}")));
-            if let Some(l) = &library { let r = if web { make_web_library } else if target == "android" { make_android_library } else { make_library }(&l.name, &dir, &out, opt("-o").map_or(".", String::as_str), args.iter().any(|a| a == "--check-memory")); let _ = std::fs::remove_dir_all(&dir); r.unwrap_or_else(|e| die(&e)); return; }
+            if let Some(l) = &library { let r = if web { make_web_library } else if target == "android" { make_android_library } else { make_library }(&l.name, &dir, &out, opt("-o").map_or(".", String::as_str), args.iter().any(|a| a == "--check-memory")); clear(); r.unwrap_or_else(|e| die(&e)); return; }
             let hacl = if out.sha && !web { let h = dir.join("hacl"); for (f, text) in HACL { let p = h.join(f); std::fs::create_dir_all(p.parent().unwrap()).and_then(|_| std::fs::write(&p, text)).unwrap_or_else(|e| die(&format!("can't write the build file: {e}"))); } Some(h) } else { None };
             cc(&c, &dest, web, hacl.as_deref(), args.iter().any(|a| a == "--check-memory"), &out);
             if build {
-                let _ = std::fs::remove_dir_all(&dir);
+                clear();
                 if web { let js = dest.with_extension("mjs"); std::fs::write(&js, concat!(include_str!("../runtime/codi_host.mjs"), include_str!("../runtime/codi_web.mjs"))).unwrap_or_else(|e| die(&e.to_string())); println!("built {} and {}", dest.display(), js.display()); } else { println!("built {}", dest.display()); }
             } else {
-                let s = Command::new(&dest).args(&pass).status(); let _ = std::fs::remove_dir_all(&dir);
+                // Once it runs, nothing needs the folder. So nothing is left behind if somebody stops both.
+                let s = Command::new(&dest).args(&pass).spawn(); clear(); let s = s.and_then(|mut p| p.wait());
                 match s { Ok(s) => { if testing { println!("{} test(s) run", out.tests); } match s.code() { Some(c) => exit(c), None => die("the program was stopped by the system (possibly too much recursion)") } } Err(e) => die(&e.to_string()) }
             }
         }
@@ -264,13 +276,20 @@ fn tidy(args: &[String]) {
     if bad || check && changed > 0 { exit(1) }
 }
 
+/// What the C compiler and the system can add against mistakes in the C code that nobody has found yet: a mark that shows when a text on
+/// the stack was written past its end, checks in functions of the C library, and stack that is touched page by page, so that calls that
+/// go too deep always hit the end of it, and never jump over into something else.
+const HARDEN: &[&str] = &["-fstack-protector-strong", "-U_FORTIFY_SOURCE", "-D_FORTIFY_SOURCE=3", "-fstack-clash-protection"];
+/// The program starts at another address each time, and what the system fills in at the start can't be changed after it.
+const HARDEN_LINK: &[&str] = &["-Wl,-z,relro,-z,now,-z,noexecstack"];
+
 /// Every program is compiled with `-ffp-contract=off`: otherwise `a * b + c` is rounded once where the processor can do that, or the
 /// compiler can work it out ahead, and twice elsewhere, so a phone, a computer and a browser would give different numbers.
 fn cc(src: &Path, dest: &Path, web: bool, hacl: Option<&Path>, check_memory: bool, out: &gen::Output) {
     let name = std::env::var("CODI_CC").unwrap_or_else(|_| if web { "clang".into() } else { "cc".into() });
     let mut c = Command::new(&name);
     c.args(["-std=gnu11", "-O2", "-w", "-fno-strict-aliasing", "-ffp-contract=off"]);
-    if web { c.args(["--target=wasm32", "-ffreestanding", "-nostdlib", "-mbulk-memory", "-Wl,--no-entry", "-Wl,-z,stack-size=1048576", "-Wl,--stack-first"]); }
+    if web { c.args(["--target=wasm32", "-ffreestanding", "-nostdlib", "-mbulk-memory", "-Wl,--no-entry", "-Wl,-z,stack-size=1048576", "-Wl,--stack-first"]); } else { c.args(HARDEN); if cfg!(target_os = "linux") { c.args(HARDEN_LINK).args(["-fPIE", "-pie"]); } }
     if check_memory { c.arg("-DCT_CHECK_MEMORY"); }
     if let Ok(f) = std::env::var("CODI_CFLAGS") { c.args(f.split_whitespace()); }
     if let Some(h) = hacl { c.arg("-I").arg(h).arg("-I").arg(h.join("include")).arg(h.join("Hacl_Hash_SHA2.c")); }
@@ -307,7 +326,7 @@ fn argon(name: &str, dir: &Path, cc: &Path, flags: &[&str]) -> Result<PathBuf, S
     let bad = |e: std::io::Error| format!("can't write the build file: {e}"); let at = dir.join("argon2"); for (f, text) in ARGON { let p = at.join(f); std::fs::create_dir_all(p.parent().unwrap()).and_then(|_| std::fs::write(&p, text)).map_err(bad)?; }
     let mut all = String::from("#define ARGON2_NO_THREADS\n"); if !name.is_empty() { for n in ARGON_NAMES { all += &format!("#define {n} {name}_argon_{n}\n"); } } for f in ["argon2.c", "core.c", "encoding.c", "ref.c", "blake2/blake2b.c"] { all += &format!("#include \"{f}\"\n"); }
     let (src, o) = (at.join("src/all.c"), dir.join("argon2.o")); std::fs::write(&src, all).map_err(bad)?;
-    let mut c = Command::new(cc); c.args(["-std=gnu11", "-O3", "-w", "-fPIC", "-fvisibility=hidden"]).args(flags).arg("-I").arg(at.join("include")).arg("-c").arg(&src).arg("-o").arg(&o); run(c, "compiling Argon2")?; Ok(o)
+    let mut c = Command::new(cc); c.args(["-std=gnu11", "-O3", "-w", "-fPIC", "-fvisibility=hidden"]).args(HARDEN).args(flags).arg("-I").arg(at.join("include")).arg("-c").arg(&src).arg("-o").arg(&o); run(c, "compiling Argon2")?; Ok(o)
 }
 /// Elsewhere than on Android, the SQLite of the system is used. The tests ask for the other one, to compare both.
 fn own_sqlite() -> bool { std::env::var("CODI_SQLITE").is_ok_and(|v| v == "own") }
@@ -315,7 +334,7 @@ fn own_sqlite() -> bool { std::env::var("CODI_SQLITE").is_ok_and(|v| v == "own")
 /// Compiles SQLite, which takes half a minute. So it is kept for next time, under a name that says exactly what it was made from.
 fn sqlite(dir: &Path, cc: &Path, flags: &[&str]) -> Result<PathBuf, String> {
     let bad = |e: std::io::Error| format!("can't write the build file: {e}"); let of = Command::new(cc).args(flags).arg("-v").output().map_err(|e| format!("can't start `{}`: {e}", cc.display()))?;
-    let args: Vec<&str> = ["-std=gnu11", "-O2", "-w", "-fPIC", "-fvisibility=hidden"].iter().chain(SQLITE_FLAGS).copied().chain(flags.iter().copied()).collect();
+    let args: Vec<&str> = ["-std=gnu11", "-O2", "-w", "-fPIC", "-fvisibility=hidden"].iter().chain(HARDEN).chain(SQLITE_FLAGS).copied().chain(flags.iter().copied()).collect();
     let id = package::sha256(format!("{}\n{}\n{}\n{}", package::sha256(SQLITE.as_bytes()), cc.display(), args.join("\n"), String::from_utf8_lossy(&of.stderr)).as_bytes());
     let keep = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).or_else(|| std::env::var_os("HOME").filter(|h| !h.is_empty()).map(|h| PathBuf::from(h).join(".cache"))).map(|p| p.join("codi")); let kept = keep.as_ref().map(|k| k.join(format!("sqlite-{id}.o")));
     if let Some(k) = kept.as_ref().filter(|k| k.is_file()) { return Ok(k.clone()); }
@@ -329,7 +348,7 @@ fn sqlite(dir: &Path, cc: &Path, flags: &[&str]) -> Result<PathBuf, String> {
 /// Compiles a library to object files with a C compiler and its flags. Only exported functions can be seen from outside.
 fn objects(name: &str, dir: &Path, out: &gen::Output, cc: &Path, flags: &[&str], check_memory: bool, own_sqlite: bool) -> Result<Vec<PathBuf>, String> {
     let bad = |e: std::io::Error| format!("can't write the build file: {e}");
-    let compile = |src: &Path, obj: &Path, more: &[&Path]| { let mut c = Command::new(cc); c.args(["-std=gnu11", "-O2", "-w", "-fno-strict-aliasing", "-ffp-contract=off", "-fPIC", "-fvisibility=hidden"]).args(flags); if check_memory { c.arg("-DCT_CHECK_MEMORY"); } if out.db && own_sqlite { c.arg("-DCT_OWN_SQLITE"); } if out.argon { for n in ["argon2id_hash_encoded", "argon2id_verify"] { c.arg(format!("-D{n}={name}_argon_{n}")); } } for m in more { c.arg("-I").arg(m); } c.arg("-c").arg(src).arg("-o").arg(obj); run(c, "compiling the library") };
+    let compile = |src: &Path, obj: &Path, more: &[&Path]| { let mut c = Command::new(cc); c.args(["-std=gnu11", "-O2", "-w", "-fno-strict-aliasing", "-ffp-contract=off", "-fPIC", "-fvisibility=hidden"]).args(HARDEN).args(flags); if check_memory { c.arg("-DCT_CHECK_MEMORY"); } if out.db && own_sqlite { c.arg("-DCT_OWN_SQLITE"); } if out.argon { for n in ["argon2id_hash_encoded", "argon2id_verify"] { c.arg(format!("-D{n}={name}_argon_{n}")); } } for m in more { c.arg("-I").arg(m); } c.arg("-c").arg(src).arg("-o").arg(obj); run(c, "compiling the library") };
     let mut objs = vec![dir.join(format!("{name}.o"))]; let h = dir.join("hacl"); let inc = h.join("include");
     if out.sha {
         for (f, text) in HACL { let p = h.join(f); std::fs::create_dir_all(p.parent().unwrap()).and_then(|_| std::fs::write(&p, text)).map_err(bad)?; }
@@ -346,7 +365,7 @@ fn objects(name: &str, dir: &Path, out: &gen::Output, cc: &Path, flags: &[&str],
 fn make_library(name: &str, dir: &Path, out: &gen::Output, to: &str, check_memory: bool) -> Result<(), String> {
     let to = Path::new(to); folder(to)?; let cc = std::env::var("CODI_CC").unwrap_or_else(|_| "cc".into()); let ar = std::env::var("CODI_AR").unwrap_or_else(|_| "ar".into()); let flags = std::env::var("CODI_CFLAGS").unwrap_or_default(); let flags: Vec<&str> = flags.split_whitespace().collect();
     let objs = objects(name, dir, out, Path::new(&cc), &flags, check_memory, own_sqlite())?; let (so, a, head) = (to.join(format!("lib{name}.so")), to.join(format!("lib{name}.a")), to.join(format!("{name}.h")));
-    let mut c = Command::new(&cc); c.arg("-shared").args(&flags); if !cfg!(target_os = "macos") { c.arg(format!("-Wl,-soname,lib{name}.so")); } c.args(&objs).arg("-o").arg(&so).args(["-lm", "-pthread"]); run(c, "linking the library")?;
+    let mut c = Command::new(&cc); c.arg("-shared").args(&flags); if !cfg!(target_os = "macos") { c.arg(format!("-Wl,-soname,lib{name}.so")).args(HARDEN_LINK); } c.args(&objs).arg("-o").arg(&so).args(["-lm", "-pthread"]); run(c, "linking the library")?;
     let _ = std::fs::remove_file(&a); let mut c = Command::new(&ar); c.arg("rcs").arg(&a).args(&objs); run(c, "packing the library")?;
     put(&head, &out.faces.c)?; let kt = put_kotlin(out, to)?; println!("built {}, {}{} {}{kt}", so.display(), a.display(), if kt.is_empty() { " and" } else { "," }, head.display()); Ok(())
 }
@@ -375,7 +394,7 @@ fn make_android_library(name: &str, dir: &Path, out: &gen::Output, to: &str, che
         let at = to.join("jniLibs").join(abi); folder(&at)?; let so = at.join(format!("lib{name}.so")); let target = format!("--target={cpu}{ANDROID}"); let mut flags = vec![target.as_str()]; flags.extend(more.split_whitespace());
         let objs = objects(name, dir, out, &cc, &flags, check_memory, true)?;
         // Newer phones use memory pages of 16 KB, and refuse a library that is laid out for smaller ones.
-        let mut c = Command::new(&cc); c.args(&flags).arg("-shared").arg(format!("-Wl,-soname,lib{name}.so")).args(["-Wl,-z,max-page-size=16384", "-Wl,--no-undefined", "-Wl,--exclude-libs,ALL", "-Wl,-s"]).args(&objs).arg("-o").arg(&so).args(["-lm", "-llog"]); run(c, "linking the library")?; made.push(so.display().to_string());
+        let mut c = Command::new(&cc); c.args(&flags).arg("-shared").arg(format!("-Wl,-soname,lib{name}.so")).args(["-Wl,-z,max-page-size=16384", "-Wl,--no-undefined", "-Wl,--exclude-libs,ALL", "-Wl,-s"]).args(HARDEN_LINK).args(&objs).arg("-o").arg(&so).args(["-lm", "-llog"]); run(c, "linking the library")?; made.push(so.display().to_string());
     }
     let head = to.join(format!("{name}.h")); put(&head, &out.faces.c)?; let kt = put_kotlin(out, to)?; println!("built {}{} {}{kt}", made.join(", "), if kt.is_empty() { " and" } else { "," }, head.display()); Ok(())
 }

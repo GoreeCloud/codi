@@ -194,9 +194,9 @@ def packets(t, name, cc, flags, count, R, *more):
     # The answer comes from the address that was asked. A socket that is connected does not even see another one.
     if sys.platform == 'linux':
         for address, asked in (('0.0.0.0', ('127.0.0.1', '127.0.0.5', '127.9.8.7')), ('::', ('::1', '127.0.0.6'))):
+            if ':' in address and not six: continue
             serve = serving(address)
             for a in asked:
-                if ':' in a and not six: continue
                 with post(a, socket.AF_INET6 if ':' in a else socket.AF_INET) as s:
                     s.settimeout(3)
                     try: got = ask(s, b'who')
