@@ -109,8 +109,10 @@ if __name__ == '__main__':
 
         k = written(R.randbytes(32)); big = R.randbytes(3000000); ok(codi.ask('open', k, codi.ask('seal', k, hexed(big), '-'), '-') == hexed(big), 'three million sealed bytes'); once = {plain(codi.ask('seal', k, '-', '-'))[1:13] for _ in range(1000)}; ok(len(once) == 1000, 'the random bytes are never the same'); ok(codi.ask('many', k, 2000) == '2000', '2,000 tasks seal with one key')
         for i in range(AMOUNT * 5):
-            b = list(k); at = R.randrange(43); b[at] = R.choice('=+/ .~@[`{:,^') if at < 42 or R.random() < .5 else 'BCDFGHJKLMN'[R.randrange(11)]; got = codi.ask('seal', ''.join(b), '-', '-') if ' ' not in b else CLOSED
+            b = list(k); at = R.randrange(43); b[at] = R.choice('=+/ .~@[`{:,^') if at < 42 or R.random() < .5 else R.choice('BCDFGHJKLN'); got = codi.ask('seal', ''.join(b), '-', '-') if ' ' not in b else CLOSED
             if ' ' not in b: ok(got == 'error: this is not a key that `sealing.new_key` made', 'a damaged key', (''.join(b), got))
+
+        signs = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'; good = ''.join(s for s in signs if not codi.ask('seal', k[:42] + s, '-', '-').startswith('error: ')); ok(good == signs[::4], 'a key has only one form, whatever its last letter', good)
 
         # Many at once take turns, so that a crowd at the door can't use up all memory.
         ok(codi.ask('crowd', 12) == '12', 'twelve passwords at once'); most = int(re.search(r'VmHWM:\s+(\d+)', Path(f'/proc/{codi.p.pid}/status').read_text())[1]) // 1024; ok(most < 300, 'and only two of them take memory at a time', f'{most} MB'); start = time.monotonic(); got = codi.ask('hurry', 300); took = time.monotonic() - start; ok(got == 'error: this took longer than 300 ms' and took < 3, 'and they stop when nobody waits any more', f'{got} {took}')
