@@ -67,6 +67,19 @@ GOOD = [(b'GET / HTTP/1.1\r\n' + H, 'GET', b'/', b'', b''), (b'GET /a%20b/c?x=%z
 
 def report(method, path, query, host, body): return f'method {method}\npath {path.hex()}\nquery {query.hex()}\nhost {host}\ntest \nbody {body.hex()}\n'.encode()
 
+# An empty line between two requests, which Go does not take after a PUT.
+KNOWN = [b'PUT /a HTTP/1.1\r\nHost: a\r\nContent-Length: 4\r\n\r\nab\r\n\r\n$', b'PUT /a HTTP/1.1\r\nHost: a\r\nContent-Length: 2\r\n\r\nab\r\nPUT /b HTTP/1.1\r\nHost: b\r\nContent-Length: 1\r\n\r\nc\r\n']
+def without_empty_lines(ask, data, got, most):
+    """What `ask` answers without the empty lines between requests. A line only counts as one if a request that is put in its place is answered:
+    then everything before it is complete, and it is not part of a header or a body. Two in a row are not taken out."""
+    good = lambda got: [x for x in got if x[0] == 200]; canary = (200, report('GET', b'/canary', b'', 'canary', b'')); start = 0
+    while len(good(got)) < most:
+        at = next((p for p in range(start, len(data)) if data[p:p + 2] == b'\r\n' and ask(data[:p] + CANARY) == good(got) + [canary]), None)
+        if at is None: break
+        data = data[:at] + data[at + 2:]; start = at + 1; before, got = got, ask(data + CANARY)
+        if len(good(got)) <= len(good(before)): break
+    return got
+
 def mutated(R):
     """A request with a few bytes damaged, at the places where it hurts."""
     body = R.randbytes(R.choice([0, 1, 5, 20])); lines = [R.choice([b'GET', b'POST', b'PUT']) + b' ' + R.choice([b'/', b'/a/b', b'/a%20b?c=d', b'/x?', b'http://h/x', b'/%41;y']) + b' HTTP/1.' + R.choice([b'1', b'1', b'1', b'0']), b'Host: ' + R.choice([b'a', b'a.b:80', b'127.0.0.1'])]
@@ -105,6 +118,7 @@ if __name__ == '__main__':
         until(lambda: s.said.count('canary') == 2 * len(GOOD)); s.said.clear()
         for status, data in [(n, d + b'\r\n') for n, d in BAD] + [(n, b'POST / HTTP/1.1\r\n' + H + b'Transfer-Encoding: chunked\r\n\r\n' + d) for n, d in PIECES]:
             got = answers(raw(s.port, data + CANARY)); ok(len(got) == 1 and got[0][0] == status, f'refused with {status}: {data[:90]!r}', got)
+        got = raw(s.port, b'\r\n\r\n' + CANARY); ok(got == b'', 'two empty lines end the connection, without an answer', got)
         time.sleep(.1); ok(s.said == [], 'nothing hides behind a damaged request, and nobody is told about it', s.said[:5])
         # Damaged at random: Codi may refuse what Go takes, but what both take they have to understand the same way.
         with Peer(peer, 'web') as g:
@@ -114,9 +128,9 @@ if __name__ == '__main__':
                 while True:
                     with lock: i = next(todo, None)
                     if i is None: return
-                    data = mutated(random.Random(f'{SEED} {i}')); a, b = answers(raw(s.port, data + CANARY)), answers(raw(g.port, data + CANARY)); mine, theirs = [x for x in a if x[0] == 200], [x for x in b if x[0] == 200]
-                    # One empty line in front of a request does no harm, says the standard. Go stops there, so it gets the same without that line.
-                    if len(mine) > len(theirs) and (data[:2] == b'\r\n' or data[-4:] == b'\r\n' * 2): b = answers(raw(g.port, data[2 * (data[:2] == b'\r\n'):len(data) - 2 * (data[-6:] == b'\r\n' * 3)] + CANARY)); theirs = [x for x in b if x[0] == 200]
+                    data = KNOWN[i] if i < len(KNOWN) else mutated(random.Random(f'{SEED} {i}')); a, b = answers(raw(s.port, data + CANARY)), answers(raw(g.port, data + CANARY)); mine, theirs = [x for x in a if x[0] == 200], [x for x in b if x[0] == 200]
+                    # One empty line in front of a request does no harm, says the standard. Go stops at most of them, so it gets the same without that line.
+                    if len(mine) > len(theirs): b = without_empty_lines(lambda d: answers(raw(g.port, d)), data, b, len(mine)); theirs = [x for x in b if x[0] == 200]
                     # Go hangs up when it finds the word "close" between spaces, also where it is only part of what the header lists.
                     says = re.findall(rb'(?i)\nconnection:([^\r\n]*)', data)
                     if 0 < len(theirs) < len(mine) and all(x[0] == 200 for x in b) and re.search(rb'(?i)(^|[ \t,])close([ \t,]|$)', b','.join(says)) and b'close' not in [x.strip(b' \t').lower() for v in says for x in v.split(b',')]: theirs = theirs + mine[len(theirs):]

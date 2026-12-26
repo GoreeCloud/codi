@@ -29,7 +29,7 @@ Only faults where the builds differ, or where the compiler itself fails, can be 
 
 ## Next to it
 
-Two more tests run with the same seed. `tests/broken.py` damages real files, and gives the compiler short heaps of words in which nothing is where it belongs. `tests/messages.py` plants mistakes in random programs, and the compiler has to report exactly those.
+Two more tests run with the same seed. `tests/broken.py` damages real files, changes single declarations in them, and gives the compiler short heaps of words in which nothing is where it belongs. `tests/messages.py` plants mistakes in random programs, and the compiler has to report exactly those.
 
 ## What it does not show
 
