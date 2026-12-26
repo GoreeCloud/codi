@@ -6,7 +6,7 @@
 
 Codi is GoreeCloud's planned default programming language: statically typed, compiled to native code and WebAssembly, with permissions and secrets checked by the compiler.
 
-> **Status: 0.0.31, stage-0 bootstrap compiler.** It runs real programs, but it is not ready for production. The language will change without notice.
+> **Status: 0.0.33, stage-0 bootstrap compiler.** It runs real programs, but it is not ready for production. The language will change without notice.
 
 ```codi
 fn load(path: Text) -> Text! uses fs.read = read_file(path)

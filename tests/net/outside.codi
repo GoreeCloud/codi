@@ -1,0 +1,27 @@
+// For `tests/net.py`: says which addresses are outside, and calls a computer with and without that rule.
+use std.net
+use std.tasks
+
+fn main() -> ! uses io, net.connect, clock, env {
+    let a = args()
+    if a[0] == "ask" {
+        while true {
+            match read_line() {
+                Some(line) => print("{net.is_outside(line)}")
+                None => return
+            }
+        }
+    }
+    if a[0] == "slow" {
+        var to = net.to(a[1], try a[2].parse_int())
+        to.limit = 300
+        return net.connect(to, fn(c) -> ! { print("there") })
+    }
+    if a[0] == "stay" {
+        var to = net.plain(a[1], try a[2].parse_int())
+        to.limit = 300
+        return net.connect(to, fn(c) -> ! { print("got {try c.read()}") })
+    }
+    let to = net.plain(a[1], try a[2].parse_int())
+    try tasks.within(5000, fn() = net.connect(if a[0] == "call" { to.outside_only() } else { to }, fn(c) -> ! { print("there") }))
+}

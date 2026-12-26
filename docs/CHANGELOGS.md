@@ -1,6 +1,11 @@
 # Changelogs
 
-## Unreleased: 0.0.31, 2026-12-25
+## Unreleased: 0.0.33, 2026-12-26
+
+- `net.to(host, port).outside_only()` refuses to call this computer and private networks, whatever a name leads to. It is for names that somebody else typed. `net.is_outside(address)` answers the same question for one address. See [Names that somebody else typed](NETWORKING.md#names-that-somebody-else-typed).
+- The field `limit` of a target says how long it may take until a connection is there and encrypted. The time that is spent with the connection afterwards doesn't count.
+
+## 0.0.31, not released, 2026-12-25
 
 - `http.serve_calls` hands over a request before its body has come. `x.pieces` reads the body, and `x.stream` sends an answer, both bit by bit. So files larger than memory pass, and news reach a browser as they happen. `serve` works as before.
 - `q.open` and `q.open_sending` do the same for the one that asks. Together they pass requests and answers on to another server.
