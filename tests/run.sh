@@ -49,6 +49,9 @@ python3 tests/postgres.py "${CODI_DATABASE:-100}" > "$T/g" 2>&1; ok $? "$(grep '
 python3 tests/goreemark.py > "$T/g" 2>&1; ok $? "$(tail -1 "$T/g")"; grep -A3 -E 'FAIL|skip  Kotlin' "$T/g"
 python3 tests/packages.py "${CODI_BROKEN:-150}" "${CODI_SEED:-1}" > "$T/p" 2>&1; ok $? "$(tail -1 "$T/p")"; grep -A3 FAIL "$T/p"
 python3 tests/broken.py "${CODI_BROKEN:-150}" "${CODI_SEED:-1}" > "$T/b" 2>&1; ok $? "$(tail -1 "$T/b")"; grep -A3 FAIL "$T/b"
+python3 tests/reference.py > "$T/b" 2>&1; ok $? "$(tail -1 "$T/b")"; grep -A3 FAIL "$T/b"
+python3 tests/grammar.py "${CODI_GRAMMAR:-3000}" "${CODI_SEED:-1}" > "$T/b" 2>&1; ok $? "$(tail -1 "$T/b")"; grep -A3 FAIL "$T/b"
+python3 tests/combine.py "${CODI_COMBINE:-20}" "${CODI_SEED:-1}" > "$T/b" 2>&1; ok $? "$(tail -1 "$T/b")"; grep -A3 FAIL "$T/b"
 $C build examples/ucli-file/main.codi -o "$T/ucli-file" > /dev/null; U=${UCLI_TOOLS:-../UCLI-tools}
 if [ -d "$U/ucli" ]; then python3 tests/ucli.py "$U" "$T/ucli-file" "${CODI_UCLI:-12}" "${CODI_SEED:-1}" > "$T/u" 2>&1; ok $? "$(grep comparisons "$T/u")"; grep -A4 DIFFERENT "$T/u" | head -20; else echo "skip  comparison with Python UCLI (set UCLI_TOOLS to its folder)"; fi
 mem $C run tests/modules/main.codi --check-memory && grep -v "^memory:" "$T/o" | cmp -s - tests/modules/expected.txt; ok $? "a program in three files"

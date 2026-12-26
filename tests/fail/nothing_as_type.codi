@@ -1,0 +1,3 @@
+// expect: `Nothing` is only a result
+fn keep(x: Nothing) {}
+fn main() {}

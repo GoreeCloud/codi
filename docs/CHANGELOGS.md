@@ -1,6 +1,17 @@
 # Changelogs
 
-## Unreleased: 0.0.31, 2026-12-25
+## Unreleased: 0.0.32, 2026-12-26
+
+- [The Codi language](REFERENCE.md) describes every rule of the language, with a number that stays, an example that works and one that is refused, and the grammar.
+- New tests: every example in it is run, natively and on the web. A second reader that knows only the grammar is compared with the compiler. And every kind of expression is put in every place where one can stand.
+- **Changed:** `Nothing` can only stand right after `->`. It was accepted as the type of a parameter, a field or a list, where no value could ever be. Rule 309.
+- **Changed:** between two fields, variants or functions of an interface stands a comma, `;` or a new line. Without one they were accepted. `pub test` is refused. Rules 304, 305 and 806, and the grammar.
+- **Fixed:** `save() catch { "a" + "b" }` was accepted if `save` gives nothing back, and then the C compiler stopped. The value is never used, so it is refused.
+- **Fixed:** the same happened with `fn() = if a { "b" } else { return }`. One way gives a value and the other does not, so it is refused.
+- **Fixed:** a type could not use a function of its own named `push` or `pop` on a value that does not change.
+- **Fixed:** `to_int` stopped the program for -9223372036854775808.0, which fits in an Int.
+
+## 0.0.31, not released, 2026-12-25
 
 - `http.serve_calls` hands over a request before its body has come. `x.pieces` reads the body, and `x.stream` sends an answer, both bit by bit. So files larger than memory pass, and news reach a browser as they happen. `serve` works as before.
 - `q.open` and `q.open_sending` do the same for the one that asks. Together they pass requests and answers on to another server.

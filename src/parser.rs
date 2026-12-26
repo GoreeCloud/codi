@@ -99,6 +99,7 @@ impl<'a> Parser<'a> {
             let exported = matches!((self.peek(), self.t.get(self.i + 1)), (Tok::Id(s), Some((Tok::Id(f), _))) if s == "export" && f == "fn"); if exported { self.next(); }
             let public = exported || self.eat("pub");
             if !exported && public && matches!(self.peek(), Tok::Id(s) if s == "export") { return hint(self.pos(), "`export` already includes `pub`", "remove `pub`"); }
+            if public && self.is("test") { return hint(self.pos(), "expected a declaration, found `test`", "a test belongs to its file and can't be shared; remove `pub`"); }
             if self.eat("fn") {
                 let mut name = self.ident("a function name")?;
                 if upper(&name) { self.want(".", "and a method name after the type")?; name = format!("{name}.{}", self.lower_ident("a method name")?); }
@@ -134,7 +135,7 @@ impl<'a> Parser<'a> {
                     let public = self.eat("pub");
                     let (from, depth) = (self.i, self.depth); let r = (|| { let n = self.lower_ident("a field name")?; self.want(":", "and a type after the field name")?; Ok(Field { name: n, ty: self.ty()?, public }) })();
                     match r { Ok(x) => { places.push(self.t[from].1); f.push(x) } Err(e) => { self.report(e); self.depth = depth; self.broken.push(name.clone()); self.skip(from, true); } }
-                    self.eat(",");
+                    self.apart("field");
                 }
                 if !self.broken.contains(&name) { g.types.push(TypeDef { name, pos, generics, promises, places, shape: Shape::Struct(f), public }); }
             } else if self.eat("enum") {
@@ -150,14 +151,14 @@ impl<'a> Parser<'a> {
                         Ok((n, tys))
                     })();
                     match r { Ok(x) => { places.push(self.t[from].1); v.push(x) } Err(e) => { self.report(e); self.depth = depth; self.broken.push(name.clone()); self.skip(from, true); } }
-                    self.eat(",");
+                    self.apart("variant");
                 }
                 if v.is_empty() && !self.broken.contains(&name) { return err(pos, format!("enum `{name}` has no variants")); }
                 if !self.broken.contains(&name) { g.types.push(TypeDef { name, pos, generics, promises, places, shape: Shape::Enum(v), public }); }
             } else if matches!((self.peek(), self.t.get(self.i + 1)), (Tok::Id(s), Some((Tok::Id(_), _))) if s == "interface") {
                 self.next(); let name = self.type_name()?; if self.is("[") { return hint(self.pos(), "an interface can't have type parameters yet", "write the real types in its functions"); }
                 self.want("{", "to open the interface")?; let mut funcs = vec![];
-                loop { self.nl(); if self.eat("}") { break; } self.more()?; funcs.push(self.asked(&name)?); }
+                loop { self.nl(); if self.eat("}") { break; } self.more()?; funcs.push(self.asked(&name)?); if !self.is("}") { self.end_item()?; } }
                 if funcs.is_empty() { return hint(pos, format!("the interface `{name}` asks for nothing"), "list what a type has to be able to do, as in `fn area(self) -> Float`"); }
                 g.interfaces.push(Interface { name, pos, funcs, public });
             } else if self.eat("const") {
@@ -195,6 +196,12 @@ impl<'a> Parser<'a> {
         if self.is("=") || self.is("{") { return hint(self.pos(), "an interface only says what a type has to be able to do", format!("write the body with each type that promises `{of}`, as in `fn Circle.{name}(...)`")); }
         Ok(Func { name, pos, generics: vec![], params, ret, uses, body: vec![], is_test: false, public: true, exported: false })
     }
+    /// Between two fields or variants stands a comma or a new line. Without one, both are clear all the same, so it goes on.
+    fn apart(&mut self, what: &str) {
+        if self.eat(",") || self.is("}") || self.is(";") || matches!(self.peek(), Tok::Nl | Tok::Eof) { return; }
+        let e = Error { pos: self.pos(), msg: format!("expected a new line after this {what}, found {}", self.show()), hint: Some("or put `,` between them".into()) }; self.report(e);
+    }
+    fn end_item(&self) -> Res<()> { if self.is(";") { Ok(()) } else { self.end_line() } }
     fn end_line(&self) -> Res<()> { if matches!(self.peek(), Tok::Nl | Tok::Eof) { Ok(()) } else { err(self.pos(), format!("expected a new line, found {}", self.show())) } }
     /// `[T, K: Key, V: Order + Show]`
     fn generics(&mut self) -> Res<Vec<Generic>> {
@@ -213,7 +220,8 @@ impl<'a> Parser<'a> {
     fn result(&mut self) -> Res<Option<Type>> {
         if !self.eat("->") { return Ok(None); }
         if self.eat("!") { return Ok(Some(Type::Fallible(Box::new(Type::Nothing)))); }
-        let t = self.ty()?; Ok(Some(if self.eat("!") { Type::Fallible(Box::new(t)) } else { t }))
+        let none = matches!(self.peek(), Tok::Id(s) if s == "Nothing") && !matches!(self.t.get(self.i + 1), Some((Tok::Sym("?"), _)));
+        let t = if none { self.next(); Type::Nothing } else { self.ty()? }; Ok(Some(if self.eat("!") { Type::Fallible(Box::new(t)) } else { t }))
     }
     /// A function without a name: `fn(a, b) = a < b` or `fn(x: Int) -> Int { ... }`.
     fn lambda(&mut self) -> Res<Kind> {
@@ -249,10 +257,11 @@ impl<'a> Parser<'a> {
             self.want(")", "to close the types")?;
             let r = self.result()?.unwrap_or(Type::Nothing); self.depth -= 1; return Ok(Type::Func(a, Box::new(r)));
         }
-        let mut s = self.ident("a type name")?;
+        let at = self.pos(); let mut s = self.ident("a type name")?;
+        if s == "Nothing" { return hint(at, "`Nothing` is only a result, so no value can have this type", "it stands right after `->`; for something that may be missing, write `Text?`"); }
         if !upper(&s) { let p = self.pos(); if !self.is(".") { return err(p, format!("`{s}` must start with a capital letter")); } self.next(); s = format!("{s}.{}", self.type_name()?); }
         let mut t = match s.as_str() {
-            "Int" => Type::Int, "Float" => Type::Float, "Bool" => Type::Bool, "Text" => Type::Text, "Nothing" => Type::Nothing,
+            "Int" => Type::Int, "Float" => Type::Float, "Bool" => Type::Bool, "Text" => Type::Text,
             "List" | "Secret" => {
                 self.want("[", &format!("after {s}, as in {s}[Text]"))?; let t = Box::new(self.ty()?); self.want("]", "to close the type")?;
                 if s == "List" { Type::List(t) } else { Type::Secret(t) }
