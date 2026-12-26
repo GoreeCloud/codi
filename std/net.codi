@@ -28,6 +28,11 @@ pub fn connect[T](target: Target, work: fn(Connection) -> T!) -> T! uses net.con
 pub fn Connection.send(c: Connection, data: Text) -> ! = rt_send(c.id, data)
 // What has come in, as soon as there is something. Empty when the other side has sent everything.
 pub fn Connection.read(c: Connection) -> Text! = rt_read(c.id, PIECE)
+// The same, but never more than this many bytes. The rest stays for the next one who reads.
+pub fn Connection.read_some(c: Connection, most: Int) -> Text! = rt_read(c.id, if most > PIECE { PIECE } else { most })
+// Waits for the other side to go on, and says false if the program was asked to stop first. For connections that rest between two
+// questions, so that they don't hold up the end.
+pub fn Connection.next(c: Connection) -> Bool = rt_next(c.id)
 // Exactly this many bytes.
 pub fn Connection.read_exactly(c: Connection, count: Int) -> Text! {
     var all = ""
@@ -94,6 +99,9 @@ fn begin[T](server: Server, id: Int, work: fn(Listener) -> T!) -> T! uses net.li
     for c in server.certificate { try rt_certify(id, c.chain, c.key) }
     return work(Listener { id: id, port: rt_port(id), server: server })
 }
+// True from the moment that the program is asked to stop while it serves. An answer that has no end of its own, such as one
+// that sends news, should look now and then, and end.
+pub fn stopping() -> Bool = rt_stopping()
 // Waits for the next call, and hands the connection to `work`.
 pub fn Listener.accept[T](l: Listener, work: fn(Connection) -> T!) -> T! uses net.listen {
     let id = try rt_accept(l.id, false)

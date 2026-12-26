@@ -41,6 +41,7 @@ python3 tests/sessions.py "${CODI_NET:-1500}" > "$T/h" 2>&1; ok $? "$(grep '^sig
 python3 tests/guesses.py > "$T/h" 2>&1; ok $? "$(grep '^guessing' "$T/h" | tail -1)"; grep -A6 -E '^FAIL|^skip|Error' "$T/h"
 python3 tests/openid.py > "$T/h" 2>&1; ok $? "$(grep '^signing in' "$T/h" | tail -1)"; grep -A6 -E '^FAIL|^skip|Error' "$T/h"
 python3 tests/web.py "${CODI_NET:-3000}" > "$T/h" 2>&1; ok $? "$(grep requests "$T/h" | tail -1)"; grep -A6 -E '^FAIL|^skip|Error' "$T/h"
+python3 tests/streams.py "${CODI_STREAMS:-200}" 1 "${CODI_STREAM_MB:-512}" > "$T/h" 2>&1; ok $? "$(grep -a '^bodies' "$T/h" | tail -1)"; grep -a -A6 -E '^FAIL|^skip|Error' "$T/h"
 [ "$(sha256sum < third_party/sqlite/sqlite3.c | cut -c1-64)" = "$(grep -o 'SHA-256 of the file is `[0-9a-f]*' third_party/README.md | tail -c 65)" ]; ok $? "SQLite is the unchanged file that third_party/README.md names"
 CODI_SQLITE=own python3 tests/database.py "${CODI_DATABASE:-30}" > "$T/d" 2>&1; ok $? "$(grep '^databases next' "$T/d")"; grep -A6 -E '^FAIL|^skip|Error' "$T/d"
 python3 tests/database.py "${CODI_DATABASE:-100}" > "$T/d" 2>&1; ok $? "$(grep '^databases next' "$T/d")"; grep -A6 -E '^FAIL|^skip|Error' "$T/d"

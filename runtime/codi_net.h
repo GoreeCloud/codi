@@ -94,7 +94,7 @@ static int ct_net_wait(int fd, short what, int also, int64_t until) {
   X(void, SSL_CTX_set_verify, (void *, int, void *)) X(int, SSL_CTX_set_default_verify_paths, (void *)) X(void *, SSL_CTX_get_cert_store, (const void *)) X(int, SSL_CTX_use_certificate, (void *, void *)) \
   X(int, SSL_CTX_use_PrivateKey, (void *, void *)) X(int, SSL_CTX_check_private_key, (const void *)) X(void *, SSL_new, (void *)) X(void, SSL_free, (void *)) X(void, SSL_set_bio, (void *, void *, void *)) \
   X(long, SSL_ctrl, (void *, int, long, void *)) X(int, SSL_set1_host, (void *, const char *)) X(void, SSL_set_hostflags, (void *, unsigned)) X(void *, SSL_get0_param, (void *)) X(int, SSL_connect, (void *)) \
-  X(int, SSL_accept, (void *)) X(int, SSL_read, (void *, void *, int)) X(int, SSL_write, (void *, const void *, int)) X(int, SSL_shutdown, (void *)) X(int, SSL_get_error, (const void *, int)) X(long, SSL_get_verify_result, (const void *))
+  X(int, SSL_accept, (void *)) X(int, SSL_read, (void *, void *, int)) X(int, SSL_write, (void *, const void *, int)) X(int, SSL_pending, (const void *)) X(int, SSL_shutdown, (void *)) X(int, SSL_get_error, (const void *, int)) X(long, SSL_get_verify_result, (const void *))
 #define CT_CRYPTO_LIST(X) \
   X(void *, BIO_meth_new, (int, const char *)) X(int, BIO_meth_set_read, (void *, int (*)(void *, char *, int))) X(int, BIO_meth_set_write, (void *, int (*)(void *, const char *, int))) \
   X(int, BIO_meth_set_ctrl, (void *, long (*)(void *, int, long, void *))) X(void *, BIO_new, (const void *)) X(void, BIO_set_data, (void *, void *)) X(void *, BIO_get_data, (void *)) X(void, BIO_set_init, (void *, int)) \
@@ -181,6 +181,8 @@ static int64_t ct_tls_move(struct ct_tls *t, char *to, const char *from, int64_t
     if (ct_net_wait(t->fd, e == CT_WANT_READ ? POLLIN : POLLOUT, -1, 0) == CT_NOT_WANTED) return -2;
   }
 }
+/* Whether reading gives something without waiting for the other side: what was opened already, or the end. */
+static bool ct_tls_held(struct ct_tls *t) { pthread_mutex_lock(&t->lock); bool b = t->broken || ct_ssl.SSL_pending(t->ssl) > 0; pthread_mutex_unlock(&t->lock); return b; }
 /* Tells the other side that this was all. */
 static void ct_tls_end(struct ct_tls *t, int64_t until) {
   for (;;) {
@@ -287,7 +289,7 @@ static ct_text rt_address(int64_t id) {
 #endif
 
 /* A program that serves is asked to stop with the usual signals. The first one is a request, and the second one ends it. */
-#if defined(CT_USE_rt_watch) || defined(CT_USE_rt_accept)
+#if defined(CT_USE_rt_watch) || defined(CT_USE_rt_accept) || defined(CT_USE_rt_stopping) || defined(CT_USE_rt_next)
 #ifndef __wasm__
 static int ct_stop_pipe[2] = { -1, -1 }, ct_watching; static struct sigaction ct_before[2]; static const int ct_signals[2] = { SIGTERM, SIGINT };
 static void ct_asked_to_stop(int s) { int e = errno; (void)s; ssize_t n = write(ct_stop_pipe[1], "", 1); (void)n; errno = e; }
@@ -305,6 +307,16 @@ static bool rt_watch(bool start) {
   pthread_mutex_unlock(&ct_bell_lock);
 #endif
   return start;
+}
+#endif
+#ifdef CT_USE_rt_stopping
+/* Whether the program was asked to stop. Only looks, so that those who wait for calls see it as well. */
+static bool rt_stopping(void) {
+#ifdef __wasm__
+  return false;
+#else
+  struct pollfd p = { .fd = ct_stop_pipe[0], .events = POLLIN }; return p.fd >= 0 && poll(&p, 1, 0) > 0;
+#endif
 }
 #endif
 #ifdef CT_USE_rt_accept
@@ -352,6 +364,20 @@ static ct_text *ct_net_error(int64_t n) {
   return n == -2 ? ct_fail(CT_UNWANTED) : ct_os_fail(CT_T("the connection broke"));
 }
 #define CT_READ_TWICE CT_T("two tasks read from this connection at the same time")
+#endif
+#ifdef CT_USE_rt_next
+/* Waits until something comes in, or the other side ends. False if the program was asked to stop before that. If the time is up,
+   the one who reads says so. */
+static bool rt_next(int64_t id) {
+#ifdef __wasm__
+  (void)id; return true;
+#else
+  ct_sock *s = ct_sock_of(id); if (!s || s->len) return true; int fd = (int)(id % CT_SOCKS);
+  if (s->tls && ct_tls_held(s->tls)) return true;
+  struct pollfd p = { .fd = fd, .events = POLLIN }; if (poll(&p, 1, 0) > 0) return true;
+  return ct_net_wait(fd, POLLIN, ct_stop_pipe[0], 0) != CT_ALSO;
+#endif
+}
 #endif
 #ifdef CT_USE_rt_read
 /* What has come in, at most `most` bytes. Waits until there is something. Empty at the end. */
