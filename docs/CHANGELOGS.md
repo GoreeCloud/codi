@@ -1,6 +1,14 @@
 # Changelogs
 
-## Unreleased: 0.0.30, 2026-12-25
+## Unreleased: 0.0.31, 2026-12-25
+
+- `http.serve_calls` hands over a request before its body has come. `x.pieces` reads the body, and `x.stream` sends an answer, both bit by bit. So files larger than memory pass, and news reach a browser as they happen. `serve` works as before.
+- `q.open` and `q.open_sending` do the same for the one that asks. Together they pass requests and answers on to another server.
+- `net.stopping()` says that the program was asked to stop, for answers that have no end of their own. `c.read_some(most)` reads what is there, up to a limit, and `c.next()` waits for the other side to go on, or for the end of the program.
+- A program that is asked to stop no longer waits for connections that rest between two requests. Before, one of them could hold up the end for as long as `idle` says.
+- See [Bit by bit](HTTP.md#bit-by-bit).
+
+## 0.0.30, not released, 2026-12-25
 
 - The compiler shows all mistakes of a program at once, in every file, instead of the first one in each function. What only follows from another mistake is left out, and the same mistake in several lines is shown once.
 - Every message has a number, such as `C301`. `codi explain C301` says more about it, with an example of what is refused and what works. It needs no network. [Messages](MESSAGES.md) lists them all.
