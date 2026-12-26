@@ -1,0 +1,5 @@
+// expect: `list` can't be changed
+fn main() {
+    let list = [1]
+    list.push(2)
+}

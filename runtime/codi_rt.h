@@ -402,7 +402,7 @@ static ct_text ct_parse_float(ct_text t, double *out) {
   *out = v; return CT_T("");
 bad: { ct_text parts[3] = { CT_T("'"), t, CT_T("' is not a number") }; return ct_cat(3, parts); }
 }
-static int64_t ct_f2i(double v, int l) { if (!(v > -9.2233720368547758e18 && v < 9.2233720368547758e18)) ct_trap("Float does not fit in Int", l); return (int64_t)v; }
+static int64_t ct_f2i(double v, int l) { if (!(v >= -9223372036854775808.0 && v < 9223372036854775808.0)) ct_trap("Float does not fit in Int", l); return (int64_t)v; }
 #ifdef __wasm__
 static double ct_sqrt(double v) { return __builtin_sqrt(v); }
 static int64_t ct_clock(void) { return (int64_t)ct_host_clock(); }

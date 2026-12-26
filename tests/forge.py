@@ -314,7 +314,7 @@ class Numbers:
         if k == 'sqrt': a = v(x[1], m); return math.nan if a < 0 or a != a else math.sqrt(a)
         if k == 'int_of':
             a = v(x[1], m)
-            if not -2.0 ** 63 < a < 2.0 ** 63: raise Stop('Float does not fit in Int')
+            if not -2.0 ** 63 <= a < 2.0 ** 63: raise Stop('Float does not fit in Int')
             return int(a)
         ps, var, b, last, line = s.code[x[1]]; own = dict(zip([p for p, _, _ in ps], [v(y, m) for y in x[2]])); back = s.line
         if var: own[var] = m[x[3]]
@@ -408,7 +408,7 @@ def edges(d, r):
                 if isinstance(w := want(y, *z), str): return w
             return (a + 1) & int(float(b) * 4) if o == 'left' else 3 if o == 'right' else b + 1
         if o == 'at': return a + 5 if 0 <= a < 3 else 'index outside the list'
-        if o == 'int': x = float(a) * 2; return int(x) if -2.0 ** 63 < x < 2.0 ** 63 else 'Float does not fit in Int'
+        if o == 'int': x = float(a) * 2; return int(x) if -2.0 ** 63 <= x < 2.0 ** 63 else 'Float does not fit in Int'
         try: return m.two(o, a, b)
         except Stop as e: return str(e)
     def one(job):

@@ -1,0 +1,5 @@
+// expect: this function does not say what it returns
+fn main() uses io {
+    let work = fn(n: Int) = if n > 0 { "more" } else { return }
+    print(work(1))
+}

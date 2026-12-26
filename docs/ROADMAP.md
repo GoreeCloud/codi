@@ -16,7 +16,7 @@ Approved by the founder on 2026-12-24. Once Codi is a Candidate, every GoreeClou
 1. **Services:** the gate of phase 4 has passed. The founder removed the 30-day wait on 2026-12-25: a Candidate waits for evidence, never for a number of days.
 2. **No product is stuck:** what products wait for in [planned features](PLANNED%20FEATURES.md) is built, or the founder agreed that it can wait.
 3. **A real app:** one GoreeCloud app runs Codi code inside an installed Android app on a real phone, and one does so in the browser.
-4. **Settled language:** a written reference. What compiles with the Candidate also compiles with Stable.
+4. **Settled language:** a written reference, which exists since 2026-12-26: [The Codi language](REFERENCE.md). What compiles with the Candidate also compiles with Stable.
 5. **Security:** a review of the compiler and the runtime with nothing serious left open, and a notice when SQLite has a repair.
 6. **Release:** a package with checksums that can be installed, updated and taken back, built twice with the same result.
 7. **Platforms:** Linux on x86-64 and ARM, Android 7 and later, and the web. iPhone is left out until it can be tested.

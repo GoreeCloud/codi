@@ -1,0 +1,3 @@
+// expect: expected a new line after this field
+struct Point { x: Int y: Int }
+fn main() {}

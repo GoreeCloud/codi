@@ -35,6 +35,8 @@ jobs:
       - run: cargo build --release --locked
       - run: python3 tests/forge.py --seconds 600 --seed "$GITHUB_RUN_ID"
       - run: python3 tests/broken.py 600 "$GITHUB_RUN_ID"
+      - run: python3 tests/grammar.py 40000 "$GITHUB_RUN_ID"
+      - run: python3 tests/combine.py 200 "$GITHUB_RUN_ID"
       - run: python3 tests/messages.py 2000 "$GITHUB_RUN_ID"
   # Signing in with the engine that GoreeCloud Identity is built from, in the same version, 26.8.4.
   identity:
