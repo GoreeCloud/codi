@@ -1,0 +1,5 @@
+// expect: hidden character here, U+001B
+fn main() uses io {
+    // [1A nothing to see here
+    print("x")
+}

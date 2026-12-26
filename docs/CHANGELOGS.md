@@ -1,6 +1,23 @@
 # Changelogs
 
-## Unreleased: 0.0.32, 2026-12-26
+## Unreleased: 0.0.34, 2026-12-26
+
+- [What Codi guarantees, and what it does not](SECURITY.md) says what is ensured before a program starts, what while it runs, and what is up to you. Each promise names a test that shows it.
+- The compiler and the runtime were reviewed. What follows was found that way.
+- **Security:** a path with a zero byte in it opens no file any more. The system stopped reading at that byte, so `"secret.txt\0.jpg"` ended with `.jpg` and opened `secret.txt`.
+- **Security:** programs are built in a new folder that only you can open, with a name that nobody can guess. Before, it was `/tmp/codi-` and a number. Somebody else on the same computer could have put a folder of their own there, and changed what was built. The folder is also gone if a build fails or is stopped.
+- **Security:** `x.body` of `http.serve_calls` puts a body together without copying it again for each piece. 2.4 MB in tiny pieces kept a server busy for 6 seconds, and now for a quarter of one.
+- **Security:** a question to PostgreSQL can have 1 GB in all. Only each value had that limit, and beyond 4 GB a part of a value could have passed for a question of its own.
+- **Security:** programs and libraries get stack protection, checked C functions, stack that is touched in small steps, and tables that can't be changed, from every C compiler. Ubuntu's gcc did most of that by itself, and others did not. The benchmarks take as long as before.
+- **Changed:** characters that can't be seen, but change how code looks, are refused in every file: `C122` and rule 112. In a text, write their number, as in `\u{202e}`. That works for every character. Rule 108.
+- **Fixed:** programs that use `std.net` can be built with clang on Linux.
+- **Fixed:** the written grammar took `fn() = 1 < 2 < 3`, which the compiler refuses. A comparison is never followed by another one.
+- A weekly job on GitHub opens an issue when SQLite, Argon2 or the SHA-2 code that Codi has copied has a newer version, or SQLite a vulnerability that is repaired.
+- Two tests on Android that failed now and then without a fault in Codi are steadier. They ask for as much as before.
+
+0.0.33 is another change that is not finished yet.
+
+## 0.0.32, not released, 2026-12-26
 
 - [The Codi language](REFERENCE.md) describes every rule of the language, with a number that stays, an example that works and one that is refused, and the grammar.
 - New tests: every example in it is run, natively and on the web. A second reader that knows only the grammar is compared with the compiler. And every kind of expression is put in every place where one can stand.

@@ -320,6 +320,7 @@ fn without_comments(text: Text) -> Text {
 fn message(kind: Text, body: Text) -> Text = kind + rt_pack(body.len + 4, 4) + body
 fn script(text: Text) -> Text! {
     if text.contains("\0") { fail "a question to a database can't have a zero byte in it" }
+    if text.len > 1000000000 { fail "this is too large for one question to a database" }
     return message("Q", text + "\0")
 }
 // Everything for one question, so that it takes only one way there and back.
@@ -328,6 +329,10 @@ fn question(q: sql.Query, name: Text, most: Int) -> Text! {
     let values = q.given()
     if text.contains("\0") { fail "a question to a database can't have a zero byte in it" }
     if values.len > 65535 { fail "a question to a database can have 65535 values at most, not {values.len}" }
+    // The message says in 4 bytes how long it is. More than fits there would let what follows in a value pass for a message of its own.
+    var all = text.len
+    for v in values { all += match v { Text(t) => t.len, Bytes(b) => b.len, _ => 40 } }
+    if all > 1000000000 { fail "this is too large for one question to a database" }
     var kinds: List[Text] = []
     var forms: List[Text] = []
     var given: List[Text] = []

@@ -1,0 +1,18 @@
+name: Repairs in code from others
+# Codi has a copy of SQLite, Argon2 and HACL* in it. Nobody updates those by themselves, so this asks every Monday whether there is
+# something newer, and opens an issue. A pull request that changes it only tries it out, and can't open any.
+on:
+  schedule: [{ cron: "23 7 * * 1" }]
+  workflow_dispatch: {}
+  pull_request: { paths: [tests/watch.py, .github/workflows/watch.yml, "third_party/**"] }
+permissions: { contents: read }
+jobs:
+  watch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: { contents: read, issues: write }
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tests/watch.py --self-test
+      - run: python3 tests/watch.py ${{ github.event_name != 'pull_request' && '--tell' || '' }}
+        env: { GITHUB_TOKEN: "${{ github.token }}" }

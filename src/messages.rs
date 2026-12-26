@@ -43,7 +43,8 @@ fn put(mods: &[Module], e: &Error, kind: &str, all: &[Entry<'static>], also: &[u
         if kind == "error" { j.0.push(o) } else { j.1.push(o) } return;
     }
     eprintln!("{kind} {n}: {}\n  --> {file}:{l}:{c}", e.msg);
-    if let Some(t) = line { let pad: String = t.chars().take(c - 1).map(|x| if x == '\t' { '\t' } else { ' ' }).collect(); eprintln!("{l:4} | {t}\n     | {pad}^"); }
+    // What can't be seen is shown as a box, so that a line looks as the compiler reads it.
+    if let Some(t) = line { let t: String = t.chars().map(|c| if crate::lexer::hidden(c) { '\u{fffd}' } else { c }).collect(); let pad: String = t.chars().take(c - 1).map(|x| if x == '\t' { '\t' } else { ' ' }).collect(); eprintln!("{l:4} | {t}\n     | {pad}^"); }
     if let Some(h) = &e.hint { eprintln!("     = help: {h}"); }
     if !also.is_empty() { let (some, more) = also.split_at(also.len().min(8)); eprintln!("     = also in line {}{}", some.iter().map(|l| l.to_string()).collect::<Vec<_>>().join(", "), if more.is_empty() { String::new() } else { format!(" and {} more", more.len()) }); }
     eprintln!();

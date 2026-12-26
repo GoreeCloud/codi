@@ -15,6 +15,10 @@
 #ifndef MSG_NOSIGNAL
 #define MSG_NOSIGNAL 0
 #endif
+/* The C library only names this one for programs that ask for all of its extensions. Without a name, new compilers refuse it. */
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(_GNU_SOURCE)
+extern int accept4(int fd, struct sockaddr *who, socklen_t *size, int flags);
+#endif
 #define CT_SOCKS 16384
 #define CT_PIECE 65536
 /* `below`: the one that this task opened before, plus one. `busy`: who is reading (1) and sending (2) at the moment. */
@@ -496,6 +500,7 @@ static ty_FN rt_protect(int64_t id, ct_text host, int64_t port, ty_LT trust) {
   ct_sock *s = ct_sock_of(id); if (!s) { r.e = ct_fail(CT_CLOSED); return r; } if ((r.e = ct_ssl_ready())) return r;
   /* What came in before the encryption could be from anybody, and must not be taken for something that came through it. */
   if (s->tls || s->len) { r.e = ct_fail(CT_T("this connection can't be encrypted any more")); return r; }
+  if (host.len < 1 || host.len > 255 || memchr(host.p, 0, (size_t)host.len)) { r.e = ct_say_net("no safe connection to ", host, port, "its name can't be checked"); return r; }
   char name[256]; unsigned char address[16]; int64_t n = host.len; memcpy(name, host.p, (size_t)n); if (n > 1 && name[n - 1] == '.') n--; name[n] = 0;
   bool number = inet_pton(AF_INET, name, address) == 1 || inet_pton(AF_INET6, name, address) == 1;
 #ifdef CT_JAVA_TLS

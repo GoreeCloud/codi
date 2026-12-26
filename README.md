@@ -78,6 +78,7 @@ Tested: Linux on x86-64 and 64-bit ARM, and WebAssembly under Node.js 22 and in 
 - `use std.sealing` locks data with a key before it is stored, and notices every change. See [Locking data](docs/SEALING.md).
 - `use std.files` looks at files and folders, hashes them, and replaces them in one step. `use std.time` and `use std.hash` are there too. See [Building a service](docs/SERVICES.md). `use std.json` reads and writes JSON.
 - The compiler shows all mistakes of a program at once. Each message has a number, and `codi explain C301` says more, without a network. See [Messages](docs/MESSAGES.md).
+- What is ensured, by what, and what is up to you is on one page, and each promise names its test. See [What Codi guarantees](docs/SECURITY.md).
 - All rules of the language are written down, each with an example of what works and what is refused. See [The Codi language](docs/REFERENCE.md).
 - Every change is tried with new random programs, in every build. See [Codi Forge](docs/FORGE.md).
 - `codi format` gives all code one layout. It never changes what a program does.
