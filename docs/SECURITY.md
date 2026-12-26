@@ -35,6 +35,7 @@ Codi is a stage-0 compiler that has not been released. Its author has reviewed i
 | Calls that go too deep end the program, and never reach other data. | The system stops the program. The stack is touched in small steps on the way, so the guard behind it can't be jumped over. On the web, the browser stops it. | [security.py](../tests/security.py) `too deep` |
 | A path with a zero byte in it opens no file. Otherwise `"secret.txt\0.jpg"` would look like a picture and open something else. | It counts as a file that does not exist. | [security.py](../tests/security.py) `zero byte` |
 | `std.net` and `std.http` connect with encryption, to whoever proves the name that was asked for. | OpenSSL 3, or Android's own. Without encryption only if the code says `plain`. | [tls.py](../tests/tls.py) `CERTIFICATES`, [safety.py](../tests/safety.py) `CERTIFICATES` |
+| With `outside_only`, a name that somebody else typed can't lead to this computer or a private network. | The addresses are checked after the name was looked up, and just those are called. | [net.py](../tests/net.py) `outside` |
 | A request that can be read in two ways is refused, and so is one that leads out of a folder or comes from another website. | `std.http` | [web.py](../tests/web.py) `BAD` |
 | Somebody who sends little, slowly or in tiny pieces can't keep a server busy for long. | Limits on time and size. What they cost grows with what they send, and not faster. | [streams.py](../tests/streams.py) `cut off`, [security.py](../tests/security.py) `tiny pieces` |
 | Nobody can guess what `std.random` gives. | Random values from the system or the browser. | [secure.py](../tests/secure.py) `random` |
@@ -56,6 +57,7 @@ The runtime below every program is about 2,600 lines of C. That is the only part
 
 - **`uses` is no sandbox.** It shows what the code of a program can do, and the compiler holds everybody to it. It does not lock in a program that is already built, and `uses fs.read` covers every file that the user may read, not a folder. For that, use what the system has, such as systemd's `ProtectSystem` or a container.
 - **A path from somebody else is still a path.** `..` and links lead elsewhere. `std.http` refuses `..` in an address. Everything else you have to check, and `files.info` can look at a link without following it.
+- **A name from somebody else can lead into your own network.** Call it with `outside_only`, see [Networking](NETWORKING.md#names-that-somebody-else-typed).
 - **Text from somebody else in a web page** has to go through `http.escape`.
 - **`plain`** switches encryption off, and `"*"` in `names` or `guests` switches off a protection of the web server.
 - **`expose`** opens a secret. After that it is an ordinary text, and can end up in a log.

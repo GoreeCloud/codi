@@ -30,7 +30,7 @@ pub fn open[T](to: Server, work: fn(Database) -> T!) -> T! uses net.connect {
     if to.plain and to.trust.len > 0 { fail "a connection without encryption has no certificates to trust" }
     for t in [to.host, to.database, to.user] { if t == "" or t.contains("\0") { fail "the name of a server, a database or a user is empty, or has a zero byte in it" } }
     // The first connection is made now, so that a wrong password is noticed at the start.
-    let line = try ready_line(to, fn() = rt_connect(to.host, to.port))
+    let line = try ready_line(to, fn() = rt_connect(to.host, to.port, false))
     let stock = rt_stock_new(to.most) catch why {
         let closed = rt_close(line, false)
         fail why
@@ -168,7 +168,7 @@ fn worth_a_try(code: Text) -> Bool = code == "40001" or code == "40P01"
 fn Database.taken(db: Database) -> Int! {
     let place = try rt_stock_take(db.stock, db.to.wait)
     if rt_place_line(place) == 0 {
-        let line = ready_line(db.to, fn() = rt_dial(db.to.host, db.to.port)) catch why {
+        let line = ready_line(db.to, fn() = rt_dial(db.to.host, db.to.port, false)) catch why {
             let given = rt_place_give(place, false)
             fail why
         }

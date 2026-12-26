@@ -57,6 +57,33 @@ def orders(R):
         elif k < .9: n = [R.randrange(-10**6, 10**6) for _ in range(R.randrange(12))]; say += b' '.join([b'sum'] + [b'%d' % x for x in n]) + end; want += b'%d\n' % sum(n)
         else: n = R.randrange(60); say += b'large %d' % n + end; want += b'0123456789' * 1000 * n
     return say, want
+def outside(t):
+    """Which addresses a program may not call that takes names from others. No address on the internet is called here."""
+    import ipaddress
+    program = t / 'outside'; r = run(CODI, 'build', 'tests/net/outside.codi', '-o', program); ok(r.returncode == 0, 'outside.codi builds', r.stderr)
+    # The lists of IANA, and tunnels and groups, which lead somewhere else than they seem to.
+    four = [ipaddress.ip_network(x) for x in '0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.0.0.0/24 192.0.2.0/24 192.88.99.0/24 192.168.0.0/16 198.18.0.0/15 198.51.100.0/24 203.0.113.0/24 224.0.0.0/4 240.0.0.0/4'.split()]
+    six = [ipaddress.ip_network(x) for x in '2001::/23 2001:db8::/32 2002::/16 3fff::/20'.split()]; wide = ipaddress.ip_network('2000::/3'); R = random.Random(7)
+    def right(a):
+        if a.version == 4: return not any(a in n for n in four)
+        inner = a.packed[12:] if a in ipaddress.ip_network('::ffff:0:0/96') or a in ipaddress.ip_network('64:ff9b::/96') else None
+        return right(ipaddress.IPv4Address(inner)) if inner else a in wide and not any(a in n for n in six)
+    all4 = [ipaddress.IPv4Address(x) for n in four for x in (int(n[0]) - 1, int(n[0]), int(n[-1]), int(n[-1]) + 1) if 0 <= x < 1 << 32] + [ipaddress.IPv4Address(R.getrandbits(32)) for _ in range(20000)]
+    all6 = [ipaddress.IPv6Address(x) for n in [*six, wide, *map(ipaddress.ip_network, ('::1/128', 'fc00::/7', 'fe80::/10', 'ff00::/8', '64:ff9b:1::/48', '100::/64'))] for x in (int(n[0]) - 1, int(n[0]), int(n[-1]), int(n[-1]) + 1) if 0 <= x < 1 << 128]
+    all6 += [ipaddress.IPv6Address(x) for x in [R.getrandbits(128) for _ in range(2000)] + [1 << 125 | R.getrandbits(125) for _ in range(5000)]] + [ipaddress.IPv6Address(p + a.packed) for p in (bytes(10) + b'\xff\xff', b'\0\x64\xff\x9b' + bytes(8)) for a in all4[:3000]]
+    everyone = all4 + all6; r = run(program, 'ask', input='\n'.join(map(str, everyone)).encode()); got = r.stdout.decode().split(); wrong = [(str(a), g) for a, g in zip(everyone, got) if (g == 'true') != right(a)]
+    ok(len(got) == len(everyone) and not wrong and 'true' in got and 'false' in got, f'{len(everyone)} addresses, each inside or outside as it should be', (len(got), wrong[:10], r.stderr))
+    odd = ['', 'example.com', 'localhost', '127.1', '2130706433', '0x7f.0.0.1', '9.9.9.9 ', ' 9.9.9.9', '9.9.9.9:53', '[2600::1]', 'fe80::1%lo', '2600::1%lo', '9.9.9.9/8', '09.9.9.9.9', '9' * 100]; r = run(program, 'ask', input='\n'.join(odd).encode()); ok(r.stdout.decode().split() == ['false'] * len(odd), 'what is not a plain address is not outside', list(zip(odd, r.stdout.decode().split())))
+    # A computer that listens here is found without the rule, and not with it. It must not even notice.
+    l = socket.create_server(('127.0.0.1', 0)); l.settimeout(1); port = str(l.getsockname()[1])
+    for host in ('127.0.0.1', 'localhost', '127.1', '0', '0.0.0.0', '::ffff:127.0.0.1', '::1', '169.254.169.254', '10.0.0.1'):
+        r = run(program, 'call', host, port); ok(r.returncode == 1 and b'private network' in r.stderr, f'{host} is not called', r.stderr)
+    try: l.accept(); came = True
+    except TimeoutError: came = False
+    ok(not came, 'and nothing arrives there'); r = run(program, 'call-any', '127.0.0.1', port); ok(r.returncode == 0, 'without the rule it is called', r.stderr); l.accept()[0].close()
+    # One that never says hello, and one that lets us in at once and only then is slow.
+    start = time.monotonic(); r = run(program, 'slow', '127.0.0.1', port); took = time.monotonic() - start; ok(r.returncode == 1 and b'it took longer than 300 ms' in r.stderr and .2 < took < 10, 'nobody has to wait for a computer that never says hello', (took, r.stderr)); c, _ = l.accept(); c.settimeout(5); ok(everything(c) is not None, 'and the connection is closed'); c.close()
+    p = subprocess.Popen([program, 'stay', '127.0.0.1', port], stdout=subprocess.PIPE, stderr=subprocess.PIPE); c, _ = l.accept(); time.sleep(1); c.sendall(b'late'); c.close(); ok(p.communicate(timeout=20)[0] == b'got late\n', 'the limit ends with the greeting'); l.close()
 def together(jobs, at_once=64):
     """Runs functions in threads, and gives what went wrong in them."""
     wrong = []; todo = iter(list(enumerate(jobs))); lock = threading.Lock()
@@ -184,6 +211,7 @@ if __name__ == '__main__':
         ok(ask(lambda c: time.sleep(3), 'all', 100) == 'error: this took longer than 100 ms', 'a silent server is given up'); got = ask(lambda c: time.sleep(3), 'send', 300); ok(got == 'error: this took longer than 300 ms', 'and one that does not listen', got)
         ok(ask(lambda c: None, 'address') == '127.0.0.1', 'says who it talks to'); got = ask(lambda c: c.sendall(b'named'), 'all', host='localhost'); ok(got == 'named', 'finds a computer by name, whichever address works', got)
         if six: ok(ask(lambda c: c.sendall(b'six'), 'all', host='::1', family=socket.AF_INET6) == 'six', 'calls an IPv6 address')
+        outside(t)
         got = said('no-such-computer.invalid', '1', 'all', '30000'); ok(got.startswith("error: can't reach no-such-computer.invalid, port 1: "), 'a name that does not exist', got)
         # A full queue: the system does not answer at all, as with a computer that is switched off.
         l = socket.socket(); l.bind(('127.0.0.1', 0)); l.listen(0); full = [socket.socket() for _ in range(4)]; [(x.setblocking(False), x.connect_ex(l.getsockname())) for x in full]; time.sleep(.1); start = time.monotonic(); got = said('127.0.0.1', l.getsockname()[1], 'all', 200)

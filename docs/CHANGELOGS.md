@@ -15,9 +15,12 @@
 - A weekly job on GitHub opens an issue when SQLite, Argon2 or the SHA-2 code that Codi has copied has a newer version, or SQLite a vulnerability that is repaired.
 - Two tests on Android that failed now and then without a fault in Codi are steadier. They ask for as much as before.
 
-0.0.33 is another change that is not finished yet.
+## Unreleased: 0.0.33, 2026-12-26
 
-## 0.0.32, not released, 2026-12-26
+- `net.to(host, port).outside_only()` refuses to call this computer and private networks, whatever a name leads to. It is for names that somebody else typed. `net.is_outside(address)` answers the same question for one address. See [Names that somebody else typed](NETWORKING.md#names-that-somebody-else-typed).
+- The field `limit` of a target says how long it may take until a connection is there and encrypted. The time that is spent with the connection afterwards doesn't count.
+
+## Unreleased: 0.0.32, 2026-12-26
 
 - [The Codi language](REFERENCE.md) describes every rule of the language, with a number that stays, an example that works and one that is refused, and the grammar.
 - New tests: every example in it is run, natively and on the web. A second reader that knows only the grammar is compared with the compiler. And every kind of expression is put in every place where one can stand.
