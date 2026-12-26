@@ -57,7 +57,7 @@ def trouble(top, f, compilers):
         for a in (['check', top], ['format', '--check', f], ['permissions', top]):
             p = run(CODI, *map(str, a)); e = p.stderr.decode(errors='replace')
             if a[0] == 'check': valid = p.returncode == 0
-            if p.returncode not in (0, 1, 2) or 'internal error' in e or 'panicked' in e or p.returncode and not e and a[0] != 'format': return f'{a[0]} ended with {p.returncode}: {e[-300:]}', valid
+            if p.returncode not in (0, 1, 2) or 'internal error' in e or 'panicked' in e or 'C000' in e or 'C999' in e or p.returncode and not e and a[0] != 'format': return f'{a[0]} ended with {p.returncode}: {e[-300:]}', valid
         c = run(CODI, 'emit-c', str(top), '--tests') if valid and compilers else None
         if c and c.returncode == 0:
             inc = ['-I', str(ROOT / 'third_party/hacl'), '-I', str(ROOT / 'third_party/hacl/include')] if b'Hacl_' in c.stdout else []

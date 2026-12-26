@@ -1,6 +1,18 @@
 # Changelogs
 
-## Unreleased: 0.0.28, 2026-12-25
+## Unreleased: 0.0.30, 2026-12-25
+
+- The compiler shows all mistakes of a program at once, in every file, instead of the first one in each function. What only follows from another mistake is left out, and the same mistake in several lines is shown once.
+- Every message has a number, such as `C301`. `codi explain C301` says more about it, with an example of what is refused and what works. It needs no network. [Messages](MESSAGES.md) lists them all.
+- `codi check file --json` gives the messages to editors and other programs.
+- For a name that does not exist, the compiler suggests a similar one. For a bracket that is still open, it names the line where it was opened.
+- **Changed:** messages start with `error C301:` and `warning C951:` instead of `error:` and `warning:`.
+- **Fixed:** a struct that contains itself was only refused if no other type had used it before. Otherwise the C compiler stopped.
+- **Fixed:** a mistake in the type of a field is shown at that field, and not at the start of the struct. A value that is missing at the end of a line is no longer looked for in the next one.
+
+0.0.27 and 0.0.29 are other changes that are not finished yet.
+
+## 0.0.28, not released, 2026-12-25
 
 - **Fixed:** programs with more than about 250 operators, `else if` or calls in a row did not build for the web, for Android or with clang. The compiler said it was fine, and then the C compiler stopped.
 - **Fixed:** decimal numbers could differ between a computer, a phone and a browser. `0.1 * 10.0 - 1.0` was `0.0` on one and `5.551115123125783e-17` on another, because some of them round `a * b + c` only once. Every step is now rounded, everywhere.
@@ -9,8 +21,6 @@
 - **Faster:** a table of 5,000 texts is built in 0.1 seconds instead of 9 with gcc and 45 with clang.
 - **Changed:** over 500 calls, fields and indexes in a row are refused with a message, and so are more than 200 `not` or `?` in a row.
 - New: [Codi Forge](FORGE.md) gives the compiler random programs at every change, builds each one in several ways, and makes a fault that it finds small.
-
-0.0.27 is another change that is not finished yet.
 
 ## 0.0.26, not released, 2026-12-25
 

@@ -2,6 +2,6 @@
 
 - Run `cargo build --release && tests/run.sh` before every commit. All checks must pass.
 - A new language rule needs a passing test in `tests/language.codi` and a rejected program in `tests/fail/`.
-- Error messages say what is wrong in plain words, then how to fix it.
+- Error messages say what is wrong in plain words, then how to fix it. Each has a number in `docs/MESSAGES.md`, with an example of what is refused and what works. A number is never used again for something else.
 - Do not add dependencies without recording license and reason in the pull request.
 - Never describe a planned feature as implemented. Update `docs/` in the same pull request.

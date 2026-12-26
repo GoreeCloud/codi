@@ -1,13 +1,23 @@
 use crate::ast::*;
 use crate::lexer::*;
 
-pub struct Parser<'a> { t: Vec<(Tok, Pos)>, i: usize, src: &'a [&'a str], depth: usize }
+pub struct Parser<'a> { t: Vec<(Tok, Pos)>, i: usize, src: &'a [&'a str], depth: usize, /** Mistakes after which it went on. */ errs: Vec<Error>, broken: Vec<String> }
 
-pub fn parse(src: &str, file: usize) -> Res<Program> {
-    let lines: Vec<&str> = src.lines().collect();
-    let mut p = Parser { t: lex(src, Pos { file, line: 1, col: 1 })?, i: 0, src: &lines, depth: 0 };
-    p.program()
+/// A program, or the first mistake in its layout.
+pub fn parse(src: &str, file: usize) -> Res<Program> { let (p, mut e) = parse_all(src, file); if e.is_empty() { Ok(p) } else { Err(e.remove(0)) } }
+/// What could be read of a program, and every mistake in its layout.
+pub fn parse_all(src: &str, file: usize) -> (Program, Vec<Error>) {
+    let lines: Vec<&str> = src.lines().collect(); let (t, errs) = lex_all(src, Pos { file, line: 1, col: 1 });
+    let mut p = Parser { t, i: 0, src: &lines, depth: 0, errs, broken: vec![] };
+    let mut g = p.program(); g.broken = p.broken; let mut e = p.errs;
+    // One mistake in the layout makes the rest of its line look wrong too. What was noticed first says most: brackets before the rest.
+    let mut lines = std::collections::BTreeSet::new(); e.retain(|e| lines.insert(e.pos.line)); e.sort_by_key(|e| (e.pos.line, e.pos.col)); (g, e)
 }
+
+/// So many levels fit inside one another.
+const DEEPEST: usize = 200;
+/// So many mistakes in the layout of one file are looked for.
+const MOST: usize = 200;
 
 fn upper(s: &str) -> bool { s.starts_with(|c: char| c.is_ascii_uppercase()) }
 
@@ -20,7 +30,7 @@ impl<'a> Parser<'a> {
     fn show(&self) -> String {
         match self.peek() { Tok::Nl => "the end of the line".into(), Tok::Eof => "the end of the file".into(), Tok::Sym(s) => format!("`{s}`"), Tok::Id(s) => format!("`{s}`"), Tok::Int(v) => format!("`{v}`"), Tok::Float(v) => format!("`{v}`"), Tok::Str(_) => "text".into() }
     }
-    fn want(&mut self, s: &str, why: &str) -> Res<()> { if self.eat(s) { Ok(()) } else { err(self.pos(), format!("expected `{s}` {why}, found {}", self.show())) } }
+    fn want(&mut self, s: &str, why: &str) -> Res<()> { if self.eat(s) { Ok(()) } else if s == "{" && self.is("=") { hint(self.pos(), format!("expected `{s}` {why}, found `=`"), "to compare, write `==`") } else { err(self.pos(), format!("expected `{s}` {why}, found {}", self.show())) } }
     fn nl(&mut self) { while matches!(self.peek(), Tok::Nl) || self.is(";") { self.next(); } }
     fn ident(&mut self, what: &str) -> Res<String> {
         match self.peek().clone() {
@@ -35,16 +45,54 @@ impl<'a> Parser<'a> {
         Ok(s)
     }
 
-    fn program(&mut self) -> Res<Program> {
-        let mut g = Program::default();
+    // ---- after a mistake ----
+    fn report(&mut self, e: Error) { if self.errs.len() < MOST { self.errs.push(e); } }
+    /// Goes to the end of what starts at `from`: the end of its line, `,` if that ends it too, or the bracket that closes what it stands in.
+    fn skip(&mut self, from: usize, comma: bool) {
+        let (bad, mut k, mut d) = (self.i, from, 0usize);
+        while k + 1 < self.t.len() {
+            match &self.t[k].0 { Tok::Sym("(" | "[" | "{") => d += 1, Tok::Sym(")" | "]" | "}") if d == 0 => break, Tok::Sym(")" | "]" | "}") => d -= 1, Tok::Nl | Tok::Sym(";") if d == 0 && k >= bad => break, Tok::Sym(",") if comma && d == 0 && k >= bad => break, _ => {} }
+            k += 1;
+        }
+        self.i = k;
+    }
+    /// The blocks that belong to what starts at `from`, after a mistake in front of the first one: `if a = b { ... } else { ... }`.
+    fn blocks(&mut self, from: usize) -> Vec<Vec<Stmt>> {
+        let mut all = vec![]; let bad = self.i; let mut k = from; let mut d = 0usize;
+        while k + 1 < self.t.len() {
+            match &self.t[k].0 {
+                Tok::Sym("{") if d == 0 && k >= bad => { self.i = k; if self.depth >= DEEPEST { break; } if let Ok(b) = self.block() { all.push(b); } k = self.i; let mut n = k; while matches!(self.t[n].0, Tok::Nl) { n += 1; } if matches!(&self.t[n].0, Tok::Id(s) if s == "else") { k = n + 1; } continue; }
+                Tok::Sym("(" | "[" | "{") => d += 1, Tok::Sym(")" | "]" | "}") if d == 0 => break, Tok::Sym(")" | "]" | "}") => d -= 1, Tok::Nl | Tok::Sym(";") if d == 0 && k >= bad => break, _ => {}
+            }
+            k += 1;
+        }
+        self.i = k; all
+    }
+
+    fn program(&mut self) -> Program {
+        let mut g = Program::default(); let mut astray = false;
         loop {
-            self.nl();
+            self.nl(); if matches!(self.peek(), Tok::Eof) { return g; }
+            let (from, depth) = (self.i, self.depth);
+            let Err(e) = self.declaration(&mut g) else { astray = false; continue };
+            // When a body ends too early, every line after it would stand outside. Hearing of the first one is enough.
+            let stray = e.msg.starts_with("expected a declaration"); if !(stray && astray) { self.report(e); } astray = stray; self.depth = depth;
+            // Whoever uses what this would have declared is not to blame.
+            let mut k = from; let mut code = false; while matches!(&self.t[k].0, Tok::Id(s) if ["pub", "export", "fn", "struct", "enum", "interface", "const", "let", "var", "use"].contains(&s.as_str())) { code |= self.t[k].0 == Tok::Id("fn".into()); k += 1; } code |= self.t[k].0 == Tok::Id("test".into());
+            while let Tok::Id(n) = &self.t[k].0 { self.broken.push(n.clone()); if !matches!(self.t[k + 1].0, Tok::Sym(".")) { break; } k += 2; }
+            let end = self.i.max(from); if code { self.blocks(from); } if self.i <= end { self.i = end; self.skip(from, false); }
+            // A bracket that closes nothing here would be met again and again.
+            if self.i == from || !matches!(self.peek(), Tok::Nl | Tok::Eof) { self.next(); }
+        }
+    }
+    /// One declaration. It is kept as soon as it is complete, also if something follows it that does not belong there.
+    fn declaration(&mut self, g: &mut Program) -> Res<()> {
+        {
             let pos = self.pos();
-            if matches!(self.peek(), Tok::Eof) { return Ok(g); }
             if self.eat("use") {
                 let mut path = vec![self.lower_ident("a module name")?];
                 while self.eat(".") { path.push(self.lower_ident("a module name")?); }
-                g.uses.push((path, pos)); self.end_line()?; continue;
+                g.uses.push((path, pos)); return self.end_line();
             }
             let exported = matches!((self.peek(), self.t.get(self.i + 1)), (Tok::Id(s), Some((Tok::Id(f), _))) if s == "export" && f == "fn"); if exported { self.next(); }
             let public = exported || self.eat("pub");
@@ -78,29 +126,32 @@ impl<'a> Parser<'a> {
             } else if self.eat("struct") {
                 let name = self.type_name()?; let generics = self.generics()?; let promises = self.promises()?;
                 self.want("{", "to open the struct")?;
-                let mut f = vec![];
+                let (mut f, mut places) = (vec![], vec![]);
                 loop {
                     self.nl(); if self.eat("}") { break; }
                     let public = self.eat("pub");
-                    let n = self.lower_ident("a field name")?; self.want(":", "and a type after the field name")?;
-                    f.push(Field { name: n, ty: self.ty()?, public });
+                    let (from, depth) = (self.i, self.depth); let r = (|| { let n = self.lower_ident("a field name")?; self.want(":", "and a type after the field name")?; Ok(Field { name: n, ty: self.ty()?, public }) })();
+                    match r { Ok(x) => { places.push(self.t[from].1); f.push(x) } Err(e) => { self.report(e); self.depth = depth; self.broken.push(name.clone()); self.skip(from, true); } }
                     self.eat(",");
                 }
-                g.types.push(TypeDef { name, pos, generics, promises, shape: Shape::Struct(f), public });
+                if !self.broken.contains(&name) { g.types.push(TypeDef { name, pos, generics, promises, places, shape: Shape::Struct(f), public }); }
             } else if self.eat("enum") {
                 let name = self.type_name()?; let generics = self.generics()?; let promises = self.promises()?;
                 self.want("{", "to open the enum")?;
-                let mut v = vec![];
+                let (mut v, mut places) = (vec![], vec![]);
                 loop {
                     self.nl(); if self.eat("}") { break; }
-                    let n = self.type_name()?;
-                    let mut tys = vec![];
-                    if self.eat("(") { while !self.is(")") { tys.push(self.ty()?); if !self.eat(",") { break; } } self.want(")", "to close the variant")?; }
-                    v.push((n, tys));
+                    let (from, depth) = (self.i, self.depth);
+                    let r = (|| {
+                        let n = self.type_name()?; let mut tys = vec![];
+                        if self.eat("(") { while !self.is(")") { tys.push(self.ty()?); if !self.eat(",") { break; } } self.want(")", "to close the variant")?; }
+                        Ok((n, tys))
+                    })();
+                    match r { Ok(x) => { places.push(self.t[from].1); v.push(x) } Err(e) => { self.report(e); self.depth = depth; self.broken.push(name.clone()); self.skip(from, true); } }
                     self.eat(",");
                 }
-                if v.is_empty() { return err(pos, format!("enum `{name}` has no variants")); }
-                g.types.push(TypeDef { name, pos, generics, promises, shape: Shape::Enum(v), public });
+                if v.is_empty() && !self.broken.contains(&name) { return err(pos, format!("enum `{name}` has no variants")); }
+                if !self.broken.contains(&name) { g.types.push(TypeDef { name, pos, generics, promises, places, shape: Shape::Enum(v), public }); }
             } else if matches!((self.peek(), self.t.get(self.i + 1)), (Tok::Id(s), Some((Tok::Id(_), _))) if s == "interface") {
                 self.next(); let name = self.type_name()?; if self.is("[") { return hint(self.pos(), "an interface can't have type parameters yet", "write the real types in its functions"); }
                 self.want("{", "to open the interface")?; let mut funcs = vec![];
@@ -113,7 +164,7 @@ impl<'a> Parser<'a> {
             } else {
                 return hint(pos, format!("expected a declaration, found {}", self.show()), "top-level code starts with use, pub, export, fn, struct, enum, interface, const or test");
             }
-            self.end_line()?;
+            self.end_line()
         }
     }
     /// `: Shape + Show` after the name of a type.
@@ -215,15 +266,21 @@ impl<'a> Parser<'a> {
         self.deeper()?; let r = self.block_in(); self.depth -= 1; r
     }
     /// The parser, the checker and the C compiler all go one level down for each of these, so there is an end to it.
-    fn deeper(&mut self) -> Res<()> { self.depth += 1; if self.depth > 200 { hint(self.pos(), "this code is nested too deeply (over 200 levels)", "move the inner parts into functions") } else { Ok(()) } }
+    fn deeper(&mut self) -> Res<()> { self.depth += 1; if self.depth > DEEPEST { hint(self.pos(), "this code is nested too deeply (over 200 levels)", "move the inner parts into functions") } else { Ok(()) } }
     fn block_in(&mut self) -> Res<Vec<Stmt>> {
         self.want("{", "to open a block")?;
         let mut v = vec![];
         loop {
             self.nl();
             if self.eat("}") { return Ok(v); }
-            v.push(self.stmt()?);
-            if !self.is("}") && !self.is(";") && !matches!(self.peek(), Tok::Nl) { return err(self.pos(), format!("expected a new line, found {}", self.show())); }
+            let (pos, from, depth) = (self.pos(), self.i, self.depth);
+            let r = match self.stmt() { Ok(s) => { v.push(s); if self.is("}") || self.is(";") || matches!(self.peek(), Tok::Nl) { Ok(()) } else { err(self.pos(), format!("expected a new line, found {}", self.show())) } } Err(e) => Err(e) };
+            let Err(e) = r else { continue }; self.report(e); self.depth = depth;
+            let from = from.min(self.t.len() - 1); let name = |k: usize| if let Some((Tok::Id(n), _)) = self.t.get(k) { vec![n.clone()] } else { vec![] };
+            let (names, inner) = match &self.t[from].0 { Tok::Id(s) if s == "let" || s == "var" || s == "fn" => (name(from + 1), false), Tok::Id(s) if s == "for" => (name(from + 1), true), Tok::Id(s) => (vec![], s == "if" || s == "while"), _ => (vec![], false) };
+            let blocks = if inner { self.blocks(from) } else { self.skip(from, false); vec![] };
+            v.push(Stmt { pos, kind: StmtKind::Bad(names, blocks) });
+            if self.i == from { self.next(); }
         }
     }
     fn stmt(&mut self) -> Res<Stmt> {
@@ -336,8 +393,8 @@ impl<'a> Parser<'a> {
                 for p in parts { v.push(match p {
                     StrPart::Lit(s) => Part::Lit(s),
                     StrPart::Code(s, at) => {
-                        let mut q = Parser { t: lex(&s, at)?, i: 0, src: self.src, depth: self.depth };
-                        let e = q.expr()?; q.nl();
+                        let (t, errs) = lex_all(&s, at); let mut q = Parser { t, i: 0, src: self.src, depth: self.depth, errs, broken: vec![] };
+                        let e = q.expr(); self.errs.append(&mut q.errs); let e = e?; q.nl();
                         if !matches!(q.peek(), Tok::Eof) { return err(q.pos(), format!("unexpected {} inside `{{ }}`", q.show())); }
                         Part::Expr(e)
                     }
@@ -371,7 +428,8 @@ impl<'a> Parser<'a> {
                     let mut arms = vec![];
                     loop {
                         self.nl(); if self.eat("}") { break; }
-                        let p = self.pos();
+                        let (p, from, depth) = (self.pos(), self.i, self.depth);
+                        let r = (|| {
                         let pat = match self.next() {
                             Tok::Int(v) => Pattern::Int(v), Tok::Id(s) if s == "true" => Pattern::Bool(true), Tok::Id(s) if s == "false" => Pattern::Bool(false),
                             Tok::Sym("-") => match self.next() { Tok::Int(v) => Pattern::Int(-v), _ => return err(p, "expected a number after `-`") },
@@ -384,11 +442,18 @@ impl<'a> Parser<'a> {
                         let body = if self.is("{") { self.block()? } else { vec![self.stmt()?] };
                         arms.push((pat, p, body));
                         if !self.eat(",") && !self.is("}") && !matches!(self.peek(), Tok::Nl) { return err(self.pos(), format!("expected a new line after this arm, found {}", self.show())); }
+                        Ok(())
+                        })();
+                        let Err(e) = r else { continue }; self.report(e); self.depth = depth;
+                        // What the arm does is looked at if it can be found.
+                        let mut names = vec![]; let mut k = from; while k + 1 < self.t.len() && !matches!(self.t[k].0, Tok::Sym("=>") | Tok::Nl) { if let Tok::Id(n) = &self.t[k].0 { if !upper(n) { names.push(n.clone()); } } k += 1; }
+                        let body = if k > self.i && matches!((&self.t[k].0, self.t.get(k + 1)), (Tok::Sym("=>"), Some((Tok::Sym("{"), _)))) { self.i = k + 1; self.block().unwrap_or_default() } else { self.skip(from, true); vec![] };
+                        self.depth = depth; arms.push((Pattern::Bad(names), p, body)); self.eat(","); if self.i == from { self.next(); }
                     }
                     Kind::Match(Box::new(s), arms)
                 }
                 "fn" => self.lambda()?,
-                k if KEYWORDS.contains(&k) => return err(pos, format!("expected a value, found `{k}`")),
+                k if KEYWORDS.contains(&k) => return self.no_value(),
                 _ => {
                     self.next();
                     if self.is("(") { if upper(&s) { return hint(pos, format!("`{s}` is not a function"), "write variants with their enum, as in Shape.Circle(1.0)"); } Kind::Call(s, self.args()?) }
@@ -397,8 +462,14 @@ impl<'a> Parser<'a> {
                     } else { Kind::Name(s) }
                 }
             },
-            _ => return err(pos, format!("expected a value, found {}", self.show())),
+            _ => return self.no_value(),
         };
         Ok(Expr { pos, kind })
+    }
+    /// If the line before ends with an operator, that is where the value is missing, and this line is not part of it.
+    fn no_value(&mut self) -> Res<Expr> {
+        let what = self.show(); if self.i == 0 { return err(self.pos(), format!("expected a value, found {what}")); } let (before, at) = self.t[self.i - 1].clone();
+        let Tok::Sym(s) = before else { return err(self.pos(), format!("expected a value, found {what}")) }; if at.line == self.pos().line || matches!(s, "(" | "[" | "{" | "," | "}") { return err(self.pos(), format!("expected a value, found {what}")); }
+        self.t.insert(self.i, (Tok::Nl, at)); hint(at, "expected a value, found the end of the line", format!("write a value after `{s}`"))
     }
 }
