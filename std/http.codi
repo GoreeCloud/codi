@@ -245,7 +245,8 @@ fn one_call(x: Call, answer: fn(Call) -> !, trouble: fn(Text)) -> Bool! uses clo
     return at.keep and at.said == DONE
 }
 // Hands over the body, piece by piece, as it comes in, and says how long it was. It can be read once.
-pub fn Call.pieces(x: Call, each: fn(Text) -> !) -> Int! uses clock {
+pub fn Call.pieces(x: Call, each: fn(Text) -> !) -> Int! uses clock = x.flow(PASS_ON, each)
+fn Call.flow(x: Call, whole: Int, each: fn(Text) -> !) -> Int! uses clock {
     let before = try x.at.get()
     if before.read != NOT_YET {
         if x.head.size == NONE or x.head.size == 0 { return 0 }
@@ -254,7 +255,7 @@ pub fn Call.pieces(x: Call, each: fn(Text) -> !) -> Int! uses clock {
     try x.at.set(Progress { read: BEGUN, said: before.said, keep: before.keep, bad: 0 })
     if x.head.waits and before.said == NOT_YET { try tasks.within(x.limit, fn() = x.c.send("HTTP/1.1 100 Continue\r\n\r\n")) }
     return tasks.share(false, fn(own) -> Int! {
-        let count = flow(x.c, x.head.size, x.most, x.limit, fn(p) -> ! {
+        let count = flow(x.c, x.head.size, x.most, x.limit, whole, fn(p) -> ! {
             each(p) catch why {
                 try own.set(true)
                 fail why
@@ -274,11 +275,7 @@ pub fn Call.pieces(x: Call, each: fn(Text) -> !) -> Int! uses clock {
 }
 // The whole body, if it is at most this many bytes.
 pub fn Call.body(x: Call, most: Int) -> Text! uses clock = tasks.share("", fn(all) -> Text! {
-    let count = try x.pieces(fn(p) -> ! {
-        let now = try all.get()
-        if now.len + p.len > most { fail "the body is larger than {most} bytes" }
-        try all.set(now + p)
-    })
+    let count = try x.flow(if most < 0 { 0 } else { most }, fn(p) = all.set(p))
     return all.get()
 })
 // Answers with something that is there as a whole.
@@ -360,9 +357,13 @@ fn pour(c: net.Connection, kind: Int, limit: Int, send: fn(Stream) -> !) -> ! us
     if kind == CHUNKED { try tasks.within(limit, fn() = c.send("0\r\n\r\n")) }
 })
 // Hands over a body as it comes in. `pause` is how long the next piece may take. Whoever sends drop by drop has to reach 1000
-// bytes a second after that, or a few callers could keep all places taken.
-fn flow(c: net.Connection, size: Int, most: Int, pause: Int, each: fn(Text) -> !) -> Int! uses clock {
+// bytes a second after that, or a few callers could keep all places taken. With PASS_ON, `each` gets every piece at once. Otherwise it
+// gets the body once, as a whole, if that is at most `whole` bytes. Putting pieces together elsewhere would copy what is there for each
+// one, and a caller who sends one byte at a time could keep the processor busy with little.
+const PASS_ON = -1
+fn flow(c: net.Connection, size: Int, most: Int, pause: Int, whole: Int, each: fn(Text) -> !) -> Int! uses clock {
     var all = 0
+    var kept = ""
     var waited = 0
     while true {
         let start = rt_time()
@@ -371,7 +372,7 @@ fn flow(c: net.Connection, size: Int, most: Int, pause: Int, each: fn(Text) -> !
         if size == CHUNKED { left = try in_time(pause, fn() = piece_size(c)) } else { if size == NONE { left = PIECE } }
         if size == CHUNKED and left == 0 {
             let rest = try in_time(pause, fn() = read_headers(c))
-            return all
+            break
         }
         if size != NONE and left > most - all { fail "413 the body is too large" }
         waited += (rt_time() - start) / 1000000
@@ -381,21 +382,26 @@ fn flow(c: net.Connection, size: Int, most: Int, pause: Int, each: fn(Text) -> !
             let piece = try in_time(pause, fn() = c.read_some(want))
             waited += (rt_time() - begun) / 1000000
             if piece == "" {
-                if size == NONE { return all }
+                if size == NONE { break }
                 fail ENDED
             }
             all += piece.len
             if all > most { fail "413 the body is too large" }
             if waited > pause + all { fail "408 the body comes in too slowly" }
             if size != NONE { left -= piece.len }
-            try each(piece)
+            if whole == PASS_ON { try each(piece) } else {
+                if all > whole { fail "the body is larger than {whole} bytes" }
+                kept += piece
+            }
         }
-        if size >= 0 { return all }
+        if size != CHUNKED { break }
         let behind = rt_time()
         let end = in_time(pause, fn() = c.read_exactly(2)) catch why { fail if why.starts_with("the connection ended after ") { ENDED } else { why } }
         if end != "\r\n" { fail "400 a piece is longer than it says" }
         waited += (rt_time() - behind) / 1000000
     }
+    if whole != PASS_ON { try each(kept) }
+    return all
 }
 const ENDED = "400 the connection ended in the middle of a body"
 fn in_time[T](pause: Int, work: fn() -> T!) -> T! uses clock = tasks.within(pause, work) catch why { fail if why == "this took longer than {pause} ms" { "408 {why}" } else { why } }
@@ -665,7 +671,7 @@ pub fn Incoming.pieces(b: Incoming, each: fn(Text) -> !) -> Int! uses clock {
     if try b.read.get() { fail "the body of this answer was read before" }
     try b.read.set(true)
     if b.kind == 0 { return 0 }
-    return tasks.share("", fn(own) -> Int! = flow(b.c, b.kind, b.q.most, b.q.limit, fn(p) -> ! {
+    return tasks.share("", fn(own) -> Int! = flow(b.c, b.kind, b.q.most, b.q.limit, PASS_ON, fn(p) -> ! {
         each(p) catch why {
             try own.set(why)
             fail why

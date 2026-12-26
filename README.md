@@ -6,7 +6,7 @@
 
 Codi is GoreeCloud's planned default programming language: statically typed, compiled to native code and WebAssembly, with permissions and secrets checked by the compiler.
 
-> **Status: 0.0.33, stage-0 bootstrap compiler.** It runs real programs, but it is not ready for production. The language will change without notice.
+> **Status: 0.0.34, stage-0 bootstrap compiler.** It runs real programs, but it is not ready for production. The language will change without notice.
 
 ```codi
 fn load(path: Text) -> Text! uses fs.read = read_file(path)
@@ -79,6 +79,7 @@ Tested: Linux on x86-64 and 64-bit ARM, and WebAssembly under Node.js 22 and in 
 - `use std.wireguard` sets up private connections between computers with the WireGuard that Linux has. It needs a permission of its own, `system.network`. See [Private connections with WireGuard](docs/WIREGUARD.md).
 - `use std.files` looks at files and folders, hashes them, and replaces them in one step. `use std.time` and `use std.hash` are there too. See [Building a service](docs/SERVICES.md). `use std.json` reads and writes JSON.
 - The compiler shows all mistakes of a program at once. Each message has a number, and `codi explain C301` says more, without a network. See [Messages](docs/MESSAGES.md).
+- What is ensured, by what, and what is up to you is on one page, and each promise names its test. See [What Codi guarantees](docs/SECURITY.md).
 - All rules of the language are written down, each with an example of what works and what is refused. See [The Codi language](docs/REFERENCE.md).
 - Every change is tried with new random programs, in every build. See [Codi Forge](docs/FORGE.md).
 - `codi format` gives all code one layout. It never changes what a program does.
