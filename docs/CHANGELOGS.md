@@ -1,5 +1,10 @@
 # Changelogs
 
+## Unreleased: 0.0.33, 2026-12-26
+
+- `net.to(host, port).outside_only()` refuses to call this computer and private networks, whatever a name leads to. It is for names that somebody else typed. `net.is_outside(address)` answers the same question for one address. See [Names that somebody else typed](NETWORKING.md#names-that-somebody-else-typed).
+- The field `limit` of a target says how long it may take until a connection is there and encrypted. The time that is spent with the connection afterwards doesn't count.
+
 ## Unreleased: 0.0.32, 2026-12-26
 
 - [The Codi language](REFERENCE.md) describes every rule of the language, with a number that stays, an example that works and one that is refused, and the grammar.
