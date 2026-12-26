@@ -1,0 +1,4 @@
+// expect: `Point.before` does not match what `Order` asks for
+struct Point: Order { x: Int }
+fn Point.before() -> Bool = true
+fn main() uses io { print(Point { x: 1 } < Point { x: 2 }) }

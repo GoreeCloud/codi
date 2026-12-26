@@ -17,6 +17,7 @@
 - **Changed:** messages start with `error C301:` and `warning C951:` instead of `error:` and `warning:`.
 - **Fixed:** a struct that contains itself was only refused if no other type had used it before. Otherwise the C compiler stopped.
 - **Fixed:** a mistake in the type of a field is shown at that field, and not at the start of the struct. A value that is missing at the end of a line is no longer looked for in the next one.
+- **Fixed:** the compiler crashed if the function `show` or `before` of a type did not take the type itself, and a text or a comparison made use of it. Only builds of 0.0.30 from before December 26 do that.
 
 0.0.27 is another change that is not finished yet.
 
