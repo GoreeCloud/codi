@@ -1,0 +1,44 @@
+// Locks data with a key. Without that key, nobody can read it, or change it without being noticed. See docs/SEALING.md.
+// The method is AES-256-GCM from OpenSSL. Sealed data is the byte 1, 12 random bytes, the locked data, and 16 bytes that prove that nothing was changed.
+use std.base64
+
+pub struct Key { text: Secret[Text] }
+const MORE = 29
+
+pub fn new_key() -> Key uses random = Key { text: secret(base64.url(rt_random(32))) }
+// Reads a key that `text` has written down.
+pub fn key(text: Secret[Text]) -> Key! {
+    let good = try rt_seal_key(text)
+    return Key { text: text }
+}
+// The key as 43 letters, digits, `-` and `_`, to keep it. Whoever gets it can open everything that was sealed with it.
+pub fn Key.text(k: Key) -> Secret[Text] = k.text
+
+// Locks any bytes. `about` says what they are, such as "picture 12". It is not hidden and not kept: `open` needs the same words again,
+// so nobody can swap two sealed things. The same data looks different each time.
+pub fn Key.seal(k: Key, data: Text, about: Text) -> Text! uses random {
+    let once = rt_random(12)
+    return rt_bytes([1]) + once + try rt_seal(k.text, once, data, about)
+}
+// Opens what `seal` has locked. Fails if it was changed, if the key is another one, or if `about` is not what it was.
+pub fn Key.open(k: Key, sealed: Text, about: Text) -> Text! {
+    let whole = try form(sealed)
+    return try rt_unseal(k.text, sealed.slice(1, 13), sealed.slice(13, sealed.len), about)
+}
+// The same for something secret, such as a password. It can't end up in a log on the way.
+pub fn Key.seal_secret(k: Key, data: Secret[Text], about: Text) -> Text! uses random {
+    let once = rt_random(12)
+    return rt_bytes([1]) + once + try rt_seal_secret(k.text, once, data, about)
+}
+pub fn Key.open_secret(k: Key, sealed: Text, about: Text) -> Secret[Text]! {
+    let whole = try form(sealed)
+    return try rt_unseal_secret(k.text, sealed.slice(1, 13), sealed.slice(13, sealed.len), about)
+}
+// A key that is locked with this one. So each person can have a key of their own, and removing it makes everything of theirs unreadable.
+pub fn Key.seal_key(k: Key, other: Key, about: Text) -> Text! uses random = k.seal_secret(other.text, about)
+pub fn Key.open_key(k: Key, sealed: Text, about: Text) -> Key! = key(try k.open_secret(sealed, about))
+
+fn form(sealed: Text) -> Bool! {
+    if sealed.len < MORE or sealed.byte(0) != 1 { fail "this is not something that `std.sealing` has sealed" }
+    return true
+}

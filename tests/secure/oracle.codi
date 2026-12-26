@@ -1,6 +1,7 @@
 // Does what `tests/secure.py` says, line by line. Everything that is not plain is in hexadecimal digits, and `-` is nothing.
 use std.passwords
 use std.random
+use std.sealing
 use std.signatures
 use std.tasks
 use std.time
@@ -54,6 +55,16 @@ fn answer(p: List[Text]) -> Text! uses random, clock {
         return "{l.filter(fn(x) = x).len}"
     }
     if p[0] == "hurry" { return tasks.within(try p[1].parse_int(), fn() = answer(["crowd", "40"])) }
+    if p[0] == "seal" { return hex(try (try sealing.key(secret(p[1]))).seal(try bytes(p[2]), try bytes(p[3]))) }
+    if p[0] == "open" { return hex(try (try sealing.key(secret(p[1]))).open(try bytes(p[2]), try bytes(p[3]))) }
+    if p[0] == "many" {
+        // Several tasks with one key at the same time.
+        let k = try sealing.key(secret(p[1]))
+        var all: List[Int] = []
+        for i in 0..try p[2].parse_int() { all.push(i) }
+        let l = try tasks.map(all, fn(i) -> Bool! { return (try k.open(try k.seal("text {i}", "{i}"), "{i}")) == "text {i}" })
+        return "{l.filter(fn(x) = x).len}"
+    }
     if p[0] == "random" { return hex(try random.bytes(try p[1].parse_int())) }
     if p[0] == "numbers" {
         var out: List[Text] = []

@@ -75,6 +75,7 @@ Tested: Linux on x86-64 and 64-bit ARM, and WebAssembly under Node.js 22 and in 
 - `args()`, `read_line()` and `read_input()` read what a program is given. `main` can return an exit code.
 - `use std.openid` signs people in to a website through GoreeCloud Identity, `std.sessions` keeps them signed in, `std.guesses` slows down whoever guesses passwords, and forged requests are refused. See [Signing in on a website](docs/SIGNING-IN.md).
 - `use std.random`, `std.passwords`, `std.signatures` and `std.tokens` are for signing people in. See [Random values, passwords, signatures and tokens](docs/PASSWORDS-AND-SIGNATURES.md).
+- `use std.sealing` locks data with a key before it is stored, and notices every change. See [Locking data](docs/SEALING.md).
 - `use std.files` looks at files and folders, hashes them, and replaces them in one step. `use std.time` and `use std.hash` are there too. See [Building a service](docs/SERVICES.md). `use std.json` reads and writes JSON.
 - The compiler shows all mistakes of a program at once. Each message has a number, and `codi explain C301` says more, without a network. See [Messages](docs/MESSAGES.md).
 - Every change is tried with new random programs, in every build. See [Codi Forge](docs/FORGE.md).

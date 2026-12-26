@@ -6,12 +6,16 @@
 //	list                       the public keys as a JSON Web Key Set
 //	token KIND ID CLAIMS       makes a signed token
 //	open KIND PEM TOKEN        the claims of a token, if its signature is right
+//	lock KEY DATA ABOUT        seals as std.sealing does; KEY is in hexadecimal digits
+//	unlock KEY SEALED ABOUT    opens that, or says "no"
 package main
 
 import (
 	"bufio"
 	"bytes"
 	"crypto"
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
@@ -50,6 +54,7 @@ func unhex(s string) []byte {
 	}
 	return must(hex.DecodeString(s))
 }
+func box(key string) cipher.AEAD { return must(cipher.NewGCM(must(aes.NewCipher(unhex(key))))) }
 func sign(kind string, data []byte, form string) []byte {
 	sum := sha256.Sum256(data)
 	switch kind {
@@ -118,6 +123,20 @@ func main() {
 		case "token":
 			t := url.EncodeToString([]byte(fmt.Sprintf(`{"typ":"JWT","kid":%q,"alg":%q}`, a[2], names[a[1]]))) + "." + url.EncodeToString(unhex(a[3]))
 			fmt.Println(t + "." + url.EncodeToString(sign(a[1], []byte(t), "raw")))
+		case "lock":
+			once := make([]byte, 12)
+			must(rand.Read(once))
+			fmt.Println(hex.EncodeToString(box(a[1]).Seal(append([]byte{1}, once...), once, unhex(a[2]), unhex(a[3]))))
+		case "unlock":
+			s := unhex(a[2])
+			d, err := box(a[1]).Open(nil, s[1:13], s[13:], unhex(a[3]))
+			if err != nil {
+				fmt.Println("no")
+			} else if len(d) == 0 {
+				fmt.Println("-")
+			} else {
+				fmt.Println(hex.EncodeToString(d))
+			}
 		case "open":
 			p := strings.Split(a[2], ".")
 			if len(p) != 3 || !check(unhex(a[1]), []byte(p[0]+"."+p[1]), must(url.DecodeString(p[2]))) {
