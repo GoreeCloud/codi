@@ -28,6 +28,7 @@ Evidence: `tests/run.sh`, run on Linux x86-64 and 64-bit ARM on 2026-12-24. `tes
 | Signing in through GoreeCloud Identity | OpenID Connect with PKCE and a signed proof instead of a password; signs out when the service says so; refuses answers that are forged, changed, used, old, or meant for somebody else | `tests/openid.py`, `tests/identity.py`, `tests/http/entry.codi` |
 | Databases in a file | SQLite from the system, and on Android SQLite 3.55.0 inside the library; values can't become commands, checked by the compiler; a change happens whole or not at all, also when the program is killed, the disk is full or the power fails | `tests/database.py`, `tests/android.py`, `tests/sqlite/`, `tests/fail/sql_*.codi` |
 | PostgreSQL | The same questions as for a database in a file; encrypted; both sides prove that they know the password; several tasks at once; changes that collide are done again | `tests/postgres.py`, `tests/postgres/` |
+| Sealing data | AES-256-GCM from OpenSSL. Refuses what was changed, sealed with another key, or sealed for something else. Next to Go, and 66 cases that programs have got wrong before | `tests/secure.py`, `tests/secure/` |
 | Random values, passwords, signatures, tokens | From the system, Argon2 and OpenSSL. Next to Go, another Argon2, and about 1,200 signatures that programs have got wrong before | `tests/secure.py`, `tests/secure/` |
 | Encryption on Android | The encryption that Android brings and updates, held to the same rules as on Linux; signing in to PostgreSQL with a password | `tests/safety.py`, `tests/android.py`, `tests/net/safe.codi` |
 | Connections | Calling and serving over TCP; always closed, limited in time and size; a server survives crashes, rude callers and too few open files, and ends its work when asked to stop | `tests/net/`, `tests/net.py`, `tests/android.py`, `tests/fail/net_*.codi` |
@@ -35,8 +36,9 @@ Evidence: `tests/run.sh`, run on Linux x86-64 and 64-bit ARM on 2026-12-24. `tes
 | Formatter | One layout for all code; checks its own result before writing | `tests/format/`, `tests/fuzz.py` |
 | Command line | Arguments, typed input, error output, exit codes | `tests/run.sh`, `examples/ucli-file` |
 | A real parser | The GoreeMark parser in Codi gives the same pages as the Rust version, on Linux, the web and Android | `tests/goreemark.py`, `tests/android.py` |
-| Standard modules | `std.files`, `std.json`, `std.time`, `std.hash`, `std.tasks`, `std.net`, `std.http`, `std.sql`, `std.sqlite`, `std.postgres`, `std.base64`, `std.random`, `std.passwords`, `std.signatures`, `std.tokens`, `std.sessions`, `std.openid` and `std.guesses` | `tests/files.codi`, `tests/json.codi`, `tests/ucli.py`, `tests/tasks.py`, `tests/net.py`, `tests/tls.py`, `tests/web.py`, `tests/database.py`, `tests/postgres.py` |
+| Standard modules | `std.files`, `std.json`, `std.time`, `std.hash`, `std.tasks`, `std.net`, `std.http`, `std.sql`, `std.sqlite`, `std.postgres`, `std.base64`, `std.random`, `std.passwords`, `std.signatures`, `std.tokens`, `std.sessions`, `std.openid`, `std.guesses` and `std.sealing` | `tests/files.codi`, `tests/json.codi`, `tests/ucli.py`, `tests/tasks.py`, `tests/net.py`, `tests/tls.py`, `tests/web.py`, `tests/database.py`, `tests/postgres.py` |
 | Damaged input | Random damage to real files is refused with a message, without a crash or a hang | `tests/broken.py`, `tests/forge.py` |
+| Messages | All mistakes of a program at once, without those that only follow. Each has a number, an explanation in `codi explain`, and examples that are tested. `codi check --json` for other programs. See [Messages](MESSAGES.md) | `tests/messages.py` |
 | Codi Forge | Random programs at every change: very long, very deep, with a known answer, and damaged. gcc, clang and the web give the same result, with and without optimizing. Faults are made small. See [Codi Forge](FORGE.md) | `tests/forge.py` |
 | Memory | Released automatically on every path, including early returns and errors; `--check-memory` proves it for a run | `tests/memory.codi`, `tests/fuzz.py`, `tests/run.sh` |
 | Targets | Native and web builds print identical output for the suite | "native and web agree" |
@@ -69,5 +71,5 @@ Evidence: `tests/run.sh`, run on Linux x86-64 and 64-bit ARM on 2026-12-24. `tes
 - Signatures and tokens only work on Linux, and passwords everywhere but on the web.
 - Text positions are byte offsets, so slicing can split a multi-byte character.
 - Very deep recursion ends with a system stack fault rather than a clear message.
-- The compiler reports at most one error per function.
+- The compiler shows one mistake in the layout per line. If a function has a mistake in its result type, its body is only checked once that is repaired. When several values of one call are wrong, and the function works with open types, only the first one is shown.
 - A text with a thousand values in `{ }`, or a hundred calls that give text in a row, takes clang several seconds to build. A struct with 25,000 fields takes 5 seconds to check.

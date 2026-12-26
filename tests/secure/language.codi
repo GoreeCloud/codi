@@ -3,6 +3,7 @@ use std.base64
 use std.json
 use std.passwords
 use std.random
+use std.sealing
 use std.signatures
 use std.time
 use std.tokens
@@ -150,4 +151,26 @@ fn refused(rules: tokens.Rules, key: signatures.PrivateKey, good: List[Text], at
 test "lists of keys" uses random {
     let k = try signatures.new_key(signatures.Kind.Es256)
     for bad in ["", "[]", "\{}", "\{\"keys\":\{}}", "\{\"keys\":[]}", "\{\"keys\":[\{\"kty\":\"oct\",\"k\":\"AA\"}]}", "\{\"keys\":[\{\"kty\":\"EC\",\"crv\":\"P-256\"}]}", "\{\"keys\":[\{\"kty\":\"EC\",\"crv\":\"P-256\",\"x\":\"AA\",\"y\":\"AA\"}]}"] { expect why_not(fn() = tokens.read_keys(bad)) != "it worked" }
+}
+test "sealed data opens only with its key and its words" uses random, secrets {
+    let k = sealing.new_key()
+    let other = sealing.new_key()
+    let s = try k.seal("hello", "note 1")
+    expect s.len == 5 + 29 and s.byte(0) == 1 and s.find("hello") < 0 and (try k.open(s, "note 1")) == "hello" and (try k.seal("hello", "note 1")) != s
+    let no = "this can't be opened: it was changed, or sealed with another key or for something else"
+    expect why_not(fn() = k.open(s, "note 2")) == no and why_not(fn() = k.open(s, "")) == no and why_not(fn() = other.open(s, "note 1")) == no and why_not(fn() = k.open(s + "x", "note 1")) == no and why_not(fn() = k.open(s.slice(0, s.len - 1), "note 1")) == no
+    for i in 1..s.len { expect why_not(fn() = k.open(s.slice(0, i) + "?" + s.slice(i + 1, s.len), "note 1")) == no or s.slice(i, i + 1) == "?" }
+    for t in ["", "hello", s.slice(0, 28), "2" + s.slice(1, s.len)] { expect why_not(fn() = k.open(t, "note 1")) == "this is not something that `std.sealing` has sealed" }
+    let nothing = try k.seal("", "")
+    expect nothing.len == 29 and (try k.open(nothing, "")) == "" and why_not(fn() = k.open(nothing, "x")) == no
+}
+test "keys and secrets can be sealed too" uses random, secrets {
+    let k = sealing.new_key()
+    let hers = sealing.new_key()
+    let again = try k.open_key(try k.seal_key(hers, "key of ada"), "key of ada")
+    expect expose(again.text()) == expose(hers.text()) and expose(hers.text()).len == 43 and expose(hers.text()) != expose(k.text())
+    expect expose(try again.open_secret(try hers.seal_secret(secret("tea"), "word"), "word")) == "tea"
+    expect why_not(fn() = k.open_key(try k.seal_key(hers, "key of ada"), "key of bob")) != "it worked" and why_not(fn() = k.open_key(try k.seal("not a key", ""), "")) == "this is not a key that `sealing.new_key` made"
+    let t = expose(k.text())
+    for bad in ["", t + "A", t.slice(0, 42), t.slice(0, 42) + "=", t.slice(0, 42) + "+", " " + t.slice(1, 43), t.slice(0, 42) + "B", t.slice(0, 41) + "é"] { expect why_not(fn() = sealing.key(secret(bad))) == "this is not a key that `sealing.new_key` made" }
 }

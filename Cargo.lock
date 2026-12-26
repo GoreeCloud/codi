@@ -4,4 +4,4 @@ version = 4
 
 [[package]]
 name = "codi"
-version = "0.0.29"
+version = "0.0.30"

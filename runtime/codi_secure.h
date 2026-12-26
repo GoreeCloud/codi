@@ -1,5 +1,5 @@
 /* Random values, passwords and signatures. None of the cryptography is Codi's own: random values come from the system, Argon2
-   from its reference implementation (third_party/argon2), and signatures from the system's OpenSSL 3. */
+   from its reference implementation (third_party/argon2), and signatures and sealing from the system's OpenSSL 3. */
 #ifdef CT_USE_rt_secret_len
 static int64_t rt_secret_len(ct_text t) { return t.len; }
 #endif
@@ -187,6 +187,87 @@ static bool rt_signed(ct_text der, int64_t kind, ct_text data, ct_text signature
     && ct_sig.EVP_DigestVerify(m, (const unsigned char *)signature.p, (size_t)signature.len, d, (size_t)data.len) == 1;
   if (m) ct_sig.EVP_MD_CTX_free(m); if (k) ct_sig.EVP_PKEY_free(k); ct_sig.ERR_clear_error(); return good;
 }
+#endif
+#endif
+#endif
+
+#if defined(CT_USE_rt_seal_key) || defined(CT_USE_rt_seal) || defined(CT_USE_rt_unseal)
+#define CT_SEAL_KEY 32
+#define CT_SEAL_ONCE 12
+#define CT_SEAL_TAG 16
+/* The key as `std.sealing` writes it: 43 signs of base64url. How long this takes does not depend on the key. */
+static bool ct_seal_read(ct_text key, unsigned char *to) {
+  int64_t bad = key.len != 43; uint32_t have = 0; int bits = 0, at = 0; if (bad) return false;
+  for (int i = 0; i < 43; i++) {
+    int c = (unsigned char)key.p[i], v = -1;
+#define CT_SPAN(from, till, first) v += (((from) - 1 - c) & (c - (till) - 1)) >> 8 & (c - (from) + (first) + 1);
+    CT_SPAN('A', 'Z', 0) CT_SPAN('a', 'z', 26) CT_SPAN('0', '9', 52) CT_SPAN('-', '-', 62) CT_SPAN('_', '_', 63)
+#undef CT_SPAN
+    bad |= v < 0; have = have << 6 | ((uint32_t)v & 63); bits += 6; if (bits >= 8) { bits -= 8; to[at++] = (unsigned char)(have >> bits); }
+  }
+  return !(bad | (have & 3));
+}
+#ifdef CT_USE_rt_seal_key
+static ty_FI rt_seal_key(ct_text key) { ty_FI r = { 0 }; unsigned char k[CT_SEAL_KEY]; if (!ct_seal_read(key, k)) r.e = ct_fail(CT_T("this is not a key that `sealing.new_key` made")); for (volatile unsigned char *p = k; p < k + sizeof k; p++) *p = 0; return r; }
+#endif
+#if defined(CT_USE_rt_seal) || defined(CT_USE_rt_unseal)
+#if defined(__wasm__) || defined(__ANDROID__)
+#ifdef __wasm__
+#define CT_NO_SEAL CT_T("sealing is not available on the web target")
+#else
+#define CT_NO_SEAL CT_T("sealing is not available on Android yet")
+#endif
+#ifdef CT_USE_rt_seal
+static ty_FT rt_seal(ct_text key, ct_text once, ct_text data, ct_text about) { ty_FT r = { 0 }; (void)key; (void)once; (void)data; (void)about; r.e = ct_fail(CT_NO_SEAL); return r; }
+#endif
+#ifdef CT_USE_rt_unseal
+static ty_FT rt_unseal(ct_text key, ct_text once, ct_text data, ct_text about) { ty_FT r = { 0 }; (void)key; (void)once; (void)data; (void)about; r.e = ct_fail(CT_NO_SEAL); return r; }
+#endif
+#else
+#include <dlfcn.h>
+#include <pthread.h>
+/* What is used of OpenSSL, by its own names. `tests/secure/openssl.c` compares this with its header files. */
+#define CT_SEAL_LIST(X) \
+  X(void *, EVP_CIPHER_CTX_new, (void)) X(void, EVP_CIPHER_CTX_free, (void *)) X(const void *, EVP_aes_256_gcm, (void)) X(int, EVP_CIPHER_CTX_ctrl, (void *, int, int, void *)) \
+  X(int, EVP_CipherInit_ex, (void *, const void *, void *, const unsigned char *, const unsigned char *, int)) X(int, EVP_CipherUpdate, (void *, unsigned char *, int *, const unsigned char *, int)) X(int, EVP_CipherFinal_ex, (void *, unsigned char *, int *)) \
+  X(void, OPENSSL_cleanse, (void *, size_t)) X(void, ERR_clear_error, (void))
+enum { CT_TAG_GET = 0x10, CT_TAG_SET = 0x11 };
+#define CT_ONE(ret, name, args) ret (*name) args;
+static struct { CT_SEAL_LIST(CT_ONE) } ct_sea;
+#undef CT_ONE
+static pthread_once_t ct_sea_once = PTHREAD_ONCE_INIT; static bool ct_sea_there;
+static void ct_sea_open(void) {
+  void *c = dlopen("libcrypto.so.3", RTLD_NOW | RTLD_LOCAL); if (!c) return;
+#define CT_ONE(ret, name, args) if (!(*(void **)&ct_sea.name = dlsym(c, #name))) return;
+  CT_SEAL_LIST(CT_ONE)
+#undef CT_ONE
+  ct_sea_there = true;
+}
+/* OpenSSL counts with `int`, so long data goes in pieces. */
+static bool ct_seal_feed(void *x, unsigned char *to, ct_text t) {
+  for (int64_t i = 0; i < t.len;) { int n = t.len - i < 1 << 30 ? (int)(t.len - i) : 1 << 30, m = 0; if (ct_sea.EVP_CipherUpdate(x, to ? to + i : NULL, &m, (const unsigned char *)t.p + i, n) != 1 || m != n) return false; i += n; }
+  return true;
+}
+/* Seals or opens, and gives an empty text if that did not work. What was opened is only handed on after the proof was right. */
+static ty_FT ct_seal_do(ct_text key, ct_text once, ct_text data, ct_text about, bool open) {
+  ty_FT r = { 0 }; pthread_once(&ct_sea_once, ct_sea_open); if (!ct_sea_there) { r.e = ct_fail(CT_T("this system has no OpenSSL 3, which sealing needs")); return r; }
+  unsigned char k[CT_SEAL_KEY], end[CT_SEAL_TAG]; int m = 0; ct_text in = data; if (open) in.len -= CT_SEAL_TAG;
+  /* GCM is safe for up to 64 GB with one key and one set of random bytes. */
+  if (once.len != CT_SEAL_ONCE || in.len < 0 || in.len > (int64_t)1 << 35 || !ct_seal_read(key, k)) { r.e = ct_fail(CT_T("this can't be sealed or opened")); return r; }
+  int64_t n = open ? in.len : in.len + CT_SEAL_TAG; ct_text out = ct_new_text(n, n); unsigned char *to = (unsigned char *)out.o->d; void *x = ct_sea.EVP_CIPHER_CTX_new();
+  bool good = x && ct_sea.EVP_CipherInit_ex(x, ct_sea.EVP_aes_256_gcm(), NULL, k, (const unsigned char *)once.p, !open) == 1 && ct_seal_feed(x, NULL, about) && ct_seal_feed(x, to, in);
+  if (good && open) { memcpy(end, data.p + in.len, sizeof end); good = ct_sea.EVP_CIPHER_CTX_ctrl(x, CT_TAG_SET, sizeof end, end) == 1; }
+  good = good && ct_sea.EVP_CipherFinal_ex(x, end, &m) == 1 && m == 0; if (good && !open) good = ct_sea.EVP_CIPHER_CTX_ctrl(x, CT_TAG_GET, CT_SEAL_TAG, to + in.len) == 1;
+  if (x) ct_sea.EVP_CIPHER_CTX_free(x); ct_sea.OPENSSL_cleanse(k, sizeof k); ct_sea.ERR_clear_error();
+  if (good) r.v = out; else { if (n) ct_sea.OPENSSL_cleanse(to, (size_t)n); drop_T(&out); r.e = ct_fail(open ? CT_T("this can't be opened: it was changed, or sealed with another key or for something else") : CT_T("OpenSSL could not seal this")); }
+  return r;
+}
+#ifdef CT_USE_rt_seal
+static ty_FT rt_seal(ct_text key, ct_text once, ct_text data, ct_text about) { return ct_seal_do(key, once, data, about, false); }
+#endif
+#ifdef CT_USE_rt_unseal
+static ty_FT rt_unseal(ct_text key, ct_text once, ct_text data, ct_text about) { return ct_seal_do(key, once, data, about, true); }
+#endif
 #endif
 #endif
 #endif

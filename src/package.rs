@@ -93,7 +93,7 @@ fn open(dir: &Path, shown: &str, own: bool) -> Result<Package, Trouble> {
     let file = if shown.is_empty() { FILE.to_string() } else { format!("{shown}/{FILE}") };
     let real = std::fs::canonicalize(if dir.as_os_str().is_empty() { Path::new(".") } else { dir }).map_err(|e| Trouble::Plain(format!("can't open the folder {shown}: {e}"), "check the path".into()))?;
     let files = if own { BTreeMap::new() } else { contents(&real, shown)? };
-    let src = if own { std::fs::read_to_string(real.join(FILE)).map_err(|e| Trouble::Plain(format!("can't read {file}: {e}"), "check the file".into()))? } else { files.get(FILE).cloned().ok_or_else(|| Trouble::Plain(format!("{shown} is not a package"), format!("it needs a file named {FILE}, which starts with `package name \"1.0.0\"`")))? };
+    let src = if own { std::fs::read_to_string(real.join(FILE)).map_err(|e| Trouble::Plain(format!("can't read the package file {file}: {e}"), "check the file".into()))? } else { files.get(FILE).cloned().ok_or_else(|| Trouble::Plain(format!("{shown} is not a package"), format!("it needs a file named {FILE}, which starts with `package name \"1.0.0\"`")))? };
     let (name, version, deps) = manifest(&src).map_err(|error| Trouble::At { file: file.clone(), src: src.clone(), error })?;
     let hash = if own { String::new() } else { hash(&files) }; Ok(Package { name, version, dir: real, file, src, deps, files, hash })
 }

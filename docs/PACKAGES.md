@@ -40,7 +40,7 @@ find . -name '.?*' -prune -o -type f \( -name '*.codi' -o -name codi.package \) 
 A package gets only the permissions you list after `allow`. If a new version needs more, the build stops, even after `codi lock`:
 
 ```text
-error: the package `kit` needs `fs.write`, which `notes` has not allowed
+error C804: the package `kit` needs `fs.write`, which `notes` has not allowed
   --> codi.package:3:1
    3 | use kit from "../kit" allow fs.read
      | ^

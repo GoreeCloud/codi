@@ -32,7 +32,7 @@ def check(f, t=20):
     code, _, e = run([CODI, 'check', f], t)
     if code == 0: return '', None
     if code == 'slow': return '', f'no answer from the compiler after {t} seconds'
-    if code != 1 or 'panicked' in e or 'internal error' in e or not e.startswith('error: '): return '', f'the compiler ended with {code}: {e[-300:]}'
+    if code != 1 or 'panicked' in e or 'internal error' in e or 'C000' in e or 'C999' in e or not e.startswith('error C'): return '', f'the compiler ended with {code}: {e[-300:]}'
     return e, None
 
 def outcome(d, f, way):
@@ -456,7 +456,7 @@ def main():
             if wrong: fail(f'{len(wrong)} operations at the edge of what fits', '\n  '.join(wrong[:5]), EDGE)
             for what, src, want, must, ways in shapes(r):
                 Path(f).write_text(src); no, why = check(f, 10); n['shapes'] += 1
-                if not why and no and (must or not re.match(r'error: (this (code|type) is nested too deeply|over 500 calls)', no)): why = 'refused: ' + no[:300]
+                if not why and no and (must or not re.match(r'error C115: (this (code|type) is nested too deeply|over 500 calls)', no)): why = 'refused: ' + no[:300]
                 if not why and not no and ways: why, _ = compare(d, f, ways, f'exit 0\n{number(want) if isinstance(want, float) else want}\n')
                 n['too large'] += bool(no)
                 if why: fail(what, why, src if len(src) < 1 << 20 else src[:1 << 20])
