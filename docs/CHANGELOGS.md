@@ -1,5 +1,10 @@
 # Changelogs
 
+## Next, not released
+
+- `std.wireguard` sets up private connections between computers with the WireGuard that Linux has: interfaces, addresses, keys and peers. `keep_only` makes the peers exactly those of a list, and leaves the connections of the others alone. See [WireGuard](WIREGUARD.md).
+- The permission `system.network` lets a program change the network settings of this computer. `net` does not include it.
+
 ## Unreleased: 0.0.32, 2026-12-26
 
 - [The Codi language](REFERENCE.md) describes every rule of the language, with a number that stays, an example that works and one that is refused, and the grammar.

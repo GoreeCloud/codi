@@ -1,0 +1,21 @@
+// What `std.wireguard` works out without the kernel. The kernel's part is in `tests/wireguard.py`.
+use std.wireguard
+use std.random
+
+fn form(t: Text) -> Text = wireguard.network(t) catch { "refused" }
+
+test "networks have one spelling" {
+    for p in [["10.7.0.0/24", "10.7.0.0/24"], ["0.0.0.0/0", "0.0.0.0/0"], ["255.255.255.255/32", "255.255.255.255/32"], ["10.7.0.128/25", "10.7.0.128/25"], ["::/0", "::/0"], ["::1/128", "::1/128"], ["FD00:0:0:0::/64", "fd00::/64"], ["fd00:0000:0000:0000:0000:0000:0000:0002/128", "fd00::2/128"], ["2001:db8:0:0:1:0:0:1/128", "2001:db8::1:0:0:1/128"], ["2001:db8:0:1:1:1:1:1/128", "2001:db8:0:1:1:1:1:1/128"], ["1:0:0:2:0:0:0:3/128", "1:0:0:2::3/128"], ["1::/16", "1::/16"], ["0:0:1::/48", "0:0:1::/48"]] { expect form(p[0]) == p[1] }
+}
+test "what is no network is refused" {
+    for t in ["", "/", "/24", "10.7.0.0", "10.7.0.0/", "10.7.0.0/33", "10.7.0.0/-1", "10.7.0.0/+8", "10.7.0.0/08", "10.7.0.0/ 8", "10.7.0/24", "10.7.0.0.0/24", "10.7.0.256/32", "10.07.0.1/32", "10.7..1/32", "10.7.0.1/24", "10.7.0.129/25", "a.b.c.d/32", ":/64", ":::/64", "1::2::3/128", "1:2:3:4:5:6:7/128", "1:2:3:4:5:6:7:8:9/128", "1:2:3:4:5:6:7:8::/128", "12345::/128", "g::/64", "fd00::1/64", "fd00::/129", ":1::/128", "1::/64/64", "fd00::1%eth0/128", "::ffff:10.0.0.1/128"] { expect form(t) == "refused" }
+}
+test "a key has 32 bytes" uses random, secrets {
+    for n in [0, 31, 33, 64] {
+        let k = wireguard.key(secret(try random.bytes(n))) catch { wireguard.new_key() }
+        expect expose(k.bytes()).len == 32
+    }
+    let raw = try random.bytes(32)
+    expect expose((try wireguard.key(secret(raw))).bytes()) == raw
+    expect expose(wireguard.new_key().bytes()) != expose(wireguard.new_key().bytes())
+}

@@ -1,0 +1,434 @@
+// Private connections between computers, with WireGuard from the Linux kernel. See docs/WIREGUARD.md.
+// The kernel does all of the cryptography. This module writes the questions to it and reads the answers, byte by byte.
+use std.base64
+
+// The private key of an interface.
+pub struct Key { raw: Secret[Text] }
+// Another computer. `key` is its public key in base64. `addresses` are the networks that belong to it: nothing else is accepted
+// from it, and what goes there is sent to it. `endpoint` is where it was last seen, such as "192.0.2.7:51820", or empty.
+// `handshake` is the time of the last agreement on keys in seconds since 1970, or 0. `received` and `sent` count bytes.
+pub struct Peer { pub key: Text, pub addresses: List[Text], pub endpoint: Text, pub keep_alive: Int, pub handshake: Int, pub received: Int, pub sent: Int }
+// `key` is the public key, or empty while there is none.
+pub struct Interface { pub name: Text, pub key: Text, pub port: Int, pub peers: List[Peer], index: Int }
+
+const ROUTES = 0
+const GENERIC = 16
+const REQUEST = 1
+const CONFIRM = 4
+const WHOLE_LIST = 768
+const MOST_ADDRESSES = 1000
+
+// The kernel takes any 32 random bytes as a private key, and works out the public one.
+pub fn new_key() -> Key uses random = Key { raw: secret(rt_random(32)) }
+// The 32 bytes of a key, to keep them, best locked with `std.sealing`. Whoever gets them can pretend to be this computer.
+pub fn Key.bytes(k: Key) -> Secret[Text] = k.raw
+pub fn key(bytes: Secret[Text]) -> Key! {
+    if rt_secret_len(bytes) != 32 { fail "a WireGuard key has 32 bytes" }
+    return Key { raw: bytes }
+}
+pub fn peer(key: Text, addresses: List[Text]) -> Peer = Peer { key: key, addresses: addresses, endpoint: "", keep_alive: 0, handshake: 0, received: 0, sent: 0 }
+// Where to find it. Without this, the other computer has to call first.
+pub fn Peer.at(p: Peer, endpoint: Text) -> Peer {
+    var out = p
+    out.endpoint = endpoint
+    return out
+}
+
+// Makes an interface. It has no key, no address and no peers yet, and is not up.
+pub fn create(name: Text) -> ! uses system.network {
+    let body = zeros(16) + try attribute(3, try called(name)) + try attribute(18, try attribute(1, "wireguard"))
+    route(16, 1536, body) catch why { fail "can't make the interface `{name}`: {why}" }
+}
+// Removes a WireGuard interface with everything in it. Any other interface is left alone.
+pub fn remove(name: Text) -> ! uses system.network {
+    let i = try read(name)
+    route(17, 0, link(i.index, 0)) catch why { fail "can't remove the interface `{name}`: {why}" }
+}
+// Whether there is an interface of this name that belongs to WireGuard.
+pub fn exists(name: Text) -> Bool! uses system.network {
+    let ending = try called(name)
+    let i = read(name) catch why {
+        if why.ends_with("No such device") or why.ends_with("Operation not supported") or why.ends_with(NO_WIREGUARD) { return false }
+        fail why
+    }
+    return true
+}
+pub fn up(name: Text) -> ! uses system.network {
+    let i = try read(name)
+    route(16, 0, link(i.index, 1)) catch why { fail "can't start the interface `{name}`: {why}" }
+}
+pub fn down(name: Text) -> ! uses system.network {
+    let i = try read(name)
+    route(16, 0, link(i.index, 0)) catch why { fail "can't stop the interface `{name}`: {why}" }
+}
+// Gives this computer an address on the interface, such as "10.7.0.1/24". The rest of that network is then reached through it.
+pub fn add_address(name: Text, address: Text) -> ! uses system.network {
+    let i = try read(name)
+    let a = try block(address)
+    let six = a.bytes.len == 16
+    // An address that only this computer can have needs no search for a second owner.
+    let head = rt_bytes([if six { 10 } else { 2 }, a.length, if six { 2 } else { 0 }, 0]) + whole(i.index, 4)
+    route(20, 1280, head + try attribute(2, a.bytes) + try attribute(1, a.bytes)) catch why { fail "can't add the address {address} to `{name}`: {why}" }
+}
+// Sets the private key, and the UDP port at which others find this computer. With port 0, the system chooses one.
+pub fn set_key(name: Text, key: Key, port: Int) -> ! uses system.network {
+    if port < 0 or port > 65535 { fail "a port is a number from 0 to 65535, not {port}" }
+    let before = try attribute(2, try called(name))
+    // The key itself goes over these zeros only on its way out, so it is never part of a text.
+    let body = before + try attribute(3, zeros(32)) + try attribute(6, whole(port, 2))
+    let answers = change(body, before.len + 4, key.raw) catch why { fail "can't set the key of `{name}`: {why}" }
+}
+// Adds a peer, or changes it: its addresses become exactly these. An address that another peer had moves to this one.
+pub fn set_peer(name: Text, peer: Peer) -> ! uses system.network {
+    var p = try attribute(1, try key_bytes(peer.key)) + try attribute(3, whole(2, 4))
+    if peer.endpoint != "" { p += try attribute(4, try socket(peer.endpoint)) }
+    if peer.keep_alive < 0 or peer.keep_alive > 65535 { fail "`keep_alive` is a number of seconds from 0 to 65535, not {peer.keep_alive}" }
+    p += try attribute(5, whole(peer.keep_alive, 2))
+    if peer.addresses.len > MOST_ADDRESSES { fail "a peer can have {MOST_ADDRESSES} addresses, not {peer.addresses.len}" }
+    var all = ""
+    for t in peer.addresses {
+        let a = try network_block(t)
+        all += try attribute(GROUP, try attribute(1, whole(if a.bytes.len == 16 { 10 } else { 2 }, 2)) + try attribute(2, a.bytes) + try attribute(3, whole(a.length, 1)))
+    }
+    p += try attribute(GROUP | 9, all)
+    peers_change(name, p) catch why { fail "can't set a peer of `{name}`: {why}" }
+}
+// Removes a peer. Nothing more is accepted from it, or sent to it. It is no mistake if it is not there.
+pub fn remove_peer(name: Text, key: Text) -> ! uses system.network {
+    let p = try attribute(1, try key_bytes(key)) + try attribute(3, whole(1, 4))
+    peers_change(name, p) catch why { fail "can't remove a peer of `{name}`: {why}" }
+}
+// Makes sure that the interface has exactly these peers with exactly these addresses, and says whether anything had to change.
+// Others go first, so nobody has more than wanted in between. A peer that is right already is not touched, and its connection
+// goes on. What the system then says is compared with what was wanted.
+pub fn keep_only(name: Text, wanted: List[Peer]) -> Bool! uses system.network {
+    var goal: Map[Text, Text] = Map.new()
+    var owner: Set[Text] = Set.new()
+    for p in wanted {
+        if goal.has(p.key) { fail "a peer is wanted twice" }
+        for a in try same_form(p.addresses) {
+            if owner.has(a) { fail "the address {a} is wanted for two peers" }
+            owner.add(a)
+        }
+        goal.set(p.key, (try same_form(p.addresses)).join(" "))
+    }
+    var changed = false
+    var now: Map[Text, Text] = Map.new()
+    for p in (try read(name)).peers {
+        let has = (try same_form(p.addresses)).join(" ")
+        if goal.get(p.key).otherwise("none") == has { now.set(p.key, has) } else {
+            try remove_peer(name, p.key)
+            changed = true
+        }
+    }
+    for p in wanted {
+        if not now.has(p.key) {
+            try set_peer(name, p)
+            changed = true
+        }
+    }
+    let after = (try read(name)).peers
+    if after.len != wanted.len { fail "`{name}` does not have the peers that were wanted" }
+    for p in after { if goal.get(p.key).otherwise("none") != (try same_form(p.addresses)).join(" ") { fail "`{name}` does not have the peers that were wanted" } }
+    return changed
+}
+// Everything about an interface, except the keys that nobody may see: those are wiped before any Codi code gets the answer.
+pub fn read(name: Text) -> Interface! uses system.network {
+    let body = rt_bytes([0, 1, 0, 0]) + try attribute(2, try called(name))
+    let answers = rt_kernel(GENERIC, message(try family(), REQUEST | WHOLE_LIST, body), 0, secret("")) catch why { fail "can't read the interface `{name}`: {why}" }
+    return understand(answers)
+}
+
+// Reads the kernel's description of an interface. A long one comes in several parts, and a peer can be spread over them.
+pub fn understand(answers: List[Text]) -> Interface! {
+    var out = Interface { name: "", key: "", port: 0, peers: [], index: 0 }
+    if answers.len == 0 { fail DAMAGED }
+    for answer in answers {
+        if answer.len < 4 { fail DAMAGED }
+        for a in try attributes(answer.slice(4, answer.len)) {
+            if a.kind == 1 { out.index = try number(a.data, 4) }
+            else if a.kind == 2 { out.name = try name_from(a.data) }
+            else if a.kind == 4 { out.key = try key_text(a.data) }
+            else if a.kind == 6 { out.port = try number(a.data, 2) }
+            else if a.kind == 8 {
+                for one in try attributes(a.data) {
+                    let p = try peer_of(one.data)
+                    if out.peers.len > 0 and out.peers[out.peers.len - 1].key == p.key {
+                        let last = out.peers.len - 1
+                        for t in p.addresses { out.peers[last].addresses.push(t) }
+                    } else { out.peers.push(p) }
+                }
+            }
+        }
+    }
+    if out.name == "" or out.index < 1 { fail DAMAGED }
+    return out
+}
+fn peer_of(data: Text) -> Peer! {
+    var p = peer("", [])
+    for a in try attributes(data) {
+        if a.kind == 1 { p.key = try key_text(a.data) }
+        else if a.kind == 4 { p.endpoint = try socket_text(a.data) }
+        else if a.kind == 5 { p.keep_alive = try number(a.data, 2) }
+        else if a.kind == 6 {
+            if a.data.len != 16 { fail DAMAGED }
+            p.handshake = try number(a.data.slice(0, 8), 8)
+        }
+        else if a.kind == 7 { p.received = try number(a.data, 8) }
+        else if a.kind == 8 { p.sent = try number(a.data, 8) }
+        else if a.kind == 9 {
+            for one in try attributes(a.data) {
+                var bytes = ""
+                var length = -1
+                for part in try attributes(one.data) {
+                    if part.kind == 2 { bytes = part.data } else if part.kind == 3 { length = try number(part.data, 1) }
+                }
+                if (bytes.len != 4 and bytes.len != 16) or length < 0 or length > bytes.len * 8 { fail DAMAGED }
+                p.addresses.push(address_text(bytes) + "/{length}")
+            }
+        }
+    }
+    if p.key == "" { fail DAMAGED }
+    return p
+}
+
+const DAMAGED = "the system described the interface in a way that Codi does not understand"
+const NO_WIREGUARD = "this system has no WireGuard, or it is not loaded yet"
+
+// A question to the part that manages interfaces and addresses.
+fn route(kind: Int, flags: Int, body: Text) -> ! uses system.network {
+    let answers = try rt_kernel(ROUTES, message(kind, REQUEST | CONFIRM | flags, body), 0, secret(""))
+}
+fn link(index: Int, flags: Int) -> Text = zeros(4) + whole(index, 4) + whole(flags, 4) + whole(1, 4)
+// A change of an interface. `hole` is the place for the key in `body`.
+fn change(body: Text, hole: Int, key: Secret[Text]) -> List[Text]! uses system.network = rt_kernel(GENERIC, message(try family(), REQUEST | CONFIRM, rt_bytes([1, 1, 0, 0]) + body), 20 + hole, key)
+fn peers_change(name: Text, one: Text) -> ! uses system.network {
+    let answers = try change(try attribute(2, try called(name)) + try attribute(GROUP | 8, try attribute(GROUP, one)), 0, secret(""))
+}
+// The kernel gives WireGuard another number after each start.
+fn family() -> Int! uses system.network {
+    let answers = rt_kernel(GENERIC, message(16, REQUEST | CONFIRM, rt_bytes([3, 1, 0, 0]) + try attribute(2, "wireguard" + zeros(1))), 0, secret("")) catch why {
+        if why == "No such file or directory" { fail NO_WIREGUARD }
+        fail why
+    }
+    for answer in answers { if answer.len > 4 { for a in try attributes(answer.slice(4, answer.len)) { if a.kind == 1 { return number(a.data, 2) } } } }
+    fail NO_WIREGUARD
+}
+fn message(kind: Int, flags: Int, body: Text) -> Text = whole(16 + body.len, 4) + whole(kind, 2) + whole(flags, 2) + whole(1, 4) + zeros(4) + body
+
+struct Attribute { kind: Int, data: Text }
+// Goes with the kind of an attribute that holds other attributes. The kernel refuses a group without it.
+const GROUP = 32768
+fn attribute(kind: Int, data: Text) -> Text! {
+    if data.len > 65531 { fail "this is too much for one question to the system" }
+    return whole(4 + data.len, 2) + whole(kind, 2) + data + zeros((4 - data.len % 4) % 4)
+}
+fn attributes(t: Text) -> List[Attribute]! {
+    var out: List[Attribute] = []
+    var at = 0
+    while at < t.len {
+        if t.len - at < 4 { fail DAMAGED }
+        let long = t.byte(at) + t.byte(at + 1) * 256
+        if long < 4 or long > t.len - at { fail DAMAGED }
+        // The highest two bits only say how the data is written.
+        out.push(Attribute { kind: (t.byte(at + 2) + t.byte(at + 3) * 256) & 16383, data: t.slice(at + 4, at + long) })
+        at += (long + 3) / 4 * 4
+    }
+    return out
+}
+fn zeros(count: Int) -> Text {
+    var out: List[Int] = []
+    for i in 0..count { out.push(0) }
+    return rt_bytes(out)
+}
+// A number in this many bytes, with the smallest first.
+fn whole(n: Int, count: Int) -> Text {
+    var out: List[Int] = []
+    for i in 0..count { out.push(n >> (8 * i) & 255) }
+    return rt_bytes(out)
+}
+fn number(t: Text, count: Int) -> Int! {
+    if t.len != count or (count == 8 and t.byte(7) > 127) { fail DAMAGED }
+    var n = 0
+    for i in 0..count { n = n | t.byte(i) << (8 * i) }
+    return n
+}
+// A name from the kernel ends with a zero byte. It follows the same rule as a name in a question.
+fn name_from(t: Text) -> Text! {
+    if t.len < 2 { fail DAMAGED }
+    let name = t.slice(0, t.len - 1)
+    if (called(name) catch { "" }) != t { fail DAMAGED }
+    return name
+}
+// The name of an interface as the kernel wants it.
+fn called(name: Text) -> Text! {
+    var good = name.len > 0 and name.len < 16 and name != "." and name != ".."
+    for i in 0..name.len {
+        let b = name.byte(i)
+        if not ((b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or b == 45 or b == 46 or b == 95) { good = false }
+    }
+    if not good { fail "an interface has a name of 1 to 15 letters, digits, `-`, `_` and `.`" }
+    return name + zeros(1)
+}
+fn key_bytes(key: Text) -> Text! {
+    let raw = base64.decode(key) catch { "" }
+    if key.len != 44 or raw.len != 32 { fail "a public key of WireGuard is 44 characters of base64" }
+    return raw
+}
+fn key_text(raw: Text) -> Text! {
+    if raw.len != 32 { fail DAMAGED }
+    return base64.encode(raw)
+}
+
+struct Block { bytes: Text, length: Int }
+// "10.7.0.1/24" as bytes and a length.
+fn block(t: Text) -> Block! {
+    let cut = t.find("/")
+    if cut < 1 { fail "`{t}` needs a length at its end, such as `/32`" }
+    let bytes = try address_bytes(t.slice(0, cut))
+    let length = decimal(t.slice(cut + 1, t.len), bytes.len * 8)
+    if length < 0 { fail "`{t}` does not end in a length from 0 to {bytes.len * 8}" }
+    return Block { bytes: bytes, length: length }
+}
+// The same for a whole network, which has nothing after its length. Anything there is more likely a mistake than meant.
+fn network_block(t: Text) -> Block! {
+    let a = try block(t)
+    for i in 0..a.bytes.len {
+        let left = a.length - i * 8
+        let rest = if left >= 8 { 0 } else if left <= 0 { 255 } else { 255 >> left }
+        if (a.bytes.byte(i) & rest) != 0 { fail "`{t}` is one address inside of a network. Write the network, or the address with `/{a.bytes.len * 8}`" }
+    }
+    return a
+}
+// One spelling for each network, in a fixed order, to compare them.
+fn same_form(l: List[Text]) -> List[Text]! {
+    var out: List[Text] = []
+    for t in l { out.push(try network(t)) }
+    return out.sorted()
+}
+// The usual spelling of a network, such as "fd00::/64" for "fd00:0:0:0::/64". Fails if it is none.
+pub fn network(t: Text) -> Text! {
+    let a = try network_block(t)
+    return address_text(a.bytes) + "/{a.length}"
+}
+// A number from 0 to `most` without signs and leading zeros, or -1.
+fn decimal(t: Text, most: Int) -> Int {
+    if t.len < 1 or t.len > 5 or (t.len > 1 and t.byte(0) == 48) { return -1 }
+    var n = 0
+    for i in 0..t.len {
+        let b = t.byte(i)
+        if b < 48 or b > 57 { return -1 }
+        n = n * 10 + b - 48
+    }
+    return if n <= most { n } else { -1 }
+}
+fn address_bytes(t: Text) -> Text! {
+    let all = if t.contains(":") { six_bytes(t) } else { four_bytes(t) }
+    if all.len == 0 { fail "`{t}` is not an address" }
+    return rt_bytes(all)
+}
+fn four_bytes(t: Text) -> List[Int] {
+    let p = t.split(".")
+    if p.len != 4 { return [] }
+    var out: List[Int] = []
+    for x in p {
+        let n = decimal(x, 255)
+        if n < 0 { return [] }
+        out.push(n)
+    }
+    return out
+}
+fn six_bytes(t: Text) -> List[Int] {
+    let cut = t.find("::")
+    if cut < 0 {
+        let all = groups(t)
+        return if all.len == 16 { all } else { [] }
+    }
+    let first = t.slice(0, cut)
+    let last = t.slice(cut + 2, t.len)
+    if last.contains("::") or last.starts_with(":") { return [] }
+    var out = groups(first)
+    let end = groups(last)
+    if (first != "" and out.len == 0) or (last != "" and end.len == 0) or out.len + end.len > 14 { return [] }
+    while out.len + end.len < 16 { out.push(0) }
+    for b in end { out.push(b) }
+    return out
+}
+// Two bytes for each group between colons, or nothing if one is wrong.
+fn groups(t: Text) -> List[Int] {
+    var out: List[Int] = []
+    if t == "" { return out }
+    for g in t.split(":") {
+        if g.len < 1 or g.len > 4 { return [] }
+        var n = 0
+        for i in 0..g.len {
+            let b = g.byte(i)
+            let v = if b >= 48 and b <= 57 { b - 48 } else if b >= 97 and b <= 102 { b - 87 } else if b >= 65 and b <= 70 { b - 55 } else { -1 }
+            if v < 0 { return [] }
+            n = n * 16 + v
+        }
+        out.push(n >> 8)
+        out.push(n & 255)
+    }
+    return out
+}
+fn hexed(n: Int) -> Text {
+    let digits = "0123456789abcdef"
+    var out = ""
+    for s in [12, 8, 4, 0] {
+        let d = (n >> s) & 15
+        if out != "" or d != 0 or s == 0 { out += digits.slice(d, d + 1) }
+    }
+    return out
+}
+// An address from 4 or 16 bytes. In a long one, `::` stands for the first of the longest rows of zeros, as RFC 5952 says.
+fn address_text(b: Text) -> Text {
+    if b.len == 4 { return "{b.byte(0)}.{b.byte(1)}.{b.byte(2)}.{b.byte(3)}" }
+    var g: List[Int] = []
+    for i in 0..8 { g.push(b.byte(i * 2) * 256 + b.byte(i * 2 + 1)) }
+    var from = -1
+    var most = 1
+    for i in 0..8 {
+        var n = 0
+        while i + n < 8 and g[i + n] == 0 { n += 1 }
+        if n > most {
+            from = i
+            most = n
+        }
+    }
+    var out = ""
+    var i = 0
+    while i < 8 {
+        if i == from {
+            out += "::"
+            i += most
+        } else {
+            if out != "" and not out.ends_with(":") { out += ":" }
+            out += hexed(g[i])
+            i += 1
+        }
+    }
+    return out
+}
+// "192.0.2.7:51820" or "[2001:db8::7]:51820" as the kernel keeps it. The port has its larger byte first.
+fn socket(t: Text) -> Text! {
+    var cut = t.len - 1
+    while cut > 0 and t.byte(cut) != 58 { cut -= 1 }
+    let port = if cut > 0 { decimal(t.slice(cut + 1, t.len), 65535) } else { -1 }
+    if port < 1 { fail "`{t}` does not end in a port, such as `:51820`" }
+    var host = t.slice(0, cut)
+    let boxed = host.starts_with("[") and host.ends_with("]") and host.len > 2
+    if boxed { host = host.slice(1, host.len - 1) }
+    let bytes = try address_bytes(host)
+    if boxed != (bytes.len == 16) { fail "`{t}` needs the form `192.0.2.7:51820` or `[2001:db8::7]:51820`" }
+    let door = rt_bytes([port >> 8, port & 255])
+    return if boxed { whole(10, 2) + door + zeros(4) + bytes + zeros(4) } else { whole(2, 2) + door + bytes + zeros(8) }
+}
+fn socket_text(d: Text) -> Text! {
+    if d.len < 4 { fail DAMAGED }
+    let kind = d.byte(0) + d.byte(1) * 256
+    let port = d.byte(2) * 256 + d.byte(3)
+    if kind == 2 and d.len == 16 { return address_text(d.slice(4, 8)) + ":{port}" }
+    if kind == 10 and d.len == 28 { return "[" + address_text(d.slice(8, 24)) + "]:{port}" }
+    fail DAMAGED
+}

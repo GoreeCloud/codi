@@ -32,11 +32,12 @@ Evidence: `tests/run.sh`, run on Linux x86-64 and 64-bit ARM on 2026-12-24. `tes
 | Random values, passwords, signatures, tokens | From the system, Argon2 and OpenSSL. Next to Go, another Argon2, and about 1,200 signatures that programs have got wrong before | `tests/secure.py`, `tests/secure/` |
 | Encryption on Android | The encryption that Android brings and updates, held to the same rules as on Linux; signing in to PostgreSQL with a password | `tests/safety.py`, `tests/android.py`, `tests/net/safe.codi` |
 | Connections | Calling and serving over TCP; always closed, limited in time and size; a server survives crashes, rude callers and too few open files, and ends its work when asked to stop | `tests/net/`, `tests/net.py`, `tests/android.py`, `tests/fail/net_*.codi` |
+| Private connections | Sets up WireGuard in the Linux kernel: interfaces, addresses, keys and peers. Needs the permission `system.network`. Next to `ip` and `wg`, with a real message through it, and thousands of damaged answers. See [WireGuard](WIREGUARD.md) | `tests/wireguard.py`, `tests/wireguard/`, `tests/fail/wireguard_*.codi` |
 | Parts for services | Values that tasks share without losing changes; going on after a crash without losing memory; files that are replaced whole, also when killed or out of room; locks; time; hashes; files built into the program | `tests/service.py`, `tests/service/`, `tests/fail/embed_*.codi` |
 | Formatter | One layout for all code; checks its own result before writing | `tests/format/`, `tests/fuzz.py` |
 | Command line | Arguments, typed input, error output, exit codes | `tests/run.sh`, `examples/ucli-file` |
 | A real parser | The GoreeMark parser in Codi gives the same pages as the Rust version, on Linux, the web and Android | `tests/goreemark.py`, `tests/android.py` |
-| Standard modules | `std.files`, `std.json`, `std.time`, `std.hash`, `std.tasks`, `std.net`, `std.http`, `std.sql`, `std.sqlite`, `std.postgres`, `std.base64`, `std.random`, `std.passwords`, `std.signatures`, `std.tokens`, `std.sessions`, `std.openid`, `std.guesses` and `std.sealing` | `tests/files.codi`, `tests/json.codi`, `tests/ucli.py`, `tests/tasks.py`, `tests/net.py`, `tests/tls.py`, `tests/web.py`, `tests/database.py`, `tests/postgres.py` |
+| Standard modules | `std.files`, `std.json`, `std.time`, `std.hash`, `std.tasks`, `std.net`, `std.http`, `std.sql`, `std.sqlite`, `std.postgres`, `std.base64`, `std.random`, `std.passwords`, `std.signatures`, `std.tokens`, `std.sessions`, `std.openid`, `std.guesses`, `std.sealing` and `std.wireguard` | `tests/files.codi`, `tests/json.codi`, `tests/ucli.py`, `tests/tasks.py`, `tests/net.py`, `tests/tls.py`, `tests/web.py`, `tests/database.py`, `tests/postgres.py` |
 | Damaged input | Random damage to real files is refused with a message, without a crash or a hang | `tests/broken.py`, `tests/forge.py` |
 | Messages | All mistakes of a program at once, without those that only follow. Each has a number, an explanation in `codi explain`, and examples that are tested. `codi check --json` for other programs. See [Messages](MESSAGES.md) | `tests/messages.py` |
 | Language reference | All 93 rules with examples that are tested, what is always there, and the grammar, which a second reader compares with the compiler. See [The Codi language](REFERENCE.md) | `tests/reference.py`, `tests/grammar.py`, `tests/combine.py` |
@@ -56,6 +57,7 @@ Evidence: `tests/run.sh`, run on Linux x86-64 and 64-bit ARM on 2026-12-24. `tes
 - Encryption on Android has not been tried inside an installed app yet, only in programs that run on the device. Android 7 does not end encrypted connections properly.
 - PostgreSQL has been tried with version 16 only, and not through a program in between, such as PgBouncer.
 - No SQLite on the web. One task at a time uses a database. On Android it has not been tried inside an installed app yet, and its repairs only come with a new build of the app.
+- `std.wireguard` works on Linux only, and knows no keys that two peers share in addition. It sets no other routes and no firewall.
 - No HTTP/2, WebSocket or compression. A question sends its whole body before it reads the answer.
 - `net.connect` covers every computer; it can't be limited to one.
 - Looking up the name of a computer can't be cut short.

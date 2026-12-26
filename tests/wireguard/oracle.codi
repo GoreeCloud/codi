@@ -1,0 +1,53 @@
+// Does what `tests/wireguard.py` asks for, one line after another. Words are apart by spaces, and `-` stands for nothing.
+use std.wireguard
+use std.base64
+fn words(t: Text) -> List[Text] = if t == "" { [] } else { t.split(",") }
+fn told(i: wireguard.Interface) -> Text {
+    var out = "{i.name} {i.port} " + (if i.key == "" { "-" } else { i.key })
+    for p in i.peers {
+        let a = p.addresses.join(",")
+        out += " {p.key};{a};{p.endpoint};{p.keep_alive};{p.handshake};{p.received};{p.sent}"
+    }
+    return out
+}
+fn one(t: Text) -> wireguard.Peer {
+    let p = t.split(";")
+    var out = wireguard.peer(p[0], words(p[1])).at(p[2])
+    out.keep_alive = p[3].parse_int() catch { 0 }
+    return out
+}
+fn all(w: List[Text], from: Int) -> List[wireguard.Peer] {
+    var out: List[wireguard.Peer] = []
+    for i in from..w.len { out.push(one(w[i])) }
+    return out
+}
+fn answer(w: List[Text], key: wireguard.Key) -> Text! uses system.network {
+    let what = w[0]
+    if what == "understand" {
+        var parts: List[Text] = []
+        for i in 1..w.len { parts.push(if w[i] == "-" { "" } else { try base64.decode(w[i]) }) }
+        return told(try wireguard.understand(parts))
+    }
+    let name = w[1]
+    if what == "create" { try wireguard.create(name) }
+    else if what == "remove" { try wireguard.remove(name) }
+    else if what == "exists" { return "{try wireguard.exists(name)}" }
+    else if what == "up" { try wireguard.up(name) }
+    else if what == "down" { try wireguard.down(name) }
+    else if what == "address" { try wireguard.add_address(name, w[2]) }
+    else if what == "key" { try wireguard.set_key(name, key, try w[2].parse_int()) }
+    else if what == "peer" { try wireguard.set_peer(name, one(w[2])) }
+    else if what == "drop" { try wireguard.remove_peer(name, w[2]) }
+    else if what == "only" { return "{try wireguard.keep_only(name, all(w, 2))}" }
+    else if what == "read" { return told(try wireguard.read(name)) }
+    else { fail "unknown" }
+    return "done"
+}
+fn main() -> ! uses io, random, system.network {
+    let key = wireguard.new_key()
+    while true {
+        let line = read_line().otherwise("")
+        if line == "" { return }
+        print(answer(line.split(" "), key) catch why { "error: {why}" })
+    }
+}
