@@ -25,7 +25,7 @@ $C format --check examples/*.codi examples/*/*.codi std/*.codi tests/*.codi test
 printf 'fn main() -> Int uses io, env {\n    print(args().join("|") + read_line().otherwise("none"))\n    return 3\n}\n' > "$T/a.codi"; [ "$(echo typed | $C run "$T/a.codi" -- "a b" c; echo $?)" = "a b|ctyped
 3" ]; ok $? "arguments, input and exit codes"
 $C permissions examples/ucli-file/main.codi > "$T/o"; grep -q "^  fs.read " "$T/o" && grep -q "^It cannot use: .*fs.write" "$T/o"; ok $? "the UCLI file tool holds no permission to write files"
-warn() { printf '%s\n' "$2" > "$T/w.codi"; $C check "$T/w.codi" 2>&1 | grep -qF "warning: $1"; ok $? "warns: $1"; }
+warn() { printf '%s\n' "$2" > "$T/w.codi"; $C check "$T/w.codi" 2>&1 | grep -qE "^warning C[0-9]{3}: " && $C check "$T/w.codi" 2>&1 | grep -qF ": $1"; ok $? "warns: $1"; }
 warn '`main` asks for `fs` but only needs `fs.read`' 'fn main() -> ! uses io, fs { print(try read_file("x")) }'
 warn '`main` asks for `fs.read`, but `fs` already includes it' 'fn main() -> ! uses fs.read, fs { try write_file("x", try read_file("y")) }'
 warn '`main` lists `io` twice' 'fn main() uses io, io { print(1) }'
@@ -61,6 +61,7 @@ fi
 python3 tests/floats.py "${CODI_FLOATS:-5000}" "${CODI_SEED:-1}" > "$T/n" 2>&1; ok $? "$(tail -1 "$T/n")"; grep FAIL "$T/n"
 ROOT=$(pwd); (cd "$T" && python3 "$ROOT/tests/fuzz.py" "${CODI_FUZZ:-40}" "${CODI_SEED:-1}" > "$T/f" 2>&1); ok $? "$(tail -1 "$T/f")"; grep -A6 FAIL "$T/f"
 if command -v clang > /dev/null && command -v node > /dev/null; then python3 tests/forge.py --seconds "${CODI_FORGE:-20}" --seed "${CODI_SEED:-1}" > "$T/f" 2>&1; ok $? "$(tail -1 "$T/f")"; grep -A50 FAIL "$T/f"; else echo "skip  Codi Forge, which needs clang and node"; fi
+python3 tests/messages.py "${CODI_MESSAGES:-400}" "${CODI_SEED:-1}" > "$T/m" 2>&1; ok $? "$(tail -1 "$T/m")"; grep -A3 FAIL "$T/m"
 for f in tests/fail/*.codi; do
   want=$(sed -n '1s/^\/\/ expect: //p' "$f"); out=$(timeout 10 $C check "$f" 2>&1); r=$?
   [ $r = 1 ] && printf '%s' "$out" | grep -qF -- "$want"; ok $? "rejects $(basename "$f" .codi)"

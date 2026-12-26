@@ -42,7 +42,7 @@ pub enum Part { Lit(String), Expr(Expr) }
 pub enum Handler { Value(Box<Expr>), Block(String, Vec<Stmt>) }
 
 #[derive(Clone, Debug)]
-pub enum Pattern { Wild, Int(i64), Text(String), Bool(bool), Variant(String, Vec<String>) }
+pub enum Pattern { /** It could not be read. These names stood in it. */ Bad(Vec<String>), Wild, Int(i64), Text(String), Bool(bool), Variant(String, Vec<String>) }
 
 #[derive(Clone, Debug)]
 pub enum Kind {
@@ -77,6 +77,8 @@ pub enum StmtKind {
     Expr(Expr), Return(Option<Expr>), Fail(Expr), Expect(Expr, String),
     While(Expr, Vec<Stmt>), ForRange(String, Expr, Expr, Vec<Stmt>), ForEach(String, Expr, Vec<Stmt>),
     Break, Continue,
+    /// It could not be read. The names that it would have made, and the blocks in it, which are looked at all the same.
+    Bad(Vec<String>, Vec<Vec<Stmt>>),
 }
 
 /// A type parameter and what it must support, as in `K: Key`.
@@ -91,7 +93,7 @@ pub struct Field { pub name: String, pub ty: Type, pub public: bool }
 #[derive(Clone, Debug)]
 pub enum Shape { Struct(Vec<Field>), Enum(Vec<(String, Vec<Type>)>) }
 #[derive(Clone, Debug)]
-pub struct TypeDef { pub name: String, pub pos: Pos, pub generics: Vec<Generic>, /** Interfaces it keeps to, as in `struct Circle: Shape`. */ pub promises: Vec<(String, Pos)>, pub shape: Shape, pub public: bool }
+pub struct TypeDef { pub name: String, pub pos: Pos, pub generics: Vec<Generic>, /** Interfaces it keeps to, as in `struct Circle: Shape`. */ pub promises: Vec<(String, Pos)>, /** Where each field or variant stands. */ pub places: Vec<Pos>, pub shape: Shape, pub public: bool }
 /// What a type has to be able to do. The functions have no body, and `self` has the type `Self`.
 #[derive(Clone, Debug)]
 pub struct Interface { pub name: String, pub pos: Pos, pub funcs: Vec<Func>, pub public: bool }
@@ -103,6 +105,8 @@ pub struct Program {
     pub types: Vec<TypeDef>,
     pub interfaces: Vec<Interface>,
     pub consts: Vec<(String, Expr, Pos, bool)>,
+    /// Names whose declaration could not be read.
+    pub broken: Vec<String>,
 }
 /// One source file. The main file has an empty name. `uses` maps the short name to the full one.
 pub struct Module { pub name: String, pub file: String, pub src: String, pub prog: Program, pub uses: Vec<(String, String)> }

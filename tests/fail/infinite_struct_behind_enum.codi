@@ -1,0 +1,5 @@
+// expect: `Inner` contains itself, so it would never end
+struct Outer { choice: Choice }
+enum Choice { None, Some(Inner) }
+struct Inner { again: Inner }
+fn main() {}

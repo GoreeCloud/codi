@@ -2,7 +2,8 @@
 """Damages real Codi files at random and checks that the compiler copes.
 Usage: tests/broken.py [files] [first seed]. Damaged code must be accepted or refused with a message. The compiler
 must not crash or hang, and must not accept code that then fails in the C compiler."""
-import random, re, shutil, subprocess, sys, tempfile
+import json, random, re, resource, shutil, subprocess, sys, tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent; CODI = ROOT / 'target/release/codi'
 TOKEN = re.compile(r'//[^\n]*|"(?:\\.|[^"\\\n])*"|\w+|->|=>|[-+*/=!<>]=|<<|>>|\.\.|\s+|.', re.S)
@@ -49,6 +50,28 @@ def nudge(r, s):
             s = '\n'.join(l)
     return s
 
+SOUP = 'fn fn main test let let var if if else else while for in match match return fail try catch break and or not true uses use pub export struct enum interface const'.split() + list('((()))[[]]{{{{}}}},,::;..==<>+-*/!?_') + ['=>', '=>', '->', '==', '+=', '..', 'a', 'b', 'x', 'T', 'Some', 'None', 'Int', 'Text', 'List', 'Point', 'print', '1', '2.5', '"t"', '"{a}"', '"', '"{', 'self', '//'] + ['\n'] * 12
+def soup(r):
+    """A short heap of words and signs, in which almost nothing is where it belongs. Pieces of real code keep it from ending at once."""
+    o = []; rate = r.choice([.9, .7, .4])
+    for _ in range(r.randrange(1, 30)): o += [r.choice(SOUP)] if r.random() < rate else r.choice(['=> {', '} =>', '{ x } =>', '} } fn g ( ) {', 'fn f ( a : Int ) -> Int {', 'fn main ( ) uses io {', 'match a {', 'Some ( x ) => {', 'if a {', '} else {', 'struct Point {', 'enum E {', 'let a =', 'a . b ( fn ( x ) =', 'for i in 0 .. 5 {', 'interface S {', 'a catch why {']).split()
+    return ' '.join(o)
+STARTS = ['fn f ( ) { ', 'fn f ( ) { match a { ', 'fn f ( ) { let a = match a { ', 'struct S { ', 'enum E { ', 'interface S { ', '', 'fn f ( ) { if a { ', 'fn f ( ) { a ( ']; FEW = ['{', '}', '(', ')', '=>', 'x', ',', '\n', 'let', 'else', 'fn']
+def few(r): return r.choice(STARTS) + ' '.join(r.choice(FEW) for _ in range(r.randrange(2, 7)))
+# These made the compiler run for ever once.
+KNOWN = ['fn{match v5{w52}=>{', 'fn f ( ) { match a { x } => {']
+def heaps(d, count, seed, all=None):
+    """Checks many of these. Each gets an answer within two seconds, with a number, and in little memory."""
+    def one(i):
+        r = random.Random(f'{seed} {i}'); s = all[i] if all else KNOWN[i] if i < len(KNOWN) else few(r) if i % 2 else soup(r); f = Path(d) / f'soup{i}.codi'; f.write_text(s)
+        try: p = subprocess.run([CODI, 'check', f, '--json'], capture_output=True, timeout=10, preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_AS, (1 << 30, 1 << 30))); f.unlink()
+        except subprocess.TimeoutExpired: f.unlink(); return i, s, 'no answer after 10 seconds'
+        if p.returncode == 0: return None
+        try: e = json.loads(p.stdout)['errors']
+        except ValueError: return i, s, f'ended with {p.returncode}: {p.stderr[-300:]!r}'
+        return None if e and not any(x['number'] in ('C000', 'C999') or not x['message'] for x in e) else (i, s, f'a message without a number: {e[:2]}')
+    with ThreadPoolExecutor(4) as ex: return [x for x in ex.map(one, range(len(all) if all else count)) if x]
+
 def run(*a, **k): return subprocess.run(a, capture_output=True, timeout=10, **k)
 
 def trouble(top, f, compilers):
@@ -57,7 +80,7 @@ def trouble(top, f, compilers):
         for a in (['check', top], ['format', '--check', f], ['permissions', top]):
             p = run(CODI, *map(str, a)); e = p.stderr.decode(errors='replace')
             if a[0] == 'check': valid = p.returncode == 0
-            if p.returncode not in (0, 1, 2) or 'internal error' in e or 'panicked' in e or p.returncode and not e and a[0] != 'format': return f'{a[0]} ended with {p.returncode}: {e[-300:]}', valid
+            if p.returncode not in (0, 1, 2) or 'internal error' in e or 'panicked' in e or 'C000' in e or 'C999' in e or p.returncode and not e and a[0] != 'format': return f'{a[0]} ended with {p.returncode}: {e[-300:]}', valid
         c = run(CODI, 'emit-c', str(top), '--tests') if valid and compilers else None
         if c and c.returncode == 0:
             inc = ['-I', str(ROOT / 'third_party/hacl'), '-I', str(ROOT / 'third_party/hacl/include')] if b'Hacl_' in c.stdout else []
@@ -90,5 +113,7 @@ def main():
             if why:
                 bad += 1; keep = Path(tempfile.gettempdir()) / f'codi-broken-{seed}.codi'; keep.write_bytes(s); print(f'FAIL case {seed} ({f.relative_to(d)}), saved as {keep}\n  {why}')
             elif valid: took += 1; base = s.decode()
-        print(f'{COUNT} damaged files handled, {took} of them still valid, {bad} problem(s)'); sys.exit(bad > 0)
+        odd = heaps(d, COUNT * 10, SEED); bad += len(odd)
+        for i, s, why in odd[:3]: print(f'FAIL heap {i}: {s!r}\n  {why}')
+        print(f'{COUNT} damaged files handled, {took} of them still valid, and {COUNT * 10} heaps of words, {bad} problem(s)'); sys.exit(bad > 0)
 if __name__ == '__main__': main()

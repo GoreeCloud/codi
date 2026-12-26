@@ -1,0 +1,4 @@
+// expect: `Inner` contains itself, so it would never end
+struct Outer { inner: Inner }
+struct Inner { again: Inner }
+fn main() {}

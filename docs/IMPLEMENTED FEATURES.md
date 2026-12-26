@@ -37,6 +37,7 @@ Evidence: `tests/run.sh`, run on Linux x86-64 and 64-bit ARM on 2026-12-24. `tes
 | A real parser | The GoreeMark parser in Codi gives the same pages as the Rust version, on Linux, the web and Android | `tests/goreemark.py`, `tests/android.py` |
 | Standard modules | `std.files`, `std.json`, `std.time`, `std.hash`, `std.tasks`, `std.net`, `std.http`, `std.sql`, `std.sqlite`, `std.postgres`, `std.base64`, `std.random`, `std.passwords`, `std.signatures`, `std.tokens`, `std.sessions`, `std.openid`, `std.guesses` and `std.sealing` | `tests/files.codi`, `tests/json.codi`, `tests/ucli.py`, `tests/tasks.py`, `tests/net.py`, `tests/tls.py`, `tests/web.py`, `tests/database.py`, `tests/postgres.py` |
 | Damaged input | Random damage to real files is refused with a message, without a crash or a hang | `tests/broken.py`, `tests/forge.py` |
+| Messages | All mistakes of a program at once, without those that only follow. Each has a number, an explanation in `codi explain`, and examples that are tested. `codi check --json` for other programs. See [Messages](MESSAGES.md) | `tests/messages.py` |
 | Codi Forge | Random programs at every change: very long, very deep, with a known answer, and damaged. gcc, clang and the web give the same result, with and without optimizing. Faults are made small. See [Codi Forge](FORGE.md) | `tests/forge.py` |
 | Memory | Released automatically on every path, including early returns and errors; `--check-memory` proves it for a run | `tests/memory.codi`, `tests/fuzz.py`, `tests/run.sh` |
 | Targets | Native and web builds print identical output for the suite | "native and web agree" |
@@ -69,5 +70,5 @@ Evidence: `tests/run.sh`, run on Linux x86-64 and 64-bit ARM on 2026-12-24. `tes
 - Signatures and tokens only work on Linux, and passwords everywhere but on the web.
 - Text positions are byte offsets, so slicing can split a multi-byte character.
 - Very deep recursion ends with a system stack fault rather than a clear message.
-- The compiler reports at most one error per function.
+- The compiler shows one mistake in the layout per line. If a function has a mistake in its result type, its body is only checked once that is repaired. When several values of one call are wrong, and the function works with open types, only the first one is shown.
 - A text with a thousand values in `{ }`, or a hundred calls that give text in a row, takes clang several seconds to build. A struct with 25,000 fields takes 5 seconds to check.

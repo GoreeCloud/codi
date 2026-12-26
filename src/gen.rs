@@ -103,6 +103,8 @@ pub struct Gen {
     pub cur: String, pub aliases: HashMap<String, HashMap<String, String>>, pub private: BTreeSet<String>, pub hidden: BTreeSet<(String, String)>,
     // Types: definitions as written, then every struct and enum with its type arguments filled in.
     pub defs: HashMap<String, TypeInfo>, pub insts: HashMap<String, (String, Vec<Type>)>, pub structs: HashMap<String, Vec<(String, Type)>>, pub enums: HashMap<String, Vec<(String, Vec<Type>)>>,
+    /// Structs that are new and still have to be followed to their end, and those that have one.
+    pub fresh: Vec<String>, pub sound: BTreeSet<String>,
     pub tparams: HashMap<String, Type>, pub pcons: HashMap<String, Vec<String>>, pub depth: usize,
     // Interfaces, the functions they ask for, what each type promises, and the functions that keep those promises.
     pub interfaces: BTreeMap<String, Interface>, pub asked: HashMap<String, Sig>, pub promises: HashMap<String, Vec<String>>, pub promised: BTreeSet<String>,
@@ -118,6 +120,10 @@ pub struct Gen {
     scopes: Vec<HashMap<String, Var>>, n: usize, pub may_try: bool, /** This is code for a `T` that stands for nothing, so there `T` has no value. */ empty: bool, pub finding: usize, pub found: HashMap<String, Type>, ret: Option<Type>, uses: Vec<String>, held: Vec<&'static str>, seen_uses: BTreeSet<&'static str>, loops: usize, frozen: Vec<String>, pub changed: Vec<String>, pub shared: BTreeSet<String>, indexed: BTreeSet<String>, pub fname: String,
     pub calls: BTreeMap<String, Vec<(String, usize)>>, pub reach: BTreeMap<String, Vec<(String, String, usize)>>,
     pub warnings: Vec<Error>,
+    // Mistakes. The check goes on after each one, and what only follows from it is not reported.
+    /** All that were found. */ pub errs: Vec<Error>, /** This function has one. */ dirty: bool, /** Some function had one. */ pub failed: bool,
+    /// Names whose declaration has a mistake, and the full names of types that could not be put together.
+    pub broken: BTreeSet<String>, pub ruined: BTreeSet<String>, /** This function asks for a permission that does not exist, so another one may seem to be missing. */ unsure: bool,
 }
 pub struct Output { pub c: String, /** What other languages see of a library. */ pub faces: crate::library::Faces, pub gen: Gen, pub tests: usize, pub sha: bool, /** It uses `std.sqlite`. */ pub db: bool, /** It hashes passwords. */ pub argon: bool, /** It runs several tasks, so it needs threads. */ pub tasks: bool }
 
@@ -139,10 +145,10 @@ pub fn int_lit(i: i64) -> String { if i == i64::MIN { "INT64_MIN".into() } else 
 /// A number, or true or false, as C writes it.
 fn number(k: &Kind) -> String { match k { Kind::Int(i) => int_lit(*i), Kind::Float(f) => format!("({f:?})"), Kind::Bool(b) => b.to_string(), _ => unreachable!() } }
 
-pub fn compile(mods: &[Module], tests: bool, library: Option<&crate::library::Lib>) -> Result<Output, Vec<Error>> {
-    let mut g = Gen::default();
-    let mut errs = vec![];
-    if let Err(e) = g.declare(mods) { return Err(vec![e]); }
+/// `given`: mistakes that were found while the files were read. `broken`: names of modules that could not be.
+pub fn compile(mods: &[Module], tests: bool, library: Option<&crate::library::Lib>, given: Vec<Error>, broken: Vec<String>) -> Result<Output, Vec<Error>> {
+    let mut g = Gen { errs: given, ..Gen::default() }; g.broken = broken.into_iter().chain(mods.iter().flat_map(|m| m.prog.broken.iter().cloned())).collect();
+    g.declare(mods);
     let p = &mods[0].prog;
     let (mut protos, mut bodies, mut test_calls, mut ntests) = (String::new(), String::new(), String::new(), 0);
     let mut find: HashMap<String, (&Func, &str)> = HashMap::new();
@@ -155,20 +161,24 @@ pub fn compile(mods: &[Module], tests: bool, library: Option<&crate::library::Li
             let cname = if f.is_test { ntests += 1; format!("test_{ntests}") } else { format!("fn_{}", cid(&full)) };
             if f.is_test { let _ = writeln!(test_calls, "  failed += ct_test({}, {cname}());", cstr(&f.name)); }
             // A generic function is checked here with its types open; code is made later, for the types in use.
-            let keys = if f.is_test { vec![] } else { g.funcs[&full].keys.clone() };
+            let keys = if f.is_test { vec![] } else { match g.funcs.get(&full) { Some(s) => s.keys.clone(), None if f.generics.is_empty() => vec![], None => continue } };
             let saved = if keys.is_empty() { None } else { Some((g.types.clone(), g.ops.clone(), g.sys.clone(), g.made.clone(), g.queue.len(), g.lambdas.len())) };
-            match g.func(f, &cname, &m.name, keys.iter().map(|k| Type::Param(k.clone())).collect()) { Ok(x) => if keys.is_empty() { add(x) }, Err(e) => errs.push(e) }
+            match g.func(f, &cname, &m.name, keys.iter().map(|k| Type::Param(k.clone())).collect()) { Ok(x) => if keys.is_empty() { add(x) }, Err(e) => g.report(e) }
             if let Some((t, o, s, m, q, l)) = saved { g.types = t; g.ops = o; g.sys = s; g.made = m; g.queue.truncate(q); g.lambdas.truncate(l); }
         }
     }
     let mut at = 0; let warned = g.warnings.len();
-    while errs.is_empty() && at < g.queue.len() {
+    while !g.failed && g.errs.is_empty() && at < g.queue.len() {
         let i = &g.queue[at]; let ((f, m), args, name) = (find[&i.full], i.args.clone(), cid(&i.name)); g.steps = i.steps; at += 1;
-        match g.func(f, &format!("fn_{name}"), m, args) { Ok(x) => add(x), Err(e) => errs.push(e) }
+        match g.func(f, &format!("fn_{name}"), m, args) { Ok(x) => add(x), Err(e) => g.report(e) }
     }
     g.warnings.truncate(warned);
     for (head, body) in &g.lambdas { protos.push_str(head); bodies.push_str(body); }
-    if !errs.is_empty() { errs.sort_by_key(|e| (e.pos.file, e.pos.line, e.pos.col)); return Err(errs); }
+    if g.failed || !g.errs.is_empty() {
+        let mut errs = std::mem::take(&mut g.errs); errs.sort_by_key(|e| (e.pos.file, e.pos.line, e.pos.col));
+        if errs.is_empty() { errs.push(Error { pos: Pos { file: 0, line: 1, col: 1 }, msg: "internal error: there is a mistake in this program, but the compiler can't say where".into(), hint: Some("this is a Codi bug; please report it with the program".into()) }); }
+        return Err(errs);
+    }
     let (exports, faces) = crate::library::write(&mut g, &mods[0], library).map_err(|e| vec![e])?;
     let entry = if library.is_some() { exports } else if tests {
         format!("static int ct_test(const char *name, ty_FN r) {{\n  int64_t n = 0; while (name[n]) n++;\n  ct_text parts[4] = {{ r.e ? CT_T(\"FAIL  \") : CT_T(\"ok    \"), {{ name, n, 0 }}, r.e ? CT_T(\"\\n        \") : CT_T(\"\"), r.e ? *r.e : CT_T(\"\") }};\n  CT_CLEAN(drop_T) ct_text t = ct_cat(4, parts); ct_print(t); if (!r.e) return 0; CT_CLEAN(drop_T) ct_text e = ct_take_error(r.e); return 1;\n}}\n#ifdef __wasm__\n__attribute__((export_name(\"codi_main\")))\n#endif\nint main(int argc, char **argv) {{\n#ifndef __wasm__\n  ct_argc = argc; ct_argv = argv;\n#endif\n  int failed = 0;\n{test_calls}  ct_memory_report(); ct_host_exit(failed ? 1 : 0);\n}}\n")
@@ -231,6 +241,46 @@ impl Gen {
         }
         o.push_str(rest); o
     }
+    // ---- after a mistake ----
+    /// Notes a mistake, unless it only follows from one that has been noted.
+    pub fn report(&mut self, e: Error) {
+        self.dirty = true; self.failed = true;
+        let follows = e.msg.is_empty() || e.msg.split('`').skip(1).step_by(2).any(|n| self.broken.contains(n) || n.split_once('.').is_some_and(|(a, _)| self.broken.contains(a)) || n.rsplit_once('.').is_some_and(|(_, b)| self.broken.contains(b)));
+        if !follows && !self.errs.iter().any(|x| x.pos == e.pos && x.msg == e.msg) { self.errs.push(e); }
+    }
+    pub fn tell(&mut self, r: Res<()>) { if let Err(e) = r { self.report(e); } }
+    /// Does something. If there is a mistake in it, that is noted, and everything around it goes on.
+    pub fn soft<T>(&mut self, f: impl FnOnce(&mut Self) -> Res<T>) -> Option<T> {
+        let (s, l, z) = (self.scopes.len(), self.loops, self.frozen.len());
+        match f(self) { Ok(x) => Some(x), Err(e) => { self.scopes.truncate(s); self.loops = l; self.frozen.truncate(z); self.report(e); None } }
+    }
+    /// A name that would exist if there was no mistake. Nobody hears of what uses it.
+    fn lose(&mut self, n: &str) { let level = self.held_by.len(); if n != "_" { self.scopes.last_mut().unwrap().insert(n.into(), Var { c: "lost".into(), ty: Type::Never, mutable: true, owned: true, level }); } }
+    fn lost(&self, n: &str) -> bool { self.var(n).is_some_and(|v| v.ty == Type::Never) }
+    pub fn is_ruined(&self, t: &Type) -> bool { matches!(t, Type::User(n) if self.insts.get(n).is_some_and(|i| self.ruined.contains(&i.0))) }
+    /// Help for a name that does not exist: the one that was probably meant.
+    pub fn near<'a>(n: &str, all: impl Iterator<Item = &'a str>) -> Option<String> {
+        let far = |a: &str, b: &str| { // How many letters have to change. Two that are swapped count as one.
+            let (a, b): (Vec<char>, Vec<char>) = (a.to_lowercase().chars().collect(), b.to_lowercase().chars().collect()); let mut rows = vec![(0..=b.len()).collect::<Vec<usize>>()];
+            for i in 1..=a.len() { let mut r = vec![i]; for j in 1..=b.len() { let mut x = (rows[i - 1][j] + 1).min(r[j - 1] + 1).min(rows[i - 1][j - 1] + (a[i - 1] != b[j - 1]) as usize); if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] { x = x.min(rows[i - 2][j - 2] + 1); } r.push(x); } rows.push(r); }
+            rows[a.len()][b.len()]
+        };
+        let most = match n.chars().count() { 0..=2 => 0, 3..=5 => 1, _ => 2 };
+        all.filter(|x| *x != n && x.len().abs_diff(n.len()) <= most).map(|x| (far(n, x), x)).filter(|x| x.0 <= most).min().map(|x| x.1.to_string())
+    }
+    /// Names of functions, constants or types that can be used here, without a dot.
+    fn around<'a, T>(&'a self, all: &'a HashMap<String, T>) -> Vec<&'a str> {
+        let own = if self.cur.is_empty() { String::new() } else { format!("{}.", self.cur) }; let std = format!("{PRELUDE}.");
+        all.keys().filter_map(|k| k.strip_prefix(&own).filter(|r| !r.contains('.')).or_else(|| k.strip_prefix(&std).filter(|r| !r.contains('.') && !self.private.contains(k)))).collect()
+    }
+    fn no_such<T>(&self, pos: Pos, what: &str, n: &str, all: Vec<&str>) -> Res<T> {
+        // Among thousands of names, looking for a similar one takes a while, so after many mistakes nobody does.
+        let m = format!("there is no {what} named `{n}`"); let near = if self.errs.len() < 100 { Self::near(n, all.into_iter()) } else { None };
+        match near { Some(x) => hint(pos, m, format!("did you mean `{x}`?")), None => err(pos, m) }
+    }
+    pub fn no_type<T>(&self, n: &str, pos: Pos) -> Res<T> { self.no_such(pos, "type", n, self.around(&self.defs).into_iter().chain(["Int", "Float", "Bool", "Text", "List", "Secret", "Nothing"]).collect()) }
+    fn no_variable<T>(&self, n: &str, pos: Pos) -> Res<T> { self.no_such(pos, "variable", n, self.scopes.iter().flat_map(|s| s.iter().filter(|v| v.1.ty != Type::Never).map(|v| v.0.as_str())).chain(self.around(&self.consts)).collect()) }
+
     fn tmp(&mut self) -> String { self.n += 1; format!("t{}", self.n) }
 
     // ---- layout ----
@@ -299,9 +349,6 @@ impl Gen {
         fns += &self.emit_ops();
         Ok(format!("{fwd}{defs}{fns}"))
     }
-    pub fn struct_loop(&self, t: &Type, target: &str, seen: &mut BTreeSet<String>) -> bool {
-        match t { Type::Secret(t) => self.struct_loop(t, target, seen), Type::User(n) if self.structs.contains_key(n) => n == target || seen.insert(n.clone()) && self.structs[n].iter().any(|(_, t)| self.struct_loop(t, target, seen)), _ => false }
-    }
     fn define(&self, t: &Type, done: &mut BTreeSet<Type>, out: &mut String) {
         if !done.insert(t.clone()) { return; }
         let c = ctype(t);
@@ -332,14 +379,15 @@ impl Gen {
     // ---- functions ----
     fn func(&mut self, f: &Func, cname: &str, module: &str, targs: Vec<Type>) -> Res<(String, String)> {
         self.cur = module.into(); self.depth = 0; self.empty = targs.contains(&Type::Nothing); self.tparams = f.generics.iter().map(|g| g.0.clone()).zip(targs).collect();
+        self.dirty = false; self.unsure = false;
         let ret = self.globalize(&f.ret, f.pos)?; self.know(&ret);
-        for (u, pos) in &f.uses { if parts(u).is_empty() { return hint(*pos, format!("there is no permission named `{u}`"), format!("choose from: {}. `fs` means both `fs.read` and `fs.write`, and `net` both `net.connect` and `net.listen`", EFFECTS.iter().map(|e| e.0).collect::<Vec<_>>().join(", "))); } }
+        for (u, pos) in &f.uses { if parts(u).is_empty() { self.unsure = true; self.tell(hint(*pos, format!("there is no permission named `{u}`"), format!("choose from: {}. `fs` means both `fs.read` and `fs.write`, and `net` both `net.connect` and `net.listen`", EFFECTS.iter().map(|e| e.0).collect::<Vec<_>>().join(", ")))); } }
         self.scopes = vec![HashMap::new()]; self.loops = 0; self.frozen.clear(); self.changed.clear(); self.shared.clear(); self.indexed.clear(); self.seen_uses.clear();
         self.ret = Some(ret.clone()); self.uses = f.uses.iter().map(|u| u.0.clone()).collect(); self.held = f.uses.iter().flat_map(|u| parts(&u.0)).collect();
         self.fname = if f.is_test { format!("test \"{}\"", f.name) } else { pretty(&qual(module, &f.name)) };
         let mut ps = vec![];
         for p in &f.params {
-            let t = self.globalize(&p.ty, p.pos)?; let c = self.bind(&p.name, t.clone(), p.var, false, p.pos)?;
+            let Some((t, c)) = self.soft(|g| { let t = g.globalize(&p.ty, p.pos)?; let c = g.bind(&p.name, t.clone(), p.var, false, p.pos)?; Ok((t, c)) }) else { self.lose(&p.name); continue };
             ps.push(format!("{} {}{c}", ctype(&t), if p.var { "*" } else { "" }));
             // The caller's list may be shared, so changes through a `var` parameter always check.
             if p.var { let at = format!("(*{c})"); self.shared.insert(at.clone()); if let Some(v) = self.scopes[0].get_mut(&p.name) { v.c = at; } }
@@ -361,6 +409,7 @@ impl Gen {
     }
     /// Ends a body whose last line can be passed.
     fn finish(&self, body: &mut String, ret: &Type, who: &str, pos: Pos) -> Res<()> {
+        if self.dirty { return Ok(()); } // The line with the mistake may be the one that returns.
         match ret {
             Type::Nothing => body.push_str("return 0;\n"),
             Type::Fallible(x) if **x == Type::Nothing => { let _ = writeln!(body, "return ({}){{ 0 }};", ctype(ret)); }
@@ -379,7 +428,7 @@ impl Gen {
     pub fn need(&mut self, u: &str, who: &str, pos: Pos) -> Res<()> {
         let all = parts(u); self.seen_uses.extend(all.iter().copied());
         let missing: Vec<&str> = all.iter().copied().filter(|p| !self.held.contains(p)).collect();
-        if !missing.is_empty() {
+        if !missing.is_empty() && !self.unsure {
             // All of a group is asked for by its short name, and part of it by the part.
             let whole = missing.len() == all.len(); let u = if whole { u.to_string() } else { missing.join(", ") };
             let what = GROUPS.iter().find(|g| whole && g.0 == u).map_or_else(|| missing.iter().map(|m| EFFECTS.iter().find(|e| e.0 == *m).unwrap().1).collect::<Vec<_>>().join(" and "), |g| g.1.to_string());
@@ -396,24 +445,28 @@ impl Gen {
         self.scopes.pop(); r
     }
     fn stmts_in(&mut self, b: &[Stmt], result: Option<&str>, want: Option<&Type>) -> Res<(String, Type)> {
-        let (mut o, mut last) = (String::new(), Type::Nothing);
+        let (mut o, mut last, mut told) = (String::new(), Type::Nothing, false);
         for (i, s) in b.iter().enumerate() {
-            if last == Type::Never { return hint(s.pos, "this line can never run", "it comes after a return, fail, break or endless loop"); }
-            match (&s.kind, result) {
-                (StmtKind::Expr(e), Some(r)) if i + 1 == b.len() => {
-                    let x = self.expr(e, want)?; self.handled(&x, e.pos)?;
-                    if matches!(x.ty, Type::Nothing | Type::Never) { let _ = writeln!(o, "{};", x.code); } else {
-                        // A local that ends with this block hands its value over instead of sharing it.
-                        let last_use = x.place == Some(true) && self.managed(&x.ty) && matches!(&e.kind, Kind::Name(n) if self.scopes.last().unwrap().contains_key(n));
-                        let c = if last_use { format!("CT_MOVE({})", x.code) } else { self.own(&x) };
-                        let _ = writeln!(o, "{r} = {c};");
-                    }
-                    last = x.ty;
-                }
-                _ => last = self.stmt(s, &mut o)?,
-            }
+            if last == Type::Never && !told { told = true; self.tell(hint(s.pos, "this line can never run", "it comes after a return, fail, break or endless loop")); }
+            let end = i + 1 == b.len(); let r = result.filter(|_| end);
+            if let Some(t) = self.soft(|g| g.one(s, r, want, &mut o)) { last = t; continue; }
+            last = Type::Nothing;
+            match &s.kind { StmtKind::Let { name, .. } => self.lose(name), StmtKind::Bad(names, blocks) if blocks.is_empty() => for n in names { self.lose(n) }, _ => {} }
+            if r.is_some() { return known(s.pos); }
         }
         Ok((o, last))
+    }
+    /// One statement. With `result`, it is the last one and gives the value of its block.
+    fn one(&mut self, s: &Stmt, result: Option<&str>, want: Option<&Type>, o: &mut String) -> Res<Type> {
+        let (StmtKind::Expr(e), Some(r)) = (&s.kind, result) else { return self.stmt(s, o) };
+        let x = self.expr(e, want)?; self.handled(&x, e.pos)?;
+        if matches!(x.ty, Type::Nothing | Type::Never) { let _ = writeln!(o, "{};", x.code); } else {
+            // A local that ends with this block hands its value over instead of sharing it.
+            let last_use = x.place == Some(true) && self.managed(&x.ty) && matches!(&e.kind, Kind::Name(n) if self.scopes.last().unwrap().contains_key(n));
+            let c = if last_use { format!("CT_MOVE({})", x.code) } else { self.own(&x) };
+            let _ = writeln!(o, "{r} = {c};");
+        }
+        Ok(x.ty)
     }
     fn handled(&self, x: &V, pos: Pos) -> Res<()> { if let Type::Fallible(_) = x.ty { hint(pos, "this can fail, and the error is not handled", "put `try` in front to pass the error up, or add `catch` with a fallback") } else { Ok(()) } }
     pub fn value(&mut self, e: &Expr, want: Option<&Type>) -> Res<V> {
@@ -431,6 +484,10 @@ impl Gen {
     fn stmt(&mut self, s: &Stmt, o: &mut String) -> Res<Type> {
         let line = s.pos.line;
         match &s.kind {
+            StmtKind::Bad(names, blocks) => {
+                for b in blocks { self.soft(|g| { g.scopes.push(HashMap::new()); for n in names { g.lose(n); } g.loops += 1; let r = g.stmts(b, None, None); g.loops -= 1; g.scopes.pop(); r }); }
+                return known(s.pos);
+            }
             StmtKind::Let { name, mutable, ty, value } => {
                 let ty = match ty { Some(t) => Some(self.globalize(t, s.pos)?), None => None };
                 let x = self.value(value, ty.as_ref())?;
@@ -484,13 +541,13 @@ impl Gen {
             StmtKind::Fail(e) => { let c = self.fallible_ret(s.pos, "fail")?; let x = self.value(e, Some(&Type::Text))?; let _ = writeln!(o, "return ({c}){{ .e = ct_fail({}) }};", self.own(&x)); return Ok(Type::Never); }
             StmtKind::Expect(e, text) => { let c = self.fallible_ret(s.pos, "expect")?; let x = self.value(e, Some(&Type::Bool))?; let _ = writeln!(o, "if (!({})) return ({c}){{ .e = ct_fail(CT_T({})) }};", x.code, cstr(&format!("line {line}: expected {text}"))); }
             StmtKind::While(c, b) => {
-                let x = self.value(c, Some(&Type::Bool))?;
+                let x = self.condition(c);
                 self.loops += 1; let r = self.stmts(b, None, None); self.loops -= 1;
-                let _ = writeln!(o, "while ({}) {{\n{}}}", x.code, r?.0);
+                let _ = writeln!(o, "while ({x}) {{\n{}}}", r?.0);
                 if matches!(c.kind, Kind::Bool(true)) && !has_break(b) { return Ok(Type::Never); }
             }
             StmtKind::ForRange(n, a, b, body) => {
-                let (a, b) = (self.value(a, Some(&Type::Int))?, self.value(b, Some(&Type::Int))?);
+                let [a, b] = [a, b].map(|x| self.soft(|g| g.value(x, Some(&Type::Int))).unwrap_or_else(|| v("0", Type::Int)));
                 let (i, end) = (self.tmp(), self.tmp());
                 self.scopes.push(HashMap::new());
                 let c = self.bind(n, Type::Int, false, true, s.pos)?;
@@ -498,8 +555,9 @@ impl Gen {
                 let _ = writeln!(o, "{{ int64_t {i} = {}; const int64_t {end} = {}; for (; {i} < {end}; {i}++) {{ const int64_t {c} = {i}; (void){c};\n{}}} }}", a.code, b.code, r?.0);
             }
             StmtKind::ForEach(n, l, body) => {
-                let x = self.value(l, None)?;
-                let Type::List(et) = &x.ty else { return hint(l.pos, format!("can't loop over {}", x.ty), "loop over a List, or a range such as 0..10") };
+                let x = self.soft(|g| { let x = g.value(l, None)?; if let Type::List(_) = x.ty { Ok(x) } else { hint(l.pos, format!("can't loop over {}", x.ty), "loop over a List, or a range such as 0..10") } });
+                let Some(x) = x else { self.scopes.push(HashMap::new()); self.lose(n); self.loops += 1; self.stmts(body, None, None)?; self.loops -= 1; self.scopes.pop(); return known(s.pos) };
+                let Type::List(et) = &x.ty else { unreachable!() };
                 let (l2, i) = (self.tmp(), self.tmp());
                 let root = self.root(l); let froze = root.is_some(); if let Some(r) = root { self.frozen.push(r); }
                 self.scopes.push(HashMap::new());
@@ -524,7 +582,8 @@ impl Gen {
     pub fn target(&mut self, e: &Expr) -> Res<(String, Type)> {
         match &e.kind {
             Kind::Name(n) => {
-                let Some(x) = self.var(n) else { return err(e.pos, format!("there is no variable named `{n}`")) };
+                if self.lost(n) { return known(e.pos); }
+                let Some(x) = self.var(n) else { return self.no_variable(n, e.pos) };
                 if x.level < self.held_by.len() { return hint(e.pos, format!("`{n}` can't be changed here, because this function holds its own copy of it"), "return the new value instead, or use a loop"); }
                 if !x.mutable { return hint(e.pos, format!("`{n}` can't be changed"), if x.owned { format!("declare it with `var {n}` to allow changes") } else { format!("make a changeable copy first: `var my_{n} = {n}`. To change the caller's value, declare a parameter as `var {n}: ...`") }); }
                 if self.frozen.contains(&x.c) { return hint(e.pos, format!("`{n}` can't change while a loop is reading it"), "collect the changes in a new list, then assign it after the loop"); }
@@ -545,18 +604,22 @@ impl Gen {
     }
 
     // ---- branches ----
+    fn condition(&mut self, c: &Expr) -> String { self.soft(|g| g.value(c, Some(&Type::Bool))).map_or("0".into(), |x| x.code) }
     fn gen_if(&mut self, c: &Expr, a: &[Stmt], b: Option<&[Stmt]>, r: Option<&str>, want: Option<&Type>) -> Res<(String, Type)> {
         // `else if` goes on in the same chain, so a long one is neither nested in C nor copied at every step.
-        let (mut c, mut a, mut b, mut want) = (c, a, b, want.cloned()); let (mut o, mut before) = (String::new(), vec![]);
+        let (mut c, mut a, mut b, mut want) = (c, a, b, want.cloned()); let (mut o, mut before, mut lost) = (String::new(), vec![], false);
+        // A branch without a known value does not keep the others from being checked.
+        let branch = |g: &mut Self, b: &[Stmt], want: &Option<Type>, lost: &mut bool| g.soft(|g| g.stmts(b, r, want.as_ref())).unwrap_or_else(|| { *lost = true; (String::new(), Type::Never) });
         let mut t = loop {
-            let x = self.value(c, Some(&Type::Bool))?; let (ac, at) = self.stmts(a, r, want.as_ref())?;
-            let _ = write!(o, "if ({}) {{\n{ac}}}", x.code);
+            let x = self.condition(c); let (ac, at) = branch(self, a, &want, &mut lost);
+            let _ = write!(o, "if ({x}) {{\n{ac}}}");
             let Some(other) = b else { if r.is_some() && !matches!(at, Type::Nothing | Type::Never) { return hint(c.pos, "this `if` has no `else`, so it may not produce a value", "add an `else` branch"); } break Type::Nothing };
             if r.is_some() && at != Type::Never { want = Some(at.clone()); }
             before.push((at, other.last().map_or(c.pos, |s| s.pos))); o.push_str(" else ");
             if let [Stmt { kind: StmtKind::Expr(Expr { kind: Kind::If(c2, a2, b2), .. }), .. }] = other { (c, a, b) = (c2, a2, b2.as_deref()); continue; }
-            let (bc, bt) = self.stmts(other, r, want.as_ref())?; let _ = write!(o, "{{\n{bc}}}"); break bt;
+            let (bc, bt) = branch(self, other, &want, &mut lost); let _ = write!(o, "{{\n{bc}}}"); break bt;
         };
+        if lost { return known(c.pos); }
         o.push('\n'); for (at, pos) in before.into_iter().rev() { t = self.join(at, t, r.is_some(), pos)?; }
         Ok((o, t))
     }
@@ -564,17 +627,18 @@ impl Gen {
         match (a, b) { (Type::Never, t) | (t, Type::Never) => Ok(t), (a, b) if a == b || !value => Ok(if value { a } else { Type::Nothing }), (a, b) => err(pos, format!("the branches disagree: one gives {a}, another gives {b}")) }
     }
     fn gen_match(&mut self, s: &Expr, arms: &[(Pattern, Pos, Vec<Stmt>)], r: Option<&str>, want: Option<&Type>, pos: Pos) -> Res<(String, Type)> {
-        let mut x = self.value(s, None)?; let mark = self.changed.len();
+        let x = self.soft(|g| { let x = g.value(s, None)?; if matches!(x.ty, Type::Int | Type::Text | Type::Bool) || matches!(&x.ty, Type::User(n) if g.enums.contains_key(n)) { Ok(x) } else { err(s.pos, format!("can't match on {}", x.ty)) } }); let mark = self.changed.len();
+        let Some(mut x) = x else { for (p, _, body) in arms { self.lost_arm(p, body, r.is_some(), want); } return known(s.pos) };
         let m = self.tmp();
         let mut o = String::new();
         let variants = if let Type::User(n) = &x.ty { self.enums.get(n).cloned() } else { None };
-        if variants.is_none() && !matches!(x.ty, Type::Int | Type::Text | Type::Bool) { return err(s.pos, format!("can't match on {}", x.ty)); }
-        let (mut seen, mut wild, mut ty, mut want) = (BTreeSet::new(), false, Type::Never, want.cloned());
+        let mut lost = false; let (mut seen, mut wild, mut ty, mut want) = (BTreeSet::new(), false, Type::Never, want.cloned());
         for (i, (p, ppos, body)) in arms.iter().enumerate() {
-            if wild { return err(*ppos, "this arm can never run, because `_` above it catches everything"); }
+            if wild { self.tell(err(*ppos, "this arm can never run, because `_` above it catches everything")); }
             self.scopes.push(HashMap::new());
             let mut binds = String::new();
-            let (cond, key) = match (p, &x.ty) {
+            let fits = self.soft(|g| Ok(match (p, &x.ty) {
+                (Pattern::Bad(_), _) => return known(*ppos),
                 (Pattern::Wild, _) => { wild = true; ("1".to_string(), "_".to_string()) }
                 (Pattern::Int(k), Type::Int) => (format!("{m} == {}", int_lit(*k)), k.to_string()),
                 (Pattern::Bool(k), Type::Bool) => (format!("{m} == {k}"), k.to_string()),
@@ -584,24 +648,33 @@ impl Gen {
                     let Some(k) = vs.iter().position(|v| v.0 == *n) else { return hint(*ppos, format!("{} has no variant `{n}`", x.ty), format!("its variants are: {}", vs.iter().map(|v| v.0.as_str()).collect::<Vec<_>>().join(", "))) };
                     let tys = vs[k].1.clone();
                     if names.len() != tys.len() { return err(*ppos, format!("`{n}` holds {} value(s), but this pattern names {}", tys.len(), names.len())); }
-                    for (j, (nm, t)) in names.iter().zip(&tys).enumerate() { if nm == "_" { continue; } let c = self.bind(nm, t.clone(), false, false, *ppos)?; let _ = writeln!(binds, "const {} {c} = {m}.u.v{k}.a{j}{}; (void){c};", ctype(t), if self.boxed(t, en) { "->v" } else { "" }); }
+                    for (j, (nm, t)) in names.iter().zip(&tys).enumerate() { if nm == "_" { continue; } let c = g.bind(nm, t.clone(), false, false, *ppos)?; let _ = writeln!(binds, "const {} {c} = {m}.u.v{k}.a{j}{}; (void){c};", ctype(t), if g.boxed(t, en) { "->v" } else { "" }); }
                     (format!("{m}.tag == {k}"), n.clone())
                 }
                 _ => return err(*ppos, format!("this pattern does not fit a value of type {}", x.ty)),
-            };
-            if !seen.insert(key.clone()) { return err(*ppos, format!("`{key}` is already covered above")); }
-            let (bc, bt) = self.stmts(body, r, want.as_ref())?;
+            }));
+            let Some((cond, key)) = fits else { self.scopes.pop(); lost = true; self.lost_arm(p, body, r.is_some(), want.as_ref()); continue };
+            if !seen.insert(key.clone()) && !(wild && key == "_") { self.tell(err(*ppos, format!("`{key}` is already covered above"))); }
+            let Some((bc, bt)) = self.soft(|g| g.stmts(body, r, want.as_ref())) else { self.scopes.pop(); lost = true; continue };
             self.scopes.pop();
             if r.is_some() && !matches!(bt, Type::Never) && want.is_none() { want = Some(bt.clone()); }
-            ty = if i == 0 { bt } else { self.join(ty, bt, r.is_some(), *ppos)? };
+            ty = if i == 0 { bt } else { match self.join(ty.clone(), bt, r.is_some(), *ppos) { Ok(t) => t, Err(e) => { self.report(e); lost = true; ty } } };
             let _ = writeln!(o, "{}if ({cond}) {{\n{binds}{bc}}}", if i > 0 { "else " } else { "" });
         }
+        if lost { return known(pos); }
         let missing: Vec<String> = if wild { vec![] } else if let Some(vs) = &variants { vs.iter().filter(|v| !seen.contains(&v.0)).map(|v| v.0.clone()).collect() } else if x.ty == Type::Bool { ["true", "false"].iter().filter(|b| !seen.contains(**b)).map(|b| b.to_string()).collect() } else { vec!["every other value".into()] };
         if !missing.is_empty() { return hint(pos, format!("this `match` does not cover: {}", missing.join(", ")), "add the missing cases, or `_ =>` for everything else"); }
         o.push_str("else __builtin_unreachable();\n}\n");
         self.guard(s, &mut x, mark);
         o.insert_str(0, &format!("{{ {} {m} = {}; (void){m};\n", if x.place.is_none() { self.decl(&x.ty) } else { ctype(&x.ty) }, x.code));
         Ok((o, ty))
+    }
+    /// What an arm does, when its pattern or the value to match has a mistake.
+    fn lost_arm(&mut self, p: &Pattern, body: &[Stmt], value: bool, want: Option<&Type>) {
+        let names = match p { Pattern::Variant(_, n) | Pattern::Bad(n) => &n[..], _ => &[] }; self.scopes.push(HashMap::new()); for n in names { self.lose(n); }
+        // Where its last line gives the value, that line is checked only if the type of the value is known.
+        if !value || want.is_some() { let r = value.then_some("lost"); self.soft(|g| g.stmts(body, r, want)); } else { let b = match body { [b @ .., Stmt { kind: StmtKind::Expr(_), .. }] => b, b => b }; self.soft(|g| g.stmts(b, None, None)); }
+        self.scopes.pop();
     }
     fn branch_value(&mut self, e: &Expr, want: Option<&Type>) -> Res<V> {
         let t = self.tmp();
@@ -687,7 +760,8 @@ impl Gen {
         };
         self.call_fn(&f, Some((x, e, mark)), &[], None, e.pos)
     }
-    fn expr(&mut self, e: &Expr, want: Option<&Type>) -> Res<V> {
+    fn expr(&mut self, e: &Expr, want: Option<&Type>) -> Res<V> { let x = self.expr_in(e, want)?; if self.is_ruined(&x.ty) { return known(e.pos); } Ok(x) }
+    fn expr_in(&mut self, e: &Expr, want: Option<&Type>) -> Res<V> {
         let (pos, line) = (e.pos, e.pos.code());
         Ok(match &e.kind {
             Kind::Int(_) => v(number(&e.kind), Type::Int),
@@ -704,6 +778,7 @@ impl Gen {
                 let n = a.len(); let (code, fx) = self.seq(&a, |x| format!("ct_cat({n}, (ct_text[]){{ {} }})", x.join(", ")));
                 V { code, ty: Type::Text, place: None, fx }
             }
+            Kind::Name(n) | Kind::Call(n, _) if self.lost(n) => return known(pos),
             Kind::Name(n) => {
                 if let Some(t) = self.var(n).filter(|x| x.level < self.held_by.len()).map(|x| x.ty.clone()) {
                     let held = self.held_by.last_mut().unwrap(); if !held.iter().any(|h| h.0 == *n) { held.push((n.clone(), t.clone())); }
@@ -715,12 +790,12 @@ impl Gen {
                 if self.resolve(n, pos, |g, f| g.interfaces.contains_key(f))?.is_some() { return hint(pos, format!("`{n}` is an interface, not a value"), "call its functions on a value, as in `x.area()`"); }
                 if BUILTINS.contains(&n.as_str()) { return hint(pos, format!("`{n}` is built in, so it can't be used as a value"), format!("wrap it, as in `fn(x: Text) = {n}(x)`")); }
                 if self.is_module(n) { return hint(pos, format!("`{n}` is a module, not a value"), format!("name something inside it, as in `{n}.something`")); }
-                return err(pos, format!("there is no variable named `{n}`"));
+                return self.no_variable(n, pos);
             }
             Kind::List(items) => {
                 let mut et = match want { Some(Type::List(t)) => Some((**t).clone()), _ => None };
                 let mut a = vec![];
-                for i in items { let x = self.value(i, et.as_ref())?; a.push((self.own(&x), x.fx)); et = Some(x.ty); }
+                let mut lost = false; for i in items { let Some(x) = self.soft(|g| g.value(i, et.as_ref())) else { lost = true; continue }; a.push((self.own(&x), x.fx)); et = Some(x.ty); } if lost { return known(pos); }
                 let Some(et) = et else { return hint(pos, "the type of this empty list is unknown", "write it down, as in `var names: List[Text] = []`") };
                 let t = Type::List(Box::new(et.clone())); self.know(&t);
                 let (c, m, k) = (ctype(&t), mangle(&t), self.tmp());
@@ -857,7 +932,11 @@ impl Gen {
                     let (code, fx) = self.seq(&l, |y| tpl.replace("L)", &format!("{line})")).replace('@', &y.join(", ")));
                     return Ok(V { code, ty: ret, place: None, fx: if tpl.contains("L)") { fx.max(STOPS) } else { fx } });
                 }
-                let Some(f) = self.find_method(&x.ty, m, pos)? else { return err(pos, format!("{} has no method `{m}`", x.ty)) };
+                let Some(f) = self.find_method(&x.ty, m, pos)? else {
+                    let base = format!("{}.", match &x.ty { Type::User(n) => self.insts[n].0.clone(), Type::List(_) => qual(PRELUDE, "List"), Type::Text => qual(PRELUDE, "Text"), _ => "?".into() });
+                    let more: &[&str] = match &x.ty { Type::Text => &["slice", "byte", "trim", "find", "split", "parse_int", "parse_float"], Type::List(_) => &["push", "pop", "join"], _ => &[] };
+                    let msg = format!("{} has no method `{m}`", x.ty); return match Self::near(m, self.funcs.keys().filter_map(|k| k.strip_prefix(&base)).chain(more.iter().copied())) { Some(x) => hint(pos, msg, format!("did you mean `{x}`?")), None => err(pos, msg) };
+                };
                 self.call_fn(&f, Some((x, a, mark)), args, want, pos)?
             }
             Kind::Call(n, args) if matches!(self.var(n), Some(Var { ty: Type::Func(..), .. })) => {
@@ -1085,7 +1164,7 @@ static int one_{id}(void *all, int64_t i) {{ struct all_{id} *x = all; {cr} r = 
                 _ => { let op = if n == "wrap_add" { "+" } else { "*" }; let l = [self.look(&a[0]), self.look(&a[1])]; let (code, fx) = self.seq(&l, |x| format!("((int64_t)((uint64_t){} {op} (uint64_t){}))", x[0], x[1])); V { code, ty: Type::Int, place: None, fx } }
             });
         }
-        let Some(f) = self.resolve(n, pos, |g, f| g.funcs.contains_key(f))? else { if n == "embed" { return hint(pos, "`embed` can only be the whole value of a constant", "write `const PAGE = embed(\"page.html\")` outside functions, and use `PAGE` here"); } return err(pos, format!("there is no function named `{n}`")) };
+        let Some(f) = self.resolve(n, pos, |g, f| g.funcs.contains_key(f))? else { if n == "embed" { return hint(pos, "`embed` can only be the whole value of a constant", "write `const PAGE = embed(\"page.html\")` outside functions, and use `PAGE` here"); } return self.no_such(pos, "function", n, self.around(&self.funcs).into_iter().chain(BUILTINS.iter().copied()).collect()) };
         self.call_fn(&f, None, args, want, pos)
     }
 }

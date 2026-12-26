@@ -1,6 +1,7 @@
-mod ast; mod format; mod gen; mod generics; mod kotlin; mod lexer; mod library; mod package; mod parser;
+mod ast; mod format; mod gen; mod generics; mod kotlin; mod lexer; mod library; mod messages; mod package; mod parser;
 use ast::Module;
 use lexer::{Error, Pos};
+use messages::{show, show_all, stop};
 use package::{Graph, Trouble};
 use std::path::{Path, PathBuf};
 use std::process::{exit, Command};
@@ -9,7 +10,8 @@ use std::time::Instant;
 const HELP: &str = concat!("Codi ", env!("CARGO_PKG_VERSION"), " (stage-0 bootstrap compiler)
 
   codi run <file> [-- ...]   compile and run; what follows -- goes to the program
-  codi check <file>          check types, errors and permissions
+  codi check <file> [--json] check types, errors and permissions; --json is for other programs
+  codi explain [number]      say more about a message, such as `codi explain C301`
   codi test <file>           run the tests in a file
   codi format <files> [--check]   tidy the layout, or only report what would change
   codi lock [folder] [--check]    record the exact packages in use, or check them
@@ -46,7 +48,8 @@ const SQLITE_FLAGS: &[&str] = &["-DSQLITE_THREADSAFE=1", "-DSQLITE_DQS=0", "-DSQ
 
 /// A program's modules. `owner` says which package each one belongs to; it is empty for the program's own files
 /// when there is no package, and for the standard modules.
-struct Program { mods: Vec<Module>, owner: Vec<String>, graph: Option<Graph>, root: PathBuf }
+/// `errs`: mistakes found while the files were read. `broken`: modules that could not be.
+struct Program { mods: Vec<Module>, owner: Vec<String>, graph: Option<Graph>, root: PathBuf, errs: Vec<Error>, broken: Vec<String> }
 
 /// The folder of the package that a file belongs to: its own folder or one above it.
 fn package_of(dir: &Path, main: Option<&Path>) -> Option<PathBuf> {
@@ -63,25 +66,23 @@ fn package_of(dir: &Path, main: Option<&Path>) -> Option<PathBuf> {
     }
 }
 fn trouble(t: Trouble) -> ! {
-    match t { Trouble::At { file, src, error } => { show(&[Module { name: String::new(), file, src, prog: Default::default(), uses: vec![] }], &error, "error"); exit(1) } Trouble::Plain(m, h) => stop(&m, &h) }
+    match t { Trouble::At { file, src, error } => { show(&[Module { name: String::new(), file, src, prog: Default::default(), uses: vec![] }], &error, "error"); messages::fail() } Trouble::Plain(m, h) => stop(&m, &h) }
 }
-fn stop(msg: &str, help: &str) -> ! { eprintln!("error: {msg}\n     = help: {help}\n"); exit(1) }
 
 /// The main file, the modules it uses (each one once), and the prelude.
 fn load(main: &str) -> Program {
     let src = std::fs::read_to_string(main).unwrap_or_else(|e| die(&format!("can't read {main}: {e}")));
     let dir = Path::new(main).parent().map(Path::to_path_buf).unwrap_or_default();
     let (graph, root) = match package_of(&dir, Some(Path::new(main))) { Some(d) => { let g = package::graph(&d).unwrap_or_else(|t| trouble(t)); g.check_lock().unwrap_or_else(|t| trouble(t)); (Some(g), d) } None => (None, dir) };
-    let own = graph.as_ref().map_or(String::new(), |g| g.root.clone()); let mut p = Program { mods: vec![], owner: vec![], graph, root };
+    let own = graph.as_ref().map_or(String::new(), |g| g.root.clone()); let mut p = Program { mods: vec![], owner: vec![], graph, root, errs: vec![], broken: vec![] };
     p.read(String::new(), main.into(), src, own);
     p.read(generics::PRELUDE.into(), "std/prelude.codi".into(), include_str!("../std/prelude.codi").into(), String::new());
     p.visit(0, &mut vec![]); p.check_allowed(); p
 }
 impl Program {
     fn read(&mut self, name: String, file: String, src: String, owner: String) -> usize {
-        let i = self.mods.len(); let prog = parser::parse(&src, i);
-        self.mods.push(Module { name, file, src, prog: Default::default(), uses: vec![] }); self.owner.push(owner);
-        match prog { Ok(p) => self.mods[i].prog = p, Err(e) => { show(&self.mods, &e, "error"); exit(1) } }
+        let i = self.mods.len(); let (prog, mut errs) = parser::parse_all(&src, i);
+        self.mods.push(Module { name, file, src, prog, uses: vec![] }); self.owner.push(owner); self.errs.append(&mut errs);
         self.embed(i); i
     }
     /// `const PAGE = embed("page.html")` builds a file next to the module into the program. The path stays inside that folder, and a
@@ -90,37 +91,39 @@ impl Program {
         use ast::{Kind, Part}; const MOST: usize = 16 << 20;
         for k in 0..self.mods[i].prog.consts.len() {
             let (_, e, _, _) = &self.mods[i].prog.consts[k]; let Kind::Call(f, args) = &e.kind else { continue }; if f != "embed" { continue; } let pos = e.pos;
-            let fail = |p: &Program, msg: String, h: &str| -> ! { show(&p.mods, &Error { pos, msg, hint: Some(h.into()) }, "error"); exit(1) };
+            // The constant exists all the same, so that whoever uses it is not blamed.
+            macro_rules! fail { ($p:expr, $m:expr, $h:expr) => { { $p.errs.push(Error { pos, msg: $m, hint: Some($h.into()) }); $p.mods[i].prog.consts[k].1.kind = Kind::Text(vec![Part::Lit(String::new())]); continue } } }
             let path = match &args[..] { [ast::Expr { kind: Kind::Text(t), .. }] => match &t[..] { [Part::Lit(s)] => s.clone(), _ => String::new() }, _ => String::new() };
-            if path.is_empty() || path.contains(['\\', '\0']) || !Path::new(&path).components().all(|c| matches!(c, std::path::Component::Normal(_))) { fail(self, "`embed` takes the path of a file next to this one, or in a folder below".into(), "write it as in `const PAGE = embed(\"pages/start.html\")`"); }
-            if self.graph.as_ref().map_or(false, |g| g.root != self.owner[i]) { fail(self, "a package can't use `embed` yet".into(), "its lock file covers only Codi files, so a change would go unnoticed"); }
+            if path.is_empty() || path.contains(['\\', '\0']) || !Path::new(&path).components().all(|c| matches!(c, std::path::Component::Normal(_))) { fail!(self, "`embed` takes the path of a file next to this one, or in a folder below".into(), "write it as in `const PAGE = embed(\"pages/start.html\")`"); }
+            if self.graph.as_ref().map_or(false, |g| g.root != self.owner[i]) { fail!(self, "a package can't use `embed` yet".into(), "its lock file covers only Codi files, so a change would go unnoticed"); }
             let file = Path::new(&self.mods[i].file).parent().map(Path::to_path_buf).unwrap_or_default().join(&path);
-            let data = std::fs::read(&file).unwrap_or_else(|e| fail(self, format!("can't read {}: {e}", file.display()), "the path starts at the folder of this module"));
-            if data.len() > MOST { fail(self, format!("{} is too large to build in", file.display()), "16 MB is the most"); }
-            let Ok(text) = String::from_utf8(data) else { fail(self, format!("{} is not text", file.display()), "only text can be built in, encoded as UTF-8") };
+            let data = match std::fs::read(&file) { Ok(d) => d, Err(e) => fail!(self, format!("can't read {}: {e}", file.display()), "the path starts at the folder of this module") };
+            if data.len() > MOST { fail!(self, format!("{} is too large to build in", file.display()), "16 MB is the most"); }
+            let Ok(text) = String::from_utf8(data) else { fail!(self, format!("{} is not text", file.display()), "only text can be built in, encoded as UTF-8") };
             self.mods[i].prog.consts[k].1.kind = Kind::Text(vec![Part::Lit(text)]);
         }
     }
     /// Loads what a module uses. Depth first, so that a module that leads back to itself is reported with its path.
     fn visit(&mut self, i: usize, stack: &mut Vec<String>) {
         for (path, pos) in self.mods[i].prog.uses.clone() {
-            let fail = |p: &Program, msg: String, hint: Option<String>| -> ! { show(&p.mods, &Error { pos, msg, hint }, "error"); exit(1) };
+            // What uses a module that can't be loaded is not to blame.
+            macro_rules! fail { ($p:expr, $m:expr, $h:expr) => { { $p.errs.push(Error { pos, msg: $m, hint: $h }); $p.broken.push(path[path.len() - 1].clone()); continue } } }
             let (written, short) = (path.join("."), path[path.len() - 1].clone());
             let std = STD.iter().find(|s| s.0 == written);
-            if path[0] == "std" && std.is_none() { fail(self, format!("there is no standard module `{written}`"), Some(format!("choose from: {}", STD.iter().map(|s| s.0).collect::<Vec<_>>().join(", ")))); }
+            if path[0] == "std" && std.is_none() { fail!(self, format!("there is no standard module `{written}`"), Some(format!("choose from: {}", STD.iter().map(|s| s.0).collect::<Vec<_>>().join(", ")))); }
             // Where it comes from: its package, its path in there, and its full name.
-            let (owner, rel, name) = if std.is_some() { (String::new(), path.clone(), written.clone()) } else { self.locate(i, &path).unwrap_or_else(|(m, h)| fail(self, m, Some(h))) };
-            if let Some(k) = stack.iter().position(|s| *s == name) { fail(self, format!("`{name}` leads back to itself: {}", stack[k..].iter().chain([&name]).cloned().collect::<Vec<_>>().join(" -> ")), Some("move what they share into a third module".into())); }
-            if self.mods[i].uses.iter().any(|u| u.0 == short) { fail(self, format!("`{short}` is already in use here"), None); }
+            let (owner, rel, name) = if std.is_some() { (String::new(), path.clone(), written.clone()) } else { match self.locate(i, &path) { Ok(x) => x, Err((m, h)) => fail!(self, m, Some(h)) } };
+            if let Some(k) = stack.iter().position(|s| *s == name) { fail!(self, format!("`{name}` leads back to itself: {}", stack[k..].iter().chain([&name]).cloned().collect::<Vec<_>>().join(" -> ")), Some("move what they share into a third module".into())); }
+            if self.mods[i].uses.iter().any(|u| u.0 == short) { fail!(self, format!("`{short}` is already in use here"), None); }
             self.mods[i].uses.push((short, name.clone()));
             if self.mods.iter().any(|m| m.name == name) { continue; }
             let inside = format!("{}.codi", rel.join("/"));
             let (file, src) = if let Some((_, text)) = std { (inside, text.to_string()) }
                 else if let Some(p) = self.graph.as_ref().filter(|g| g.root != owner).map(|g| &g.all[&owner]) {
-                    match p.files.get(&inside) { Some(s) => (format!("{owner}/{inside}"), s.clone()), None => { let all: Vec<String> = p.files.keys().filter_map(|f| f.strip_suffix(".codi")).map(|f| if f == owner { owner.clone() } else { format!("{owner}.{}", f.replace('/', ".")) }).collect(); fail(self, format!("the package `{owner}` has no module `{written}`"), Some(format!("it has: {}", all.join(", ")))) } }
+                    match p.files.get(&inside) { Some(s) => (format!("{owner}/{inside}"), s.clone()), None => { let all: Vec<String> = p.files.keys().filter_map(|f| f.strip_suffix(".codi")).map(|f| if f == owner { owner.clone() } else { format!("{owner}.{}", f.replace('/', ".")) }).collect(); fail!(self, format!("the package `{owner}` has no module `{written}`"), Some(format!("it has: {}", all.join(", ")))) } }
                 } else {
                     let file = self.root.join(&inside); let or = if self.graph.is_some() { format!(", or be a package listed in {}", package::FILE) } else { String::new() };
-                    match std::fs::read_to_string(&file) { Ok(s) => (file.display().to_string(), s), Err(e) => fail(self, format!("can't open the module `{written}`: {e}"), Some(format!("it should be at {}{or}", file.display()))) }
+                    match std::fs::read_to_string(&file) { Ok(s) => (file.display().to_string(), s), Err(e) => fail!(self, format!("can't open the module `{written}`: {e}"), Some(format!("it should be at {}{or}", file.display()))) }
                 };
             let k = self.read(name.clone(), file, src, owner);
             stack.push(name); self.visit(k, stack); stack.pop();
@@ -154,7 +157,7 @@ impl Program {
             let help = format!("it is needed by {}. If that is right, write: use {} from {:?} allow {}", list(extra.iter().map(|x| x.1.clone()).collect()), d.name, d.path, all.join(", "));
             show(&[Module { name: String::new(), file: p.file.clone(), src: p.src.clone(), prog: Default::default(), uses: vec![] }], &Error { pos: d.pos, msg, hint: Some(help) }, "error"); bad = true;
         } }
-        if bad { exit(1) }
+        if bad { messages::fail() }
     }
 }
 /// `codi lock`: records the packages in use. With `--check` it only says whether the file is up to date.
@@ -172,14 +175,6 @@ fn lock(args: &[String]) {
     for n in old.keys().filter(|n| !g.all.contains_key(*n)) { println!("removed  {n}"); }
     println!("wrote {} with {} package(s)", package::LOCK, g.others().count());
 }
-fn show(mods: &[Module], e: &Error, kind: &str) {
-    let (file, src) = (&mods[e.pos.file].file, &mods[e.pos.file].src);
-    let (l, c) = (e.pos.line, e.pos.col);
-    eprintln!("{kind}: {}\n  --> {file}:{l}:{c}", e.msg);
-    if let Some(t) = src.lines().nth(l.wrapping_sub(1)) { let pad: String = t.chars().take(c - 1).map(|x| if x == '\t' { '\t' } else { ' ' }).collect(); eprintln!("{l:4} | {t}\n     | {pad}^"); }
-    if let Some(h) = &e.hint { eprintln!("     = help: {h}"); }
-    eprintln!();
-}
 fn die(m: &str) -> ! { eprintln!("codi: {m}"); exit(2) }
 
 fn main() {
@@ -194,12 +189,14 @@ fn cli() {
     let (Some(cmd), file) = (args.first(), args.get(1)) else { println!("{HELP}"); return };
     if matches!(cmd.as_str(), "help" | "--help" | "-h") { println!("{HELP}"); return; }
     if matches!(cmd.as_str(), "version" | "--version") { println!("codi {} stage-0", env!("CARGO_PKG_VERSION")); return; }
+    if cmd == "explain" { messages::explain(file.map(String::as_str)); return; }
     if !["run", "check", "test", "permissions", "build", "emit-c", "format", "lock"].contains(&cmd.as_str()) { die(&format!("unknown command `{cmd}`; try `codi help`")); }
     if cmd == "lock" { lock(&args[1..]); return; }
     let Some(file) = file else { die(&format!("`codi {cmd}` needs a file")) };
     if cmd == "format" { tidy(&args[1..]); return; }
+    if args.iter().any(|a| a == "--json") { if cmd != "check" { die("`--json` goes with `codi check`"); } messages::as_json(); }
     let start = Instant::now();
-    let program = load(file); let mods = &program.mods;
+    let mut program = load(file); let (errs, broken) = (std::mem::take(&mut program.errs), std::mem::take(&mut program.broken)); let mods = &program.mods;
     let prog = &mods[0].prog;
     let testing = cmd == "test" || args.iter().any(|a| a == "--tests");
     // `check` accepts files without `main`, such as libraries and test files.
@@ -211,10 +208,11 @@ fn cli() {
         if let Some(p) = &kotlin { if let Err(e) = kotlin::check_package(p) { stop(&e, "use names of letters and digits with dots between them, such as com.example.notes"); } }
         library::Lib { name: n, kotlin }
     });
-    let out = gen::compile(mods, library.is_none() && (testing || matches!(cmd.as_str(), "check" | "permissions") && no_main), library.as_ref()).unwrap_or_else(|es| { for e in &es { show(mods, e, "error"); } eprintln!("{} error(s)", es.len()); exit(1) });
+    let out = gen::compile(mods, library.is_none() && (testing || matches!(cmd.as_str(), "check" | "permissions") && no_main), library.as_ref(), errs, broken).unwrap_or_else(|es| { show_all(mods, &es); messages::fail() });
     let front = start.elapsed();
     for w in &out.gen.warnings { show(mods, w, "warning"); }
     match cmd.as_str() {
+        "check" if messages::done() => {}
         "check" => {
             let own: Vec<&Module> = mods.iter().filter(|m| !m.name.starts_with("std.")).collect(); let files = if own.len() > 1 { format!("{} files, ", own.len()) } else { String::new() };
             println!("ok: {files}{} functions, {} lines, checked in {:.2} ms", own.iter().map(|m| m.prog.funcs.len()).sum::<usize>(), own.iter().map(|m| m.src.lines().count()).sum::<usize>(), front.as_secs_f64() * 1e3)
@@ -251,7 +249,7 @@ fn tidy(args: &[String]) {
     for f in args.iter().filter(|a| *a != "--check") {
         let src = std::fs::read_to_string(f).unwrap_or_else(|e| die(&format!("can't read {f}: {e}")));
         // Only code that parses is touched.
-        if let Err(e) = parser::parse(&src, 0) { show(&[Module { name: String::new(), file: f.clone(), src, prog: Default::default(), uses: vec![] }], &e, "error"); bad = true; continue; }
+        let (_, errs) = parser::parse_all(&src, 0); if !errs.is_empty() { show_all(&[Module { name: String::new(), file: f.clone(), src, prog: Default::default(), uses: vec![] }], &errs); bad = true; continue; }
         let new = match format::format(&src) { Ok(n) if parser::parse(&n, 0).is_ok() => n, Ok(_) => { eprintln!("codi: internal error: formatting {f} would break it, so it was left alone"); bad = true; continue } Err(e) => { eprintln!("codi: internal error: {f} was left alone: {e}"); bad = true; continue } };
         if new == src { continue; }
         changed += 1; println!("{} {f}", if check { "would change" } else { "tidied" });
