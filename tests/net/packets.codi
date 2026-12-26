@@ -1,0 +1,41 @@
+// For `tests/net.py`: answers packets, and sends some.
+use std.net
+use std.tasks
+
+fn answer(p: net.Packet) -> Option[Text]! uses io, clock {
+    if p.data == "crash" {
+        let none = p.data.len - 5
+        print("never {1 / none}")
+    }
+    if p.data == "fail" { fail "asked to fail" }
+    if p.data == "nothing" { return Option.None }
+    if p.data == "slow" {
+        try tasks.sleep(5000)
+        return Option.None
+    }
+    if p.data == "who" { return Option.Some("{p.address} {p.port}") }
+    return Option.Some("got " + p.data)
+}
+
+fn main() -> ! uses io, net, clock, env {
+    let a = args()
+    if a[0] == "serve" {
+        var how = net.on(0)
+        how.address = a[1]
+        how.at_once = try a[2].parse_int()
+        how.limit = try a[3].parse_int()
+        how.plain = true
+        try net.listen_packets(how, fn(l) -> ! {
+            print("port {l.port}")
+            try l.serve(try a[4].parse_int(), answer, fn(why) { print("trouble: {why}") })
+        })
+        return print("ended")
+    }
+    // ask, or ask-outside: host, port, most, limit, text
+    let to = net.plain(a[1], try a[2].parse_int())
+    let most = try a[3].parse_int()
+    try tasks.within(try a[4].parse_int(), fn() = net.packets(if a[0] == "ask-outside" { to.outside_only() } else { to }, fn(p) -> ! {
+        try p.send(a[5])
+        print("answer {try p.receive(most)}")
+    }))
+}

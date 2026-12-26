@@ -196,3 +196,77 @@ fn during[T](id: Int, work: fn(Connection) -> T!) -> T! {
     let closed = rt_close(id, true)
     return result
 }
+
+// Packets (UDP): short messages that arrive whole, or not at all. They can get lost, come twice or in another order, and nothing
+// is encrypted. The sender of a packet can be made up, so an answer should not be much larger than its question.
+
+// A place for packets to and from one other side. Packets of everybody else don't get in.
+pub struct Packets { id: Int }
+// Hands a place for packets to `work`. The target has to be `plain`. Nothing is sent before `send`, so this also works if nobody is
+// there. The system picks a port that is hard to guess.
+pub fn packets[T](target: Target, work: fn(Packets) -> T!) -> T! uses net.connect {
+    if not target.plain { fail "packets are not encrypted, so their target has to be made with net.plain" }
+    if target.trust.len > 0 { fail "packets are not encrypted, so they have no certificates to trust" }
+    return apart(try rt_packets_to(target.host, target.port, target.outside), fn(id) = work(Packets { id: id }))
+}
+// Sends one packet of at most 65507 bytes. That it was sent does not mean that it arrives.
+pub fn Packets.send(p: Packets, data: Text) -> ! = rt_packet_send(p.id, data, "")
+// Waits for the next packet. Without a limit from `tasks.within`, that can take forever. One of more than `most` bytes is dropped and
+// is an error.
+pub fn Packets.receive(p: Packets, most: Int) -> Text! = (try next_packet(p.id, most)).data
+
+// One that came in, and who sent it, or who seems to have.
+pub struct Packet { pub data: Text, pub address: Text, pub port: Int, sender: Text }
+
+pub struct PacketListener { id: Int, pub port: Int, server: Server }
+// Lets others send packets to this program. `work` gets the listener, which is there until `work` ends. On any address but this
+// computer's own, `server.plain` has to be true, because packets are not encrypted.
+pub fn listen_packets[T](server: Server, work: fn(PacketListener) -> T!) -> T! uses net.listen {
+    if server.certificate.len > 0 { fail "packets are not encrypted, so a certificate has no use here" }
+    try server.sensible()
+    return apart(try rt_packets_on(server.address, server.port), fn(id) = work(PacketListener { id: id, port: rt_port(id), server: server }))
+}
+// Waits for the next packet, as `Packets.receive` does.
+pub fn PacketListener.receive(l: PacketListener, most: Int) -> Packet! = next_packet(l.id, most)
+// Sends one packet back to where another one came from. There is no way to send to anybody else.
+pub fn PacketListener.answer(l: PacketListener, to: Packet, data: Text) -> ! = rt_packet_send(l.id, data, to.sender)
+// Answers packets of at most `most` bytes until the program is asked to stop. `answer` can also give nothing, and then nothing is
+// sent. What goes wrong with one packet, even a mistake such as an overflow, ends only the work on that one, and is told to `trouble`.
+pub fn PacketListener.serve(l: PacketListener, most: Int, answer: fn(Packet) -> Option[Text]!, trouble: fn(Text)) -> ! uses net.listen, clock {
+    var workers: List[Int] = []
+    for i in 0..l.server.at_once { workers.push(i) }
+    let started = rt_watch(true)
+    tasks.map_at_most(l.server.at_once, workers, fn(w) -> Bool! {
+        while true {
+            let got = try rt_packet_read(l.id, most, true)
+            if got.len == 0 { return true }
+            rt_alone(fn() -> ! {
+                let p = try packet_of(got, most)
+                try tasks.within(l.server.limit, fn() -> ! {
+                    match try answer(p) { Some(data) => try l.answer(p, data), None => {} }
+                })
+            }) catch why {
+                if rt_wanted() { rt_alone(fn() -> ! { trouble(why) }) catch _ {} }
+            }
+        }
+    }) catch why {
+        let stopped = rt_watch(false)
+        fail why
+    }
+    let stopped = rt_watch(false)
+}
+pub fn serve_packets(server: Server, most: Int, answer: fn(Packet) -> Option[Text]!, trouble: fn(Text)) -> ! uses net.listen, clock = listen_packets(server, fn(l) = l.serve(most, answer, trouble))
+
+fn next_packet(id: Int, most: Int) -> Packet! = packet_of(try rt_packet_read(id, most, false), most)
+fn packet_of(got: List[Text], most: Int) -> Packet! {
+    if got.len != 4 { fail "a packet is longer than {most} bytes" }
+    return Packet { data: got[0], address: got[1], port: try got[2].parse_int(), sender: got[3] }
+}
+fn apart[T](id: Int, work: fn(Int) -> T!) -> T! {
+    let result = work(id) catch why {
+        let closed = rt_close(id, false)
+        fail why
+    }
+    let closed = rt_close(id, false)
+    return result
+}
