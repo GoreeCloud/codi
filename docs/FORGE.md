@@ -29,7 +29,7 @@ Only faults where the builds differ, or where the compiler itself fails, can be 
 
 ## Next to it
 
-Two more tests run with the same seed. `tests/broken.py` damages real files, changes single declarations in them, and gives the compiler short heaps of words in which nothing is where it belongs. `tests/messages.py` plants mistakes in random programs, and the compiler has to report exactly those.
+More tests run with the same seed. `tests/broken.py` damages real files, changes single declarations in them, and gives the compiler short heaps of words in which nothing is where it belongs. `tests/messages.py` plants mistakes in random programs, and the compiler has to report exactly those. `tests/grammar.py` reads programs with nothing but the [grammar](REFERENCE.md#the-grammar), and compares the answer with the compiler. `tests/combine.py` puts every kind of expression in every place where one can stand, and builds what is accepted.
 
 ## What it does not show
 

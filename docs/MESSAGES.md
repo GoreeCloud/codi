@@ -127,10 +127,10 @@ fn main() uses io {
 
 <!--
 expected a new line, found *
-expected a new line after this arm, found *
+expected a new line after this *, found *
 -->
 
-Each statement has a line of its own. Several in one line are separated by `;`.
+Each statement has a line of its own. Several in one line are separated by `;`. Between the fields of a struct, the variants of an enum and the arms of a `match`, a comma will do as well.
 
 Refused:
 
@@ -1064,9 +1064,10 @@ fn main() uses io {
 
 <!--
 this does not produce a value
+`Nothing` is only a result, so no value can have this type
 -->
 
-Something that only does its work, such as `print`, gives nothing back that could be kept or handed over.
+Something that only does its work, such as `print`, gives nothing back that could be kept or handed over. For the same reason `Nothing` can't be the type of a variable, a field or a list. It only stands after `->`.
 
 Refused:
 
