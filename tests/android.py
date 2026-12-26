@@ -3,7 +3,7 @@
 
 Needs the Android SDK and NDK, a Kotlin compiler, and exactly one device (or ANDROID_SERIAL). Nothing is installed: the
 files go to a folder of their own in /data/local/tmp, which is removed afterwards."""
-import os, random, re, shutil, struct, subprocess, sys, tempfile
+import os, random, re, shutil, struct, subprocess, sys, tempfile, time
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent)); from kotlin_here import kotlin_compiler, runtime; from goreemark import cases, write; import database, net, postgres, safety, tasks
 ROOT = Path(__file__).resolve().parent.parent; CODI = ROOT / 'target/release/codi'; done = bad = 0
@@ -89,7 +89,12 @@ with tempfile.TemporaryDirectory() as t:
             r = run(*kotlinc, '-include-runtime' if len(kotlinc) == 1 else '-no-reflect', '-jvm-target', '1.8', '-d', t / 's.jar', t / 's/Safe.kt', 'tests/net/Safe.kt'); ok(r.returncode == 0, 'its Kotlin program compiles', r)
             r = run(tools / 'd8', '--release', '--min-api', '24', '--output', t / 'sdex.jar', t / 's.jar', *runtime(kotlinc)); ok(r.returncode == 0, 'and becomes Android code', r); [run(adb, 'push', p, far + '/') for p in (t / 's/jniLibs' / abi / 'libsafe.so', t / 'sdex.jar')]
             start = lambda *via: safety.Program([adb, 'shell', '-T', f'cd {far} && CLASSPATH={far}/sdex.jar LD_LIBRARY_PATH={far} exec app_process -Xcheck:jni -Djava.library.path={far}:/system/lib64 {far} SafeKt'])
-            def bring(port): run(adb, 'reverse', f'tcp:{port}', f'tcp:{port}')
+            def bring(port):
+                """Lets the device reach this port. A program on the device can be using the same number at the moment, and then nobody would
+                answer there. So this waits until the number is free, and says so if it never is."""
+                end = time.monotonic() + 60
+                while (r := run(adb, 'reverse', f'tcp:{port}', f'tcp:{port}')).returncode and time.monotonic() < end: print(f'wait  the device can\'t have port {port} yet: {(r.stderr or r.stdout).strip()}', flush=True); time.sleep(1)
+                if r.returncode: net.ok(False, f'the device gets port {port}', r.stderr or r.stdout)
             reach = lambda port: int(run(adb, 'forward', 'tcp:0', f'tcp:{port}').stdout)
             bins = postgres.programs(); server = postgres.Postgres(bins, q / 'pg', certs) if bins else print('skip  PostgreSQL: not here'); safety.check.api = api
             try: went, places = safety.check(q, start, peer, certs, bring, (server.port, 'app', postgres.WORD) if server else None); safety.serving(start, peer, certs, reach); safety.large(start, certs)
