@@ -1,6 +1,10 @@
 # Changelogs
 
-## Unreleased: 0.0.28, 2026-12-25
+## Unreleased: 0.0.29, 2026-12-25
+
+- `std.sealing` locks data with a key before it is stored, such as passwords for other services. It notices every change, and opens data only for what it was sealed for. A key can be locked with another one, so each person can have a key of their own. See [Locking data](SEALING.md).
+
+## 0.0.28, not released, 2026-12-25
 
 - **Fixed:** programs with more than about 250 operators, `else if` or calls in a row did not build for the web, for Android or with clang. The compiler said it was fine, and then the C compiler stopped.
 - **Fixed:** decimal numbers could differ between a computer, a phone and a browser. `0.1 * 10.0 - 1.0` was `0.0` on one and `5.551115123125783e-17` on another, because some of them round `a * b + c` only once. Every step is now rounded, everywhere.

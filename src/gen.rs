@@ -41,6 +41,8 @@ fn system(n: &str) -> Option<(&'static str, Vec<Type>, Type, &'static str)> {
         "rt_random" => ("rt_random", vec![Int], Text, "random"), "rt_secret_len" => ("rt_secret_len", vec![Type::Secret(Box::new(Text))], Int, ""), "rt_password_hash" => ("rt_password_hash", vec![Type::Secret(Box::new(Text)), Text, Int, Int], f(Text), ""), "rt_password_check" => ("rt_password_check", vec![Type::Secret(Box::new(Text)), Text], f(Bool), ""),
         "rt_key_new" => ("rt_key_new", vec![Int], f(Type::Secret(Box::new(Text))), "random"), "rt_key_kind" => ("rt_key_kind", vec![Type::Secret(Box::new(Text))], f(Int), ""), "rt_key_public" => ("rt_key_public", vec![Type::Secret(Box::new(Text))], f(Text), ""), "rt_key_opens" => ("rt_key_opens", vec![Text], f(Int), ""),
         "rt_sign" => ("rt_sign", vec![Type::Secret(Box::new(Text)), Int, Text], f(Text), ""), "rt_signed" => ("rt_signed", vec![Text, Int, Text, Text], Bool, ""),
+        "rt_seal_key" => ("rt_seal_key", vec![Type::Secret(Box::new(Text))], f(Int), ""), "rt_seal" => ("rt_seal", vec![Type::Secret(Box::new(Text)), Text, Text, Text], f(Text), ""), "rt_seal_secret" => ("rt_seal", vec![Type::Secret(Box::new(Text)), Text, Type::Secret(Box::new(Text)), Text], f(Text), ""),
+        "rt_unseal" => ("rt_unseal", vec![Type::Secret(Box::new(Text)), Text, Text, Text], f(Text), ""), "rt_unseal_secret" => ("rt_unseal", vec![Type::Secret(Box::new(Text)), Text, Text, Text], f(Type::Secret(Box::new(Text))), ""),
         "rt_db_open" => ("rt_db_open", vec![Text], f(Int), "fs"), "rt_db_read" => ("rt_db_read", vec![Text], f(Int), "fs.read"), "rt_db_memory" => ("rt_db_memory", vec![], f(Int), ""), "rt_db_close" => ("rt_db_close", vec![Int], Bool, ""), "rt_db_copy" => ("rt_db_copy", vec![Int, Int, Int, Text], f(Nothing), "fs.write"),
         "rt_db_start" => ("rt_db_start", vec![Int, Int, Int, Text, Int], f(Int), ""), "rt_db_give" => ("rt_db_give", vec![Int, Int, Int, Int, Float, Text], f(Nothing), ""), "rt_db_step" => ("rt_db_step", vec![Int], f(Bool), ""),
         "rt_db_names" => ("rt_db_names", vec![Int], l(Text), ""), "rt_db_kind" => ("rt_db_kind", vec![Int, Int], Int, ""), "rt_db_int" => ("rt_db_int", vec![Int, Int], Int, ""), "rt_db_float" => ("rt_db_float", vec![Int, Int], Float, ""), "rt_db_text" => ("rt_db_text", vec![Int, Int], Text, ""),
@@ -51,7 +53,7 @@ fn system(n: &str) -> Option<(&'static str, Vec<Type>, Type, &'static str)> {
 }
 
 /// What needs `runtime/codi_secure.h`.
-const SECURE: &[&str] = &["rt_random", "rt_secret_len", "rt_password_hash", "rt_password_check", "rt_key_new", "rt_key_kind", "rt_key_public", "rt_key_opens", "rt_sign", "rt_signed"];
+const SECURE: &[&str] = &["rt_random", "rt_secret_len", "rt_password_hash", "rt_password_check", "rt_key_new", "rt_key_kind", "rt_key_public", "rt_key_opens", "rt_sign", "rt_signed", "rt_seal_key", "rt_seal", "rt_unseal"];
 /// What needs `runtime/codi_net.h`.
 const NET: &[&str] = &["rt_connect", "rt_listen", "rt_accept", "rt_watch", "rt_port", "rt_address", "rt_close", "rt_read", "rt_line", "rt_send", "rt_finish", "rt_protect", "rt_certify", "rt_greet", "rt_message"];
 

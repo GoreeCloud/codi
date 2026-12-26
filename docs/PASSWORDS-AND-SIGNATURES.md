@@ -21,7 +21,7 @@ It needs the permission `random`, so everybody sees which code does something el
 
 ## Passwords
 
-Keep a hash of a password, and never the password:
+Keep a hash of a password, and never the password. Only a password that your program itself needs, to sign in somewhere else, is [locked with a key](SEALING.md) instead.
 
 ```codi
 use std.passwords
