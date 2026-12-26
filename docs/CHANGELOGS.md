@@ -1,7 +1,9 @@
 # Changelogs
 
-## Next, not released
+## Unreleased: 0.0.33, 2026-12-26
 
+- `net.to(host, port).outside_only()` refuses to call this computer and private networks, whatever a name leads to. It is for names that somebody else typed. `net.is_outside(address)` answers the same question for one address. See [Names that somebody else typed](NETWORKING.md#names-that-somebody-else-typed).
+- The field `limit` of a target says how long it may take until a connection is there and encrypted. The time that is spent with the connection afterwards doesn't count.
 - `std.wireguard` sets up private connections between computers with the WireGuard that Linux has: interfaces, addresses, keys and peers. `keep_only` makes the peers exactly those of a list, and leaves the connections of the others alone. See [WireGuard](WIREGUARD.md).
 - The permission `system.network` lets a program change the network settings of this computer. `net` does not include it.
 

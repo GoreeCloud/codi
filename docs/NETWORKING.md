@@ -1,6 +1,6 @@
 # Connections
 
-`std.net` calls other computers, and lets them call you. It carries bytes and text over TCP. Calls to other computers are encrypted with TLS, unless you ask for a plain one. For web pages and web services, there is [`std.http`](HTTP.md) on top of it.
+`std.net` calls other computers, and lets them call you. It carries bytes and text over TCP, and [packets](#packets) over UDP. Calls to other computers are encrypted with TLS, unless you ask for a plain one. For web pages and web services, there is [`std.http`](HTTP.md) on top of it.
 
 ## Calling
 
@@ -30,6 +30,18 @@ net.connect(net.to("files.home", 8443).trusting(try read_file("home-authority.pe
 `net.plain(host, port)` is **not encrypted**. Everybody on the way can read and change what is sent. Use it for programs on the same computer, or inside a network that you trust.
 
 There is no way to encrypt without checking the certificate, because that would only look safe.
+
+### Names that somebody else typed
+
+A name can lead anywhere, also to `127.0.0.1` or to a computer behind your router. If the people who use your program may type a name, they could use it to reach what only your server can reach. So say that you want none of that:
+
+```
+net.connect(net.to(host, 993).outside_only(), work)
+```
+
+The addresses are checked after the name was looked up, and just those are called, so a name that changes its mind in between gains nothing. Refused are this computer, private and shared networks, addresses without a fixed meaning such as `169.254.169.254`, groups, examples, and tunnels such as 6to4. `net.is_outside(address)` gives the same answer for one written address.
+
+**It can't know your own addresses on the internet.** If computers in your network have public IPv6 addresses, protect them with a firewall as well.
 
 ## Serving
 
@@ -93,6 +105,50 @@ Whatever comes from outside can be large, so every call that collects data asks 
 
 `net.listen(how, work)` is there for more control. It gives a listener with `accept(work)`, `serve(answer, trouble)`, `serve_long(answer, trouble)` and `port`. `serve_long` is for connections that stay for long: the limit then only holds for agreeing on the encryption, and your function sets its own with `tasks.within`. With port 0 the system picks a free one.
 
+## Packets
+
+Packets (UDP) are short messages that arrive whole or not at all. They suit questions with short answers, as in DNS. They can get lost, come twice or in another order, so a program that asks has to ask again after a while.
+
+```codi
+use std.net
+use std.tasks
+
+fn main() -> ! uses io, net.connect, clock {
+    let to = net.plain("127.0.0.1", 7071)
+    print(try tasks.within(2000, fn() = net.packets(to, fn(p) -> Text! {
+        try p.send("hello")
+        return p.receive(512)
+    })))
+}
+```
+
+The one that answers:
+
+```codi
+use std.net
+
+fn main() -> ! uses io, net.listen, clock {
+    try net.serve_packets(net.on(7071), 512, fn(p) = Option.Some("you said {p.data}"), fn(why) { print("trouble: {why}") })
+}
+```
+
+| Call | What it does |
+| --- | --- |
+| `net.packets(target, work)` | Hands `work` a place for packets to one other side. The system picks its port |
+| `p.send(data)` | Sends one packet of at most 65507 bytes. That says nothing about whether it arrives |
+| `p.receive(most)` | Waits for the next packet from the other side |
+| `net.listen_packets(how, work)` | Hands `work` a listener, with `port`, `receive(most)`, `answer(packet, data)` and `serve(most, answer, trouble)` |
+| `net.serve_packets(how, most, answer, trouble)` | Answers packets until the program is asked to stop. If `answer` gives `None`, nothing is sent |
+
+A packet has `data`, and the `address` and `port` of its sender.
+
+- **Nothing is encrypted**, so a target has to be made with `net.plain`, and a listener for other computers needs `how.plain = true`.
+- **Strangers are not heard.** A place made with `net.packets` only gets packets from the address and port that it sends to. Somebody on the way can still make up both, so check what the answer says as well.
+- **A sender can be made up.** An answer that is much larger than its question can be used to flood somebody else. Keep answers short, or ask the sender to prove itself first.
+- **A listener can only answer.** It can't send to anybody who did not send first. The answer comes from the same address of the computer that was asked.
+- **Never half a packet.** One that is longer than `most` is dropped and is an error. In `serve`, `trouble` is told.
+- `at_once` and `limit` of a server count for packets as they do for connections. `outside_only()` works too.
+
 ## Permissions
 
 - `net.connect` allows calling other computers, and `net.listen` allows being called. `net` means both.
@@ -100,7 +156,7 @@ Whatever comes from outside can be large, so every call that collects data asks 
 
 ## Time
 
-Waits end when a task is cancelled, or when a limit from `tasks.within` has passed. See [Several tasks at once](TASKS.md). Without a limit, a call to a computer that is switched off can take minutes.
+Waits end when a task is cancelled, or when a limit from `tasks.within` has passed. See [Several tasks at once](TASKS.md). Without a limit, a call to a computer that is switched off can take minutes. To limit only that part, and not what you do with the connection, set `limit` of the target: `var to = net.to(host, 993)`, then `to.limit = 20000`.
 
 ## What the encryption is
 
@@ -128,9 +184,10 @@ Apps can't reach an OpenSSL there, so Codi uses the encryption that belongs to A
 - It is not checked whether an authority has withdrawn a certificate. Most programs outside browsers don't do that either.
 - A server can't ask callers for a certificate, and a caller can't show one.
 - On a system without OpenSSL 3, encrypted connections fail with a message.
-- No UDP yet.
+- Packets are not encrypted, and there is no QUIC. Packets to a group (multicast) are not supported.
+- Packets have not been tested on Android yet.
 - Looking up a name, such as `example.com`, can't be cut short. The system gives up by itself after a while. Written addresses don't have this problem.
-- `net.connect` allows calling any computer. It can't be limited to one yet.
+- `net.connect` allows calling any computer. It can't be limited to one yet. A program can limit itself with `outside_only`.
 - One task at a time can read from a connection, and one can send. They can do that at the same time as each other.
 - In a [library](LIBRARIES.md), other calls wait while one waits for a connection. `serve` doesn't listen for the stop signal there.
 - A web page can't open connections of this kind. There they fail with a message.
