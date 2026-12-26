@@ -184,6 +184,13 @@ def packets(t, name, cc, flags, count, R, *more):
         for i in range(200): ask(s, b'%d' % i)
         ok(woken() - start < 200 * 20, f'{name}: a packet wakes only a few', (woken() - start) / 200)
     code, err = serve.end(); ok(code == 0, f'{name}: two hundred end together', err[-2000:])
+    # Any of those who wait may be the one that is told to stop.
+    late = 0
+    for _ in range(12):
+        serve = serving()
+        with post() as s: ask(s, b'first')
+        late += serve.end(wait=10)[0] != 0
+    ok(not late, f'{name}: {late} of 12 did not stop')
     # The answer comes from the address that was asked. A socket that is connected does not even see another one.
     if sys.platform == 'linux':
         for address, asked in (('0.0.0.0', ('127.0.0.1', '127.0.0.5', '127.9.8.7')), ('::', ('::1', '127.0.0.6'))):
