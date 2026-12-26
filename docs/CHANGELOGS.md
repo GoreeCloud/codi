@@ -11,6 +11,7 @@
 - **Security:** programs and libraries get stack protection, checked C functions, stack that is touched in small steps, and tables that can't be changed, from every C compiler. Ubuntu's gcc did most of that by itself, and others did not. The benchmarks take as long as before.
 - **Changed:** characters that can't be seen, but change how code looks, are refused in every file: `C122` and rule 112. In a text, write their number, as in `\u{202e}`. That works for every character. Rule 108.
 - **Fixed:** programs that use `std.net` can be built with clang on Linux.
+- **Fixed:** the written grammar took `fn() = 1 < 2 < 3`, which the compiler refuses. A comparison is never followed by another one.
 - A weekly job on GitHub opens an issue when SQLite, Argon2 or the SHA-2 code that Codi has copied has a newer version, or SQLite a vulnerability that is repaired.
 - Two tests on Android that failed now and then without a fault in Codi are steadier. They ask for as much as before.
 

@@ -3540,7 +3540,8 @@ Handler     = Block / small Block / !(small '{') Either
 Either      = Both ('or' Both)*
 Both        = Compared ('and' Compared)*
 Compared    = 'not' Compared
-            / Joined (('==' / '!=' / '<' / '<=' / '>' / '>=') Joined)?
+            / Joined (Sign Joined)? !Sign
+Sign        = '==' / '!=' / '<' / '<=' / '>' / '>='
 Joined      = Masked (('|' / '^') Masked)*
 Masked      = Shifted ('&' Shifted)*
 Shifted     = Sum (('<<' / '>>') Sum)*

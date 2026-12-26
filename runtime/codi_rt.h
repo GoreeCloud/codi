@@ -1,9 +1,5 @@
 /* Codi runtime. Memory is reference counted: every owned value is released when its last holder goes away.
    Codi values cannot refer back to themselves, so counting never misses a cycle. Counts are not atomic. */
-/* Asks the system's header files for everything that they know, such as `accept4`. Clang stops at a function that nobody declared. */
-#ifndef _GNU_SOURCE
-#define _GNU_SOURCE
-#endif
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>

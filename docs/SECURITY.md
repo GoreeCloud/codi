@@ -90,7 +90,7 @@ The whole runtime, the parts of the standard library that touch files, connectio
 | `Call.body` copied what it had for each piece. 2.4 MB in tiny pieces took 6 seconds of work. | Medium. Now it takes a quarter of a second. |
 | Characters that turn the direction of writing were accepted, so code could look different from what it does. | Medium, for packages from others |
 | With clang, or on systems other than Ubuntu, programs were built without stack protection and some other defenses. | Low, as it needs another mistake |
-| With clang, no program that uses `std.net` could be built. A header file was asked for too little. | No danger, but Android and the web use clang |
+| With clang, no program that uses `std.net` could be built. A function of the system was used without its declaration. | No danger, but Android and the web use clang |
 | A question to PostgreSQL says in 4 bytes how long it is, and only each value had a limit. With several values of up to 1 GB each, the length could have started again at zero, and a part of a value could have passed for a question of its own. | Low. It takes more than 4 GB from outside, and `std.http` takes 1 MB unless told otherwise. |
 | Two places in the C code trusted that their callers had checked a length. They had. Now both check for themselves. | None today |
 

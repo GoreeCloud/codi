@@ -15,6 +15,10 @@
 #ifndef MSG_NOSIGNAL
 #define MSG_NOSIGNAL 0
 #endif
+/* The C library only names this one for programs that ask for all of its extensions. Without a name, new compilers refuse it. */
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(_GNU_SOURCE)
+extern int accept4(int fd, struct sockaddr *who, socklen_t *size, int flags);
+#endif
 #define CT_SOCKS 16384
 #define CT_PIECE 65536
 /* `below`: the one that this task opened before, plus one. `busy`: who is reading (1) and sending (2) at the moment. */

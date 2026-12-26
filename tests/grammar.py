@@ -243,7 +243,9 @@ def main():
                 if bad < 6: Path(f'/tmp/grammar{bad}.codi').write_text(t); print(f'FAIL  the {"compiler" if a else "grammar"} takes this and the {"grammar" if a else "compiler"} does not: /tmp/grammar{bad}.codi\n' + '\n'.join(re.findall(r'(?:error [^\n]*\n  --> ' + re.escape(str(f)) + r'[^\n]*\n[^\n]*)', said)[:2]))
         # Characters by their number: right at the limits, and just beyond them.
         marks = [r'\u{0}', r'\u{10ffff}', r'\u{10FFFF}', r'\u{110000}', r'\u{d7ff}', r'\u{d800}', r'\u{dfff}', r'\u{e000}', r'\u{000041}', r'\u{0000041}', r'\u{}', r'\u{g}', r'\u{ 41}', r'\u{41 }', r'\u{+41}', r'\u41', r'\u', r'\U{41}', r'\u{41']
-        ask(texts + [f'fn main() uses io {{\n    print("a{x}b")\n}}\n' for x in marks]); batch = []; goals = list(RULES) + list(KINDS); goals.remove('Inside')
+        ask(texts + [f'fn main() uses io {{\n    print("a{x}b")\n}}\n' for x in marks] +
+            # A function without a name goes on as far as it can, so what follows it belongs to it, and is a second comparison.
+            [f'fn f() = {x}\n' for x in ('fn() = 1 < 2 < 3', 'fn() = 1 < [{}] <= -[3]', 'fn() = 1 < 2', '(fn() = 1 < 2) < 3', '1 == 2 == 3', 'not 1 < 2 < 3', '1 < 2 and 2 < 3')]); batch = []; goals = list(RULES) + list(KINDS); goals.remove('Inside')
         for i in range(n):
             batch.append(example(r, short, goals))
             if len(batch) == 200 or i == n - 1: ask(batch); batch = []
