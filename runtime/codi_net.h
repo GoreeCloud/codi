@@ -430,6 +430,16 @@ typedef struct { struct sockaddr_storage who; socklen_t size; int kind; struct i
 typedef union { struct cmsghdr first; char room[256]; } ct_extra;
 #endif
 #ifdef CT_USE_rt_packet_read
+#ifndef __wasm__
+/* Many tasks can serve one place. If all of them watched it, every packet would wake them all, and all but one for nothing. So they
+   take turns: one watches, and the others wait for their turn. A place keeps its lock for good, because somebody could still look at it. */
+static pthread_mutex_t *ct_turns[CT_SOCKS]; static pthread_mutex_t ct_turns_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t *ct_turn_of(int fd) {
+  pthread_mutex_lock(&ct_turns_lock);
+  if (!ct_turns[fd] && (ct_turns[fd] = malloc(sizeof(pthread_mutex_t)))) pthread_mutex_init(ct_turns[fd], NULL);
+  pthread_mutex_t *m = ct_turns[fd]; pthread_mutex_unlock(&ct_turns_lock); return m;
+}
+#endif
 /* Waits for the next packet of at most `most` bytes. Gives what is in it, the address and the port of its sender, and what an answer
    needs. A longer one is dropped, and gives one empty text. Gives nothing if `stops` and the program was asked to stop. */
 static ty_FLT rt_packet_read(int64_t id, int64_t most, bool stops) {
@@ -439,6 +449,8 @@ static ty_FLT rt_packet_read(int64_t id, int64_t most, bool stops) {
 #else
   if (!ct_sock_of(id)) { r.e = ct_fail(CT_CLOSED); return r; } int fd = (int)(id % CT_SOCKS);
   if (most < 0) most = 0; if (most > 65535) most = 65535; char *b = ct_alloc(most + 1);
+  /* Only for those who serve. Others may have a limit on their time, and waiting for a turn does not look at that. */
+  pthread_mutex_t *turn = stops ? ct_turn_of(fd) : NULL; if (turn) { /* What was printed so far must not wait as well. */ fflush(stdout); pthread_mutex_lock(turn); }
   for (;;) {
     int w = ct_net_wait(fd, POLLIN, stops ? ct_stop_pipe[0] : -1, 0); if (w == CT_ALSO) break;
     if (w == CT_NOT_WANTED) { r.e = ct_fail(CT_UNWANTED); break; }
@@ -466,6 +478,7 @@ static ty_FLT rt_packet_read(int64_t id, int64_t most, bool stops) {
     if (!strncmp(a, "::ffff:", 7) && strchr(a, '.')) p += 7;
     push_LT(&r.v, ct_copy_text(b, n)); push_LT(&r.v, ct_copy_text(p, (int64_t)strlen(p))); push_LT(&r.v, ct_number(port)); push_LT(&r.v, ct_copy_text((char *)&from, sizeof from)); break;
   }
+  if (turn) pthread_mutex_unlock(turn);
   ct_free(b);
 #endif
   return r;
