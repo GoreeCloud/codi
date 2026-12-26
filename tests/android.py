@@ -70,7 +70,12 @@ with tempfile.TemporaryDirectory() as t:
             """A database as it is on the device, with the journal of a change that was cut off."""
             into = t / 'fetched'; shutil.rmtree(into, ignore_errors=True); into.mkdir(); there = sh(f'cd {far} && wc -c {name} {name}-journal 2> /dev/null').stdout
             for x in ('', '-journal') if '-journal' in there else ('',):
-                r = run(adb, 'pull', f'{far}/{name}{x}', into / f'{name}{x}'); size = re.search(rf'(\d+) {re.escape(name + x)}\r?$', there, re.M); ok(size and (into / f'{name}{x}').exists() and (into / f'{name}{x}').stat().st_size == int(size[1]), f'{name}{x} comes over whole', f'{there} {r.stdout} {r.stderr}')
+                # The way from the device breaks off now and then. What counts is that all of it is here in the end.
+                size = re.search(rf'(\d+) {re.escape(name + x)}\r?$', there, re.M)
+                for _ in range(3):
+                    r = run(adb, 'pull', f'{far}/{name}{x}', into / f'{name}{x}')
+                    if size and (into / f'{name}{x}').exists() and (into / f'{name}{x}').stat().st_size == int(size[1]): break
+                ok(size and (into / f'{name}{x}').exists() and (into / f'{name}{x}').stat().st_size == int(size[1]), f'{name}{x} comes over whole', f'{there} {r.stdout} {r.stderr}')
             return into / name
         r = sh(f'cd {far} && chmod 755 far && LD_LIBRARY_PATH={far} ./far play play.db < lines.txt 2> far.err; echo "exit $?"'); got, _, end = r.stdout.replace('\r', '').rpartition('\nexit '); wrong = database.differ(lines, got.split('\n'), want); f = fetch('play.db')
         ok(not wrong and end == '0\n' and database.healthy(f) and database.look(f, 'select k, v, typeof(v) from t order by k') == p.execute('select k, v, typeof(v) from t order by k').fetchall(), f'on Android: {len(lines)} questions to a database get the answers that Python gets', f'{wrong} {end} ' + sh(f'cat {far}/far.err').stdout); p.close()

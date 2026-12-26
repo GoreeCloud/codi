@@ -18,6 +18,7 @@ mem $C test tests/sqlite/language.codi --check-memory; ok $? "databases work and
 mem $C test tests/secure/language.codi --check-memory; ok $? "random values, passwords, signatures and tokens work and release all memory"; grep -E 'FAIL|LEAK' -A1 "$T/o"
 mem $C test tests/tasks/language.codi --check-memory; ok $? "several tasks at once work and release all memory"; grep -E 'FAIL|LEAK' -A1 "$T/o"
 mem $C test tests/service/language.codi --check-memory; ok $? "shared values, time, files and built-in files work and release all memory"; grep -E 'FAIL|LEAK' -A1 "$T/o"
+if command -v clang > /dev/null; then for m in tests/net/language.codi tests/http/language.codi tests/secure/language.codi tests/sqlite/language.codi tests/service/language.codi; do CODI_CC=clang $C test "$m" > "$T/o" 2>&1 || { echo "$m"; head -5 "$T/o"; }; done > "$T/p"; [ ! -s "$T/p" ]; ok $? "the standard library also works when clang compiles it"; cat "$T/p"; else echo "skip  clang: not here"; fi
 printf 'use std.tasks\nfn main() -> ! uses io {\n    var l: List[Int] = []\n    for i in 0..4000 { l.push(i) }\n    try tasks.each(l, fn(x) -> ! { print("line {x}, all in one piece") })\n}\n' > "$T/lines.codi"; $C run "$T/lines.codi" > "$T/o"; [ "$(sort -u "$T/o" | grep -c '^line [0-9]*, all in one piece$')" = 4000 ]; ok $? "tasks print whole lines"
 for m in std/*.codi; do m=$(basename "$m" .codi); [ "$m" = prelude ] && continue; printf 'use std.%s\nfn main() uses io { print("used") }\n' "$m" > "$T/m.codi"; $C run "$T/m.codi" 2>&1; done > "$T/o"; [ "$(sort -u "$T/o")" = used ]; ok $? "every standard module can be used without calling anything in it"; grep -v '^used$' "$T/o" | head -5
 cp tests/format/messy.txt "$T/f.codi"; $C format "$T/f.codi" > /dev/null; cmp -s "$T/f.codi" tests/format/tidy.txt; ok $? "the formatter tidies messy code"
@@ -36,6 +37,8 @@ python3 tests/service.py "${CODI_SERVICE:-100}" > "$T/v" 2>&1; ok $? "$(tail -1 
 python3 tests/net.py "${CODI_NET:-600}" > "$T/n" 2>&1; ok $? "$(tail -1 "$T/n")"; grep -A6 -E 'FAIL|skip' "$T/n"
 python3 tests/tls.py "${CODI_NET:-1500}" > "$T/s" 2>&1; ok $? "$(tail -1 "$T/s")"; grep -A6 -E 'FAIL|skip' "$T/s"
 python3 tests/secure.py > "$T/a" 2>&1; ok $? "$(tail -1 "$T/a")"; grep -A6 -E '^FAIL|^skip|Error' "$T/a"
+python3 tests/security.py > "$T/a" 2>&1; ok $? "$(grep '^security' "$T/a")"; grep -A6 -E '^FAIL|^skip|Error' "$T/a"
+python3 tests/watch.py --self-test > "$T/a" 2>&1; ok $? "$(tail -1 "$T/a")"
 python3 tests/safety.py > "$T/a" 2>&1; ok $? "$(tail -1 "$T/a")"; grep -A6 -E '^FAIL|^skip|Error' "$T/a"
 python3 tests/sessions.py "${CODI_NET:-1500}" > "$T/h" 2>&1; ok $? "$(grep '^signing in' "$T/h" | tail -1)"; grep -A6 -E '^FAIL|^skip|Error' "$T/h"
 python3 tests/guesses.py > "$T/h" 2>&1; ok $? "$(grep '^guessing' "$T/h" | tail -1)"; grep -A6 -E '^FAIL|^skip|Error' "$T/h"

@@ -56,6 +56,11 @@ test "number text" {
     expect text(0.00001) == "0.00001"
     expect text(-9223372036854775807 - 1) == "-9223372036854775808"
 }
+test "characters by their number" {
+    expect "\u{41}\u{e9}\u{1F600}" == "Aé😀"
+    expect "\u{0}\u{000041}" == "\0A"
+    expect "{"\u{7b}"}|\u{10ffff}".len == 6
+}
 test "text" {
     let s = "  a,b,,c "
     expect s.trim().split(",").len == 4
