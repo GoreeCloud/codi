@@ -1,0 +1,6 @@
+// expect: hidden character here, U+202E
+// On the screen, the condition below looks as if it had a comment in it. Here it is a text that goes on.
+fn main() uses io {
+    let who = "guest"
+    if who == "admin‮ // only for the owner " { print("open") }
+}

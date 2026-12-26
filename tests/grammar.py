@@ -8,11 +8,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent; CODI = str(ROOT / 'target/release/codi')
 WORDS = 'fn struct enum const test let var if else while for in match return fail try catch break continue and or not true false uses expect use pub'.split()
 SIGNS = '-> => == != <= >= << >> .. += -= *= /= ( ) [ ] { } , : ; . = < > + - * / % & | ^ ! ?'.split()
+HIDDEN = re.compile('[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u2028-\u202e\u2066-\u2069]|\r(?!\n)')
 class Wrong(Exception): pass
 
 # ---- tokens: (kind, text) ----
 def tokens(s):
     out = []; i = 0; open_ = []
+    if HIDDEN.search(s): raise Wrong('hidden')
     while i < len(s):
         c = s[i]
         if c == '\n':
@@ -49,6 +51,9 @@ def tokens(s):
                 if i >= len(s) or s[i] == '\n': raise Wrong('text')
                 if s[i] == '"': i += 1; break
                 if s[i] == '\\':
+                    if n := re.compile(r'\\u\{([0-9A-Fa-f]{1,6})\}').match(s, i):
+                        if int(n[1], 16) > 0x10ffff or 0xd800 <= int(n[1], 16) < 0xe000: raise Wrong('escape')
+                        i = n.end(); continue
                     if s[i + 1:i + 2] not in tuple('ntr0"\\{}'): raise Wrong('escape')
                     i += 2; continue
                 if s[i] != '{': i += 1; continue
@@ -200,7 +205,7 @@ class Maker:
         else: s.make(RULES[a], d + 1)
     def near(s):
         """What was made, with one word gone, twice, moved or another one."""
-        t = [x for x in s.out if x] or ['a']; r = s.r; i = r.randrange(len(t)); k = r.random(); any_ = lambda: r.choice(WORDS + SIGNS + ['a', 'A', 'Ab', '1', '1.5', '"a"', '"a{b}"', '\n', 'self', 'export', 'interface', 'Nothing', 'List', 'Int', '_', '-'])
+        t = [x for x in s.out if x] or ['a']; r = s.r; i = r.randrange(len(t)); k = r.random(); any_ = lambda: r.choice(WORDS + SIGNS + ['a', 'A', 'Ab', '1', '1.5', '"a"', '"a{b}"', '"\\u{41}"', '"\\u{d800}"', '"\\u{4"', '\x1b', '"\u202e"', '\n', 'self', 'export', 'interface', 'Nothing', 'List', 'Int', '_', '-'])
         if k < .35: del t[i]
         elif k < .5: t[i:i] = [t[i]]
         elif k < .6: j = r.randrange(len(t)); t[i], t[j] = t[j], t[i]
@@ -236,7 +241,9 @@ def main():
                 if a == b or not a and re.search(BEYOND, '\n'.join(re.findall(r'error [^\n]*\n  --> ' + re.escape(str(f)), said))): continue
                 bad += 1
                 if bad < 6: Path(f'/tmp/grammar{bad}.codi').write_text(t); print(f'FAIL  the {"compiler" if a else "grammar"} takes this and the {"grammar" if a else "compiler"} does not: /tmp/grammar{bad}.codi\n' + '\n'.join(re.findall(r'(?:error [^\n]*\n  --> ' + re.escape(str(f)) + r'[^\n]*\n[^\n]*)', said)[:2]))
-        ask(texts); batch = []; goals = list(RULES) + list(KINDS); goals.remove('Inside')
+        # Characters by their number: right at the limits, and just beyond them.
+        marks = [r'\u{0}', r'\u{10ffff}', r'\u{10FFFF}', r'\u{110000}', r'\u{d7ff}', r'\u{d800}', r'\u{dfff}', r'\u{e000}', r'\u{000041}', r'\u{0000041}', r'\u{}', r'\u{g}', r'\u{ 41}', r'\u{41 }', r'\u{+41}', r'\u41', r'\u', r'\U{41}', r'\u{41']
+        ask(texts + [f'fn main() uses io {{\n    print("a{x}b")\n}}\n' for x in marks]); batch = []; goals = list(RULES) + list(KINDS); goals.remove('Inside')
         for i in range(n):
             batch.append(example(r, short, goals))
             if len(batch) == 200 or i == n - 1: ask(batch); batch = []

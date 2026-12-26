@@ -11,6 +11,7 @@ static int64_t rt_secret_len(ct_text t) { return t.len; }
 #endif
 /* Nobody can guess these, also not from others that came before. There is no way to go on without them. */
 static ct_text rt_random(int64_t n) {
+  if (n < 0) ct_trap("there can't be less than no random bytes", 0);
   ct_text t = ct_new_text(n, n); char *to = t.o->d;
 #ifdef __wasm__
   /* The page gives 52 random bits at a time, from the browser's own source for keys. */

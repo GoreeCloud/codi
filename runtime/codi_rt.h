@@ -1,5 +1,9 @@
 /* Codi runtime. Memory is reference counted: every owned value is released when its last holder goes away.
    Codi values cannot refer back to themselves, so counting never misses a cycle. Counts are not atomic. */
+/* Asks the system's header files for everything that they know, such as `accept4`. Clang stops at a function that nobody declared. */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -421,7 +425,9 @@ static bool ct_wanted(void);
 #define CT_CANCEL() ((void)0)
 #endif
 static ct_text ct_oserr(ct_text path) { const char *e = strerror(errno); ct_text p[3] = { path, CT_T(": "), { e, (int64_t)strlen(e), 0 } }; return ct_cat(3, p); }
-static char *ct_cpath(ct_text t) { char *p = ct_alloc(t.len + 1); memcpy(p, t.p, (size_t)t.len); p[t.len] = 0; return p; }
+/* The path as C wants it. It ends at the first zero byte there, so one with such a byte in the middle would lead to another file than
+   the one that was looked at. No file can have that name, and none has the empty one that it becomes. */
+static char *ct_cpath(ct_text t) { if (t.len && memchr(t.p, 0, (size_t)t.len)) t.len = 0; char *p = ct_alloc(t.len + 1); memcpy(p, t.p, (size_t)t.len); p[t.len] = 0; return p; }
 static ct_text ct_read_file(ct_text path, ct_text *out) {
   CT_CANCEL(); char *name = ct_cpath(path); FILE *f = fopen(name, "rb"); ct_free(name); if (!f) return ct_oserr(path);
   int64_t cap = 65536, n = 0; ct_buf *b = ct_alloc((int64_t)sizeof *b + cap);

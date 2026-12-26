@@ -39,6 +39,8 @@ pub fn lex_all(src: &str, start: Pos) -> (Vec<(Tok, Pos)>, Vec<Error>) {
     // A bracket is missing somewhere. A line that starts like a declaration then ends what is still open.
     let (t, e, _) = scan(src, start, true); (t, e)
 }
+/// Characters that can't be seen and change how the text around them looks: they move the cursor, or turn the direction of writing.
+pub fn hidden(c: char) -> bool { c.is_control() && c != '\n' && c != '\t' || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}') }
 /// How a line at the left edge starts if it is a declaration.
 const DECLARES: &[&str] = &["fn", "pub", "struct", "enum", "const", "test", "use", "export", "interface"];
 
@@ -49,8 +51,16 @@ const STARTS: &[&str] = &["let", "var", "return", "for", "while", "fail", "expec
 fn scan(src: &str, start: Pos, edges: bool) -> (Vec<(Tok, Pos)>, Vec<Error>, bool) {
     let (mut errs, mut unmatched): (Vec<Error>, bool) = (vec![], false); let mut strange: Vec<String> = vec![];
     let shut = |b: &(char, Pos)| Tok::Sym(match b.0 { '(' => ")", '[' => "]", _ => "}" });
-    let c: Vec<char> = src.chars().collect();
+    let mut c: Vec<char> = src.chars().collect();
     let (mut i, file, mut line, mut col) = (0, start.file, start.line, start.col);
+    // Whoever reads the code has to see what the compiler sees. In a comment as well, or it could hide where the comment ends.
+    let (mut l, mut k) = (start.line, start.col);
+    for i in 0..c.len() {
+        if hidden(c[i]) && !(c[i] == '\r' && c.get(i + 1) == Some(&'\n')) {
+            errs.push(Error { pos: Pos { file, line: l, col: k }, msg: format!("there is a hidden character here, U+{:04X}", c[i] as u32), hint: Some(format!("hidden characters can make code look like something else; in a text, write it as `\\u{{{:x}}}`", c[i] as u32)) }); c[i] = ' ';
+        }
+        if c[i] == '\n' { l += 1; k = 1; } else { k += 1; }
+    }
     let mut out: Vec<(Tok, Pos)> = vec![];
     let mut depth: Vec<(char, Pos)> = vec![];
     'next: while i < c.len() {
@@ -132,9 +142,18 @@ fn scan(src: &str, start: Pos, edges: bool) -> (Vec<(Tok, Pos)>, Vec<Error>, boo
                         continue 'next;
                     }
                     Some('"') => { i += 1; col += 1; break; }
+                    Some('\\') if c.get(i + 1) == Some(&'u') => {
+                        // A character by its number, as in `\u{e9}`.
+                        let digits: String = if c.get(i + 2) == Some(&'{') { c[i + 3..].iter().take_while(|x| x.is_ascii_hexdigit()).take(7).collect() } else { String::new() }; let whole = c.get(i + 2) == Some(&'{') && c.get(i + 3 + digits.len()) == Some(&'}');
+                        match u32::from_str_radix(&digits, 16).ok().filter(|_| whole && digits.len() < 7).and_then(char::from_u32) {
+                            Some(x) => cur.push(x),
+                            None => errs.push(Error { pos: Pos { file, line, col }, msg: "`\\u` needs the number of a character, as in `\\u{e9}`".into(), hint: None }),
+                        }
+                        let n = if whole { 4 + digits.len() } else { 2 }; i += n; col += n;
+                    }
                     Some('\\') => {
                         let e = match c.get(i + 1) { Some('n') => '\n', Some('t') => '\t', Some('r') => '\r', Some('0') => '\0', Some('"') => '"', Some('\\') => '\\', Some('{') => '{', Some('}') => '}',
-                            _ => { errs.push(Error { pos: Pos { file, line, col }, msg: "unknown escape; use \\n \\t \\r \\0 \\\" \\\\ \\{ or \\}".into(), hint: None }); if !matches!(c.get(i + 1), None | Some('\n')) { i += 1; col += 1; } i += 1; col += 1; continue } };
+                            _ => { errs.push(Error { pos: Pos { file, line, col }, msg: "unknown escape; use \\n \\t \\r \\0 \\\" \\\\ \\{ \\} or \\u{e9}".into(), hint: None }); if !matches!(c.get(i + 1), None | Some('\n')) { i += 1; col += 1; } i += 1; col += 1; continue } };
                         cur.push(e); i += 2; col += 2;
                     }
                     Some('{') => {

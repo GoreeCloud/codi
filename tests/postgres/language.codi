@@ -55,6 +55,15 @@ test "every kind of value comes back as it was" uses net.connect, env {
         expect (try (try one(db, "select {1} + 5 as a")).int("a")) == 6 and why_not(fn() = one(db, "select {1}5 as a")).ends_with("(42601)")
     })
 }
+test "a question that is too large as a whole" uses net.connect, env {
+    // Each value alone would do. Together, they are more than a message can say about itself.
+    var t = "0123456789abcdef"
+    while t.len < 134217728 { t += t }
+    try with(fn(db) -> ! {
+        expect why_not(fn() = db.rows("select length({t}) + length({t}) + length({t}) + length({t}) + length({t}) + length({t}) + length({t}) + length({t})")) == "this is too large for one question to a database"
+        expect (try db.rows("select 1 as x")).len == 1
+    })
+}
 test "all or nothing" uses net.connect, env {
     try notes(fn(db) -> ! {
         expect (try db.change(fn(t) = t.run("insert into notes (text) values ('a'), ('b')"))).changed == 2 and (try count(db)) == 2
