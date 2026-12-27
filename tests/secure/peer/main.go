@@ -21,6 +21,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha1"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
@@ -136,6 +137,26 @@ func main() {
 				fmt.Println("-")
 			} else {
 				fmt.Println(hex.EncodeToString(d))
+			}
+		case "sha1":
+			fmt.Printf("%x\n", sha1.Sum(unhex(a[1])))
+		case "old-lock":
+			d := unhex(a[3])
+			n := 16 - len(d)%16
+			d = append(d, bytes.Repeat([]byte{byte(n)}, n)...)
+			cipher.NewCBCEncrypter(must(aes.NewCipher(unhex(a[1]))), unhex(a[2])).CryptBlocks(d, d)
+			fmt.Printf("%x\n", d)
+		case "old-open":
+			// What comes out, with a padding that is taken off only if all of it is right.
+			d := unhex(a[3])
+			cipher.NewCBCDecrypter(must(aes.NewCipher(unhex(a[1]))), unhex(a[2])).CryptBlocks(d, d)
+			n := int(d[len(d)-1])
+			if n < 1 || n > 16 || !bytes.HasSuffix(d, bytes.Repeat([]byte{byte(n)}, n)) {
+				fmt.Println("no")
+			} else if n == len(d) {
+				fmt.Println("-")
+			} else {
+				fmt.Printf("%x\n", d[:len(d)-n])
 			}
 		case "open":
 			p := strings.Split(a[2], ".")

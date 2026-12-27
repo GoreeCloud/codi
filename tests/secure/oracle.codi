@@ -1,4 +1,5 @@
 // Does what `tests/secure.py` says, line by line. Everything that is not plain is in hexadecimal digits, and `-` is nothing.
+use std.outdated
 use std.passwords
 use std.random
 use std.sealing
@@ -25,7 +26,7 @@ fn key(p: List[Text], at: Int) -> signatures.PublicKey! {
     if p[at] == "rs256" { return try signatures.rs256(try bytes(p[at + 1]), try bytes(p[at + 2])) }
     return try signatures.ed25519(try bytes(p[at + 1]))
 }
-fn answer(p: List[Text]) -> Text! uses random, clock {
+fn answer(p: List[Text]) -> Text! uses random, clock, secrets {
     if p[0] == "check" {
         let k = try key(p, 4)
         let data = try bytes(p[2])
@@ -65,6 +66,12 @@ fn answer(p: List[Text]) -> Text! uses random, clock {
         let l = try tasks.map(all, fn(i) -> Bool! { return (try k.open(try k.seal("text {i}", "{i}"), "{i}")) == "text {i}" })
         return "{l.filter(fn(x) = x).len}"
     }
+    if p[0] == "sha1" {
+        let open = hex(try outdated.sha1(try bytes(p[1])))
+        return if open == hex(expose(try outdated.sha1_secret(secret(try bytes(p[1]))))) { open } else { "the secret one differs" }
+    }
+    if p[0] == "old-lock" { return hex(try outdated.aes128_cbc_lock(secret(try bytes(p[1])), try bytes(p[2]), try bytes(p[3]))) }
+    if p[0] == "old-open" { return hex(try outdated.aes128_cbc_open(secret(try bytes(p[1])), try bytes(p[2]), try bytes(p[3]))) }
     if p[0] == "random" { return hex(try random.bytes(try p[1].parse_int())) }
     if p[0] == "numbers" {
         var out: List[Text] = []
@@ -73,7 +80,7 @@ fn answer(p: List[Text]) -> Text! uses random, clock {
     }
     return "?"
 }
-fn main() uses io, random, clock {
+fn main() uses io, random, clock, secrets {
     while true {
         match read_line() {
             Some(line) => print(answer(line.split(" ")) catch why { "error: {why}" })
