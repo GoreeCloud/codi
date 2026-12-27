@@ -1,0 +1,12 @@
+#!/bin/sh
+# Installs Codi for you, in ~/.local. No administrator is needed. `./install --to FOLDER` chooses another place.
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+case "$(uname -s) $(uname -m)" in
+    "Linux x86_64" | "Linux amd64") arch=x86_64 ;;
+    "Linux aarch64" | "Linux arm64") arch=aarch64 ;;
+    *) echo "Codi runs on Linux, on 64-bit PCs and 64-bit ARM. This is $(uname -s) on $(uname -m)." >&2; exit 1 ;;
+esac
+# Files from some places lose the mark that they are programs.
+[ -x "$here/$arch/codi" ] || chmod +x "$here/$arch/codi" || true
+exec "$here/$arch/codi" self install "$@"

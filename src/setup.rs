@@ -101,7 +101,7 @@ fn works(codi: &Path, v: &str, dir: &Path) -> Fine<()> {
 
 /// Installs the package in `pack`, which has the compilers for all processors in it.
 fn install(pack: &Path, home: &Home, older: bool) -> Fine<String> {
-    let v = env!("CARGO_PKG_VERSION"); let arch = std::env::consts::ARCH; let list = listed(pack)?;
+    let v = std::hint::black_box(env!("CARGO_PKG_VERSION")); let arch = std::env::consts::ARCH; let list = listed(pack)?;
     let bad = damaged(pack, &list); if !bad.is_empty() { return Err(format!("this package is damaged, and nothing was changed: {} not as listed. Download it again", bad.join(", "))); }
     if !list.iter().any(|(_, n)| *n == format!("{arch}/codi")) { return Err(format!("this package has no Codi for this kind of processor, {arch}")); }
     let id = format!("{v}-{}", &sha256(&at(fs::read(pack.join(SUMS)), "read", pack)?)[..8]);
@@ -146,11 +146,13 @@ fn update(file: &Path, home: &Home, older: bool) -> Fine<String> {
     let list = tar(&["-tz".as_ref()])?; let kinds = tar(&["-tvz".as_ref()])?; if !list.status.success() || !kinds.status.success() { return Err(format!("{} is not a whole package: {}", file.display(), String::from_utf8_lossy(&list.stderr).trim())); }
     let names = String::from_utf8_lossy(&list.stdout).to_string(); let top = names.lines().next().and_then(|l| l.split('/').next()).unwrap_or("").to_string();
     if !top.strip_prefix("codi-").and_then(|t| t.strip_suffix("-linux")).is_some_and(|v| number(v).is_some()) { return Err(format!("{} is not a package of Codi", file.display())); }
-    if names.lines().any(|n| Path::new(n).components().next() != Some(Component::Normal(top.as_ref())) || !Path::new(n).components().all(|c| matches!(c, Component::Normal(_)))) || String::from_utf8_lossy(&kinds.stdout).lines().any(|l| !l.starts_with(['-', 'd'])) { return Err(format!("{} has something in it that does not belong into a package, so nothing of it was used", file.display())); }
+    // Only what looks like our own names, and only files and folders. The tar of Alpine marks a second name for a file by words alone.
+    if names.lines().any(|n| !n.bytes().all(|b| b.is_ascii_alphanumeric() || b"._/-".contains(&b)) || Path::new(n).components().next() != Some(Component::Normal(top.as_ref())) || !Path::new(n).components().all(|c| matches!(c, Component::Normal(_)))) || String::from_utf8_lossy(&kinds.stdout).lines().any(|l| !l.starts_with(['-', 'd']) || l.contains(" link to ")) { return Err(format!("{} has something in it that does not belong into a package, so nothing of it was used", file.display())); }
     println!("SHA-256 of the package: {}", sha256(&data));
-    let draft = Draft::new(&home.root)?; let o = tar(&["-xz".as_ref(), "-C".as_ref(), draft.path().as_os_str(), "--no-same-owner".as_ref()])?; if !o.status.success() { return Err(format!("can't unpack {}: {}", file.display(), String::from_utf8_lossy(&o.stderr).trim())); }
+    let draft = Draft::new(&home.root)?; let o = tar(&["-xz".as_ref(), "-C".as_ref(), draft.path().as_os_str(), "-o".as_ref()])?; if !o.status.success() { return Err(format!("can't unpack {}: {}", file.display(), String::from_utf8_lossy(&o.stderr).trim())); }
     let pack = draft.path().join(&top); let bad = damaged(&pack, &listed(&pack)?); if !bad.is_empty() { return Err(format!("this package is damaged, and nothing was changed: {} not as listed. Download it again", bad.join(", "))); }
-    let mut c = Command::new(pack.join(std::env::consts::ARCH).join("codi")); c.args(["self", "install", "--to"]).arg(&home.prefix); if older { c.arg("--older"); }
+    let codi = pack.join(std::env::consts::ARCH).join("codi"); if !codi.is_file() { return Err(format!("this package has no Codi for this kind of processor, {}", std::env::consts::ARCH)); }
+    let mut c = Command::new(codi); c.args(["self", "install", "--to"]).arg(&home.prefix); if older { c.arg("--older"); }
     let s = c.status().map_err(|e| format!("the new version does not start on this computer: {e}"))?; if s.success() { Ok(String::new()) } else { Err("nothing was changed".into()) }
 }
 

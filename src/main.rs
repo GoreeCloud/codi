@@ -1,4 +1,5 @@
-mod ast; mod format; mod gen; mod generics; mod kotlin; mod lexer; mod library; mod messages; mod package; mod parser;
+#[global_allocator] static MEMORY: memory::Pieces = memory::Pieces;
+mod memory; mod ast; mod format; mod gen; mod generics; mod kotlin; mod lexer; mod library; mod messages; mod package; mod parser;
 #[cfg(unix)] mod setup;
 use ast::Module;
 use lexer::{Error, Pos};
