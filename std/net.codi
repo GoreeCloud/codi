@@ -332,6 +332,34 @@ pub fn PacketListener.serve(l: PacketListener, most: Int, answer: fn(Packet) -> 
 }
 pub fn serve_packets(server: Server, most: Int, answer: fn(Packet) -> Option[Text]!, trouble: fn(Text)) -> ! uses net.listen, clock = listen_packets(server, fn(l) = l.serve(most, answer, trouble))
 
+// Finds devices: asks everybody in the networks that this computer is part of. `wait` says how many thousandths of a second answers are
+// collected, `most` how many bytes one can have, and `at_most` how many there can be.
+pub struct Nearby { pub port: Int, pub wait: Int, pub most: Int, pub at_most: Int, chosen: Bool, networks: List[Text] }
+pub fn nearby(port: Int) -> Nearby = Nearby { port: port, wait: 2000, most: 2048, at_most: 256, chosen: false, networks: [] }
+// Only asks in these networks, by the names that the system gives them, such as "wlan0".
+pub fn Nearby.through(n: Nearby, networks: List[Text]) -> Nearby {
+    var new = n
+    new.chosen = true
+    new.networks = networks
+    return new
+}
+// Asks three times, because packets get lost, and gives every different answer once, in the order in which they came. Everybody can
+// answer, and nobody proves who they are. So take an answer as a hint, not as a fact. What is longer than `most`, or comes from outside
+// of the networks that were asked, is dropped, and so is what one address sends after eight different answers. It takes the whole
+// `wait`, unless there are `at_most` answers before.
+pub fn Nearby.ask(n: Nearby, question: Text) -> List[Packet]! uses net.connect {
+    if n.port < 1 or n.port > 65535 { fail "{n.port} is not a port, which is a number from 1 to 65535" }
+    if n.wait < 1 or n.wait > 60000 { fail "`wait` has to be from 1 to 60000 ms, and it is {n.wait}" }
+    if n.most < 1 or n.most > 65507 { fail "`most` has to be from 1 to 65507 bytes, and it is {n.most}" }
+    if n.at_most < 1 or n.at_most > 1024 { fail "`at_most` has to be from 1 to 1024 answers, and it is {n.at_most}" }
+    if question.len > 1400 { fail "a question to everybody can have 1400 bytes at most, and this one has {question.len}" }
+    if n.chosen and n.networks.len == 0 { fail "`through` was given no network" }
+    let got = try rt_nearby(n.port, question, n.most, n.wait, n.at_most, n.networks)
+    var found: List[Packet] = []
+    for i in 0..got.len / 3 { found.push(Packet { data: got[i * 3], address: got[i * 3 + 1], port: try got[i * 3 + 2].parse_int(), sender: "" }) }
+    return found
+}
+
 fn next_packet(id: Int, most: Int) -> Packet! = packet_of(try rt_packet_read(id, most, false), most)
 fn packet_of(got: List[Text], most: Int) -> Packet! {
     if got.len != 4 { fail "a packet is longer than {most} bytes" }

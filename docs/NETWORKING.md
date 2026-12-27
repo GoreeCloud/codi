@@ -149,6 +149,32 @@ A packet has `data`, and the `address` and `port` of its sender.
 - **Never half a packet.** One that is longer than `most` is dropped and is an error. In `serve`, `trouble` is told.
 - `at_once` and `limit` of a server count for packets as they do for connections. `outside_only()` works too.
 
+## Devices nearby
+
+A program often does not know the address of a lamp, a printer or a plug. `net.nearby` asks everybody in the networks that the computer is part of, and collects the answers.
+
+```codi
+use std.net
+
+fn main() -> ! uses io, net.connect {
+    for p in try net.nearby(20002).ask("who is there?") { print("{p.address} says {p.data}") }
+}
+```
+
+| Call | What it does |
+| --- | --- |
+| `net.nearby(port)` | Describes whom to ask. `wait` is how long answers are collected (2000 ms), `most` how many bytes one can have (2048), and `at_most` how many there can be (256) |
+| `n.through(names)` | Only asks in these networks, by the names that the system gives them, such as `wlan0` |
+| `n.ask(question)` | Asks, and gives a list of [packets](#packets). A question can have 1400 bytes |
+
+- **Everybody can answer, and nobody proves who they are.** Take an answer as a hint. Whoever controls a device has to sign in to it, or check it in another way.
+- **Everybody can hear the question.** Don't put anything into it that is not for the whole network. On a laptop that can be the network of a café, so name the networks if that matters.
+- **It stays nearby.** No router passes the question on, and answers from outside of the networks that were asked are dropped.
+- **It asks three times,** because packets get lost. Every different answer is given once.
+- **No device can push out the others.** After eight different answers, one address is not heard any more. An answer that is too long is dropped, and the rest still counts.
+- It takes the whole `wait`, unless there are `at_most` answers before. `tasks.within` ends it earlier, and then there are no answers.
+- Only IPv4 has an address for everybody. Devices that only have IPv6 are not found. Some networks for guests keep devices apart, and then nobody hears the question.
+
 ## Programs on the same computer
 
 Two programs on one computer can find each other by a file, a so-called Unix socket. Nothing goes over a network, so nothing has to be encrypted. And Linux says for sure which user is on the other side, so no password is needed.
@@ -230,8 +256,8 @@ Apps can't reach an OpenSSL there, so Codi uses the encryption that belongs to A
 - It is not checked whether an authority has withdrawn a certificate. Most programs outside browsers don't do that either.
 - A server can't ask callers for a certificate, and a caller can't show one.
 - On a system without OpenSSL 3, encrypted connections fail with a message.
-- Packets are not encrypted, and there is no QUIC. Packets to a group (multicast) are not supported.
-- Packets have not been tested on Android yet, and neither have connections through a file. On the web and outside of Linux those fail with a message.
+- Packets are not encrypted, and there is no QUIC. Packets to a group (multicast) are not supported, so `net.nearby` finds nobody who only listens to one.
+- Packets and `net.nearby` have not been tested on Android yet, and neither have connections through a file. On the web and outside of Linux those fail with a message.
 - `std.http` can't use a connection through a file yet. Names of users can't be looked up, only numbers count.
 - Looking up a name, such as `example.com`, can't be cut short. The system gives up by itself after a while. Written addresses don't have this problem.
 - `net.connect` allows calling any computer. It can't be limited to one yet. A program can limit itself with `outside_only`.

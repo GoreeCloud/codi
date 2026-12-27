@@ -66,6 +66,7 @@ The runtime below every program is about 2,600 lines of C. That is the only part
 - **Text from somebody else in a web page** has to go through `http.escape`.
 - **`plain`** switches encryption off, and `"*"` in `names` or `guests` switches off a protection of the web server.
 - **Packets (UDP) are not encrypted**, and their sender can be made up. Don't believe an address, and don't answer with much more than was asked.
+- **Whoever answers `net.nearby` can lie** about what it is. Everybody in the network hears the question and can answer it.
 - **Whom you name in `with_users`** can send anything to your program, and the administrator (root) always gets in. What a caller may ask for, your program has to decide.
 - **`expose`** opens a secret. After that it is an ordinary text, and can end up in a log.
 - **Who may do what** in your program is a question that no compiler can answer.
