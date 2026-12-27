@@ -1,5 +1,14 @@
 # Changelogs
 
+## Unreleased: 0.0.35, 2026-12-27
+
+- There is a package for Linux, for 64-bit PCs and 64-bit ARM in one file. `install` in it needs no administrator. See [Installing Codi](INSTALLING.md).
+- `codi self` updates from a package, goes back to the version before, shows and checks what is installed, repairs it, and removes it. The change happens in one step, so there is always a version that runs.
+- Every change is built twice for each kind of processor, on different computers. The packages have to be the same byte by byte. What is on `main` is signed by GitHub after all tests have passed.
+- `TRACE.json` in the package names the source, the build environment, the tools, the settings, the code from others and every file.
+- The compiler hands out its memory itself, because the C library in the package is slow at that. Checking a large program is a fifth faster than before, and takes 1.6 times the memory.
+- The test on Android waits for the device to come back when the connection to it breaks off.
+
 ## Unreleased: 0.0.34, 2026-12-26
 
 - Security problems are reported to GoreeCloud Support, in private. [How to report](../SECURITY.md).

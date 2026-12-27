@@ -8,6 +8,8 @@ Evidence: `tests/run.sh`, run on Linux x86-64 and 64-bit ARM on 2026-12-24. `tes
 | Safety | Overflow, division by zero and list bounds stop the program with a line number | `tests/run.sh` "stops on" |
 | Guarantees | [One page](SECURITY.md) says what is ensured, by what, and what is not. Every promise names its test | `tests/security.py` |
 | Hardened builds | Stack protection, checked C functions, moving addresses and fixed tables, with gcc and clang; builds in a folder of their own | `tests/security.py` |
+| Package | One file for both kinds of processor, the same bytes from two builds, with a record of what it was made of; signed on `main` | `.github/workflows/ci.yml`, `release/` |
+| Installing | Install, update, go back, repair and remove, without an administrator; an update that is stopped changes nothing | `tests/setup.py`, `tests/systems.sh` |
 | Code from others | A weekly job tells when SQLite, Argon2 or HACL* has something newer | `tests/watch.py`, `.github/workflows/watch.yml` |
 | Errors | `T!`, `fail`, `try`, `catch`; ignoring an error does not compile | `tests/fail/ignored_error.codi` |
 | Permissions | io, fs.read, fs.write, net.connect, net.listen, clock, env, secrets enforced through the whole call chain; `fs` and `net` mean both of theirs; `codi permissions` explains why | `tests/fail/permission*.codi` |
