@@ -56,12 +56,12 @@ def asks(program, name, far, R, cc_more):
     seen(); polite = [('10.77.0.2', b'I am 2'), ('10.77.0.3', b'I am 3'), ('10.77.0.4', b'I am 4')]; short = lambda got: sorted((a, d) for a, _, _, d in got) if isinstance(got, list) else got
     got, took = ask('hello all'); ok(short(got) == polite + [('10.78.0.2', b'work')], f'{name}: every device in both networks is found once', got); ok(.3 <= took < 15, f'{name}: it takes the time that it was given', took)
     ok(all(p == PORT for _, p, _, _ in got), f'{name}: the port is told', got)
-    s = seen(); count = {c: sum(1 for x in s if x[1] == c) for c in ('far0', 'far1', 'far2', 'far3')}
-    ok(count == {'far0': 3, 'far1': 3, 'far2': 3, 'far3': 0}, f'{name}: every card asks three times, also two in one network, and none that is only for two', count)
+    s = seen(); count = {c: sum(1 for x in s if x[1] == c) for c in ('far0', 'far1', 'far2', 'far3', 'far5')}
+    ok(count == {'far0': 3, 'far1': 3, 'far2': 3, 'far3': 0, 'far5': 0}, f'{name}: every card asks three times, also two in one network, but not one that is only for two or has a wrong address for everybody', count)
     ok({x[2] for x in s} == {1} and {x[4] for x in s} == {9}, f'{name}: no router may pass a question on', s[:3]); ok({(x[1], x[3]) for x in s} == {('far0', '10.77.0.1'), ('far1', '10.78.0.1'), ('far2', '10.77.0.9')}, f'{name}: each card asks with its own address', s[:9])
     got, _ = ask('hello all', through='work0'); s = seen(); ok(short(got) == [('10.78.0.2', b'work')] and {x[1] for x in s} == {'far1'}, f'{name}: only the network that was named is asked', (got, s))
     got, _ = ask('hello all', through='home0,work0'); s = seen(); ok(short(got) == polite + [('10.78.0.2', b'work')] and {x[1] for x in s} == {'far0', 'far1'}, f'{name}: or several of them', (got, s))
-    for through, why in (('nothing0', 'this computer has no network `nothing0` where everybody can be asked'), ('home0,down0', 'this computer has no network `down0` where everybody can be asked'), ('lo', 'this computer has no network `lo` where everybody can be asked'), ('home', 'this computer has no network `home` where everybody can be asked'), ('', '`through` was given no network'), ('pair0', 'this computer is in no network where everybody can be asked')):
+    for through, why in (('nothing0', 'this computer has no network `nothing0` where everybody can be asked'), ('home0,down0', 'this computer has no network `down0` where everybody can be asked'), ('lo', 'this computer has no network `lo` where everybody can be asked'), ('home', 'this computer has no network `home` where everybody can be asked'), ('', '`through` was given no network'), ('pair0', 'this computer is in no network where everybody can be asked'), ('odd0', 'this computer is in no network where everybody can be asked')):
         got, _ = ask('hello all', through=through); ok(got == why, f'{name}: through "{through}" is refused', got)
     ok(seen() == [], f'{name}: and then nobody is asked')
     got, _ = ask('long', most=100, through='home0'); ok(short(got) == [('10.77.0.3', b'y' * 100)], f'{name}: an answer that is too long is dropped, and harms no other', got)
@@ -80,8 +80,9 @@ def inside(seed):
     R = random.Random(seed); ip = lambda *a: subprocess.run(['ip', *a], check=True)
     far = subprocess.Popen(['unshare', '-n', sys.executable, '-c', f'import subprocess, sys\nprint("here", flush=True); sys.stdin.readline()\nimport os; os.execv(sys.executable, [sys.executable, {str(Path(__file__).resolve())!r}, "devices"])'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1); far.stdout.readline()
     there = lambda *a: subprocess.run(['nsenter', '-t', str(far.pid), '-n', *a], check=True)
-    for near, away, own, theirs in (('home0', 'far0', '10.77.0.1/24', ['10.77.0.%d/24' % i for i in range(2, 7)] + ['192.0.2.9/32']), ('work0', 'far1', '10.78.0.1/24', ['10.78.0.2/24']), ('home1', 'far2', '10.77.0.9/24', []), ('pair0', 'far3', '10.79.0.0/31', ['10.79.0.1/31']), ('down0', 'far4', '10.80.0.1/24', [])):
-        ip('link', 'add', near, 'type', 'veth', 'peer', 'name', away); ip('link', 'set', away, 'netns', str(far.pid)); ip('addr', 'add', own, 'broadcast', '+', 'dev', near)
+    # `pair0` has room for two only, and `odd0` a wrong address for everybody.
+    for near, away, own, theirs in (('home0', 'far0', '10.77.0.1/24', ['10.77.0.%d/24' % i for i in range(2, 7)] + ['192.0.2.9/32']), ('work0', 'far1', '10.78.0.1/24', ['10.78.0.2/24']), ('home1', 'far2', '10.77.0.9/24', []), ('pair0', 'far3', '10.79.0.0/31', ['10.79.0.1/31']), ('down0', 'far4', '10.80.0.1/24', []), ('odd0', 'far5', '10.81.0.1/24', ['10.81.0.2/24'])):
+        ip('link', 'add', near, 'type', 'veth', 'peer', 'name', away); ip('link', 'set', away, 'netns', str(far.pid)); ip('addr', 'add', own, 'broadcast', {'pair0': '10.79.0.1', 'odd0': '10.81.255.255'}.get(near, '+'), 'dev', near)
         if near != 'down0': ip('link', 'set', near, 'up')
         for a in theirs: there('ip', 'addr', 'add', a, 'dev', away)
         there('ip', 'link', 'set', away, 'up')
