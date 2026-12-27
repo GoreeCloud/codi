@@ -1,0 +1,3 @@
+// expect: `raw`
+use std.wireguard
+fn main() uses random { let k = wireguard.new_key().raw }

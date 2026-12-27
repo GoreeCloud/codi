@@ -1,0 +1,3 @@
+// expect: a Secret can't be turned into text
+use std.wireguard
+fn main() uses io, random { print("{wireguard.new_key().bytes()}") }

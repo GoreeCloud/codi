@@ -3045,6 +3045,7 @@ What reaches outside the program needs a permission. A function lists its permis
 | `random` | Use random numbers |
 | `secrets` | Open a [Secret](#907-secrets) |
 | `process` | Kept for later: starting other programs |
+| `system.network` | Change the network settings of this computer. `net` does not include it |
 
 `fs` means both of its parts, and so does `net`.
 
