@@ -38,7 +38,15 @@ else:
     (T / 'built' / ARCH).mkdir(parents=True); shutil.copy(ROOT / 'target/release/codi', T / 'built' / BIN); V, main = package.files(T / 'built', True)
     name, data = package.pack(V, main, 1_700_000_000); ok(package.pack(*package.files(T / 'built', True), 1_700_000_000) == (name, data), 'the same files make the same package, byte by byte'); given = T / name; given.write_bytes(data)
     with tarfile.open(given) as t: ok(all((m.uid, m.gid, m.uname, m.gname, m.mtime, m.mode) == (0, 0, '', '', 1_700_000_000, 0o755 if m.isdir() or m.name.endswith(('/codi', '/install')) else 0o644) for m in t), 'the package does not say who made it, and when')
-    r = subprocess.run([sys.executable, str(ROOT / 'release/package.py'), str(T / 'built'), str(T / 'out')], capture_output=True, text=True); ok(r.returncode != 0 and not (T / 'out').exists(), 'a package for others needs both processors and no open changes', said(r))
+    # The order of files must not depend on chance, which differs from one Python to the next.
+    all_ = {subprocess.run([sys.executable, str(ROOT / 'release/package.py'), str(T / 'built'), str(T / 'out'), '--trial'], capture_output=True, text=True, env={**os.environ, 'PYTHONHASHSEED': str(i)}).stdout for i in range(4)}; ok(len(all_) == 1 and name in next(iter(all_)), 'four other runs of Python make the same package', all_)
+    git = package.git
+    for what, status, text in (('one kind of processor', '', 'both processors are needed'), ('changes that are not committed', ' M src/main.rs', 'not committed')):
+        package.git = lambda *a: status if a[0] == 'status' else git(*a)
+        try: package.files(T / 'built', False); why = 'made'
+        except SystemExit as e: why = str(e)
+        ok(text in why, f'no package for others from {what}', why)
+    package.git = git
 
 major, minor, patch = map(int, V.split('.'))
 def other(v, change=None):
