@@ -18,12 +18,12 @@ if codi build /codi/examples/tour.codi 2> said; then fail "building without a C 
 codi self remove > /dev/null; [ ! -e .local/bin/codi ] && [ ! -e .local/share/codi ] || fail "remove"
 '
 while read -r image what; do
-    if docker run --rm --network none --user 12345:12345 --cap-drop ALL --security-opt no-new-privileges -v "$pack:/package.tar.gz:ro" -v "$here:/codi:ro" "$image" sh -c "$try"; then echo "ok    $what"; else echo "FAIL  $what"; bad=1; fi
+    if docker run --rm --network none --user "$(id -u):$(id -g)" --cap-drop ALL --security-opt no-new-privileges -v "$pack:/package.tar.gz:ro" -v "$here:/codi:ro" "$image" sh -c "$try"; then echo "ok    $what"; else echo "FAIL  $what"; bad=1; fi
 done <<L
-debian:12-slim Debian 12, the oldest one that still gets repairs
-debian:13-slim Debian 13
-ubuntu:22.04 Ubuntu 22.04
-fedora:43 Fedora 43
-alpine:3.24 Alpine 3.24, with another C library and other tools
+debian:12-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c Debian 12, the oldest one that still gets repairs
+debian:13-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 Debian 13
+ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f Ubuntu 22.04
+fedora:43@sha256:f01112b9a1f1d0504ad962d9adfa401425033f8ab067e0a821904ebdde5b8ca5 Fedora 43
+alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf Alpine 3.24, with another C library and other tools
 L
 exit $bad
