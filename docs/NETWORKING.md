@@ -149,9 +149,55 @@ A packet has `data`, and the `address` and `port` of its sender.
 - **Never half a packet.** One that is longer than `most` is dropped and is an error. In `serve`, `trouble` is told.
 - `at_once` and `limit` of a server count for packets as they do for connections. `outside_only()` works too.
 
+## Programs on the same computer
+
+Two programs on one computer can find each other by a file, a so-called Unix socket. Nothing goes over a network, so nothing has to be encrypted. And Linux says for sure which user is on the other side, so no password is needed.
+
+```codi
+use std.net
+
+fn main() -> ! uses io, local.listen, clock {
+    try net.serve_local(net.local("/run/helper/ask.sock").with_users([1000]), fn(c) -> ! {
+        match try c.read_line(1000) {
+            Some(name) => try c.send("Hello {name}, you are user {c.user().otherwise(-1)}\n")
+            None => {}
+        }
+    }, fn(why) { print("trouble: {why}") })
+}
+```
+
+```codi
+use std.net
+
+fn main() -> ! uses io, local.connect {
+    let said = try net.connect_local(net.local("/run/helper/ask.sock"), fn(c) -> Text! {
+        try c.send("Ada\n")
+        try c.finish()
+        return try c.read_all(1000)
+    })
+    print(said)
+}
+```
+
+| What | What it does |
+| --- | --- |
+| `net.local(path)` | Where, and with whom. `.with_users(numbers)` lets in programs of these users too. `at_once` and `limit` are the same as for a server |
+| `net.connect_local(where, work)` | Calls the program that serves there |
+| `net.serve_local(where, answer, trouble)` | Answers every call until the program is asked to stop |
+| `net.listen_local(where, work)` | Hands `work` a listener, with `accept(work)` and `serve(answer, trouble)` |
+| `c.user()` | The number of the user on the other side. `None` for a connection over the network |
+
+- **Who is let in:** programs of the same user and of the administrator (root), and those that you name. This holds on **both** sides. A caller also makes sure that the one who answers is no impostor, before it sends anything.
+- **A user is a number**, as in `id -u`. The number 65534 can't be named, because it stands for everybody whom the system can't tell apart, such as users of another container.
+- **The file** can only be opened by its owner, or by everybody if you name other users. Who of them gets in is decided after that.
+- **The folder** has to be there, and no other user may be able to change it. In a folder such as `/tmp`, somebody else can take the place first. Then your program fails to start, but nobody is fooled. A folder of your own is better, such as the one that systemd makes with `RuntimeDirectory=`.
+- **After a crash** the file stays, and the next start removes it. A program that is still serving is never pushed aside, and a file of another kind is never touched. Next to the file stays an empty one that ends in `.lock`. Leave it there.
+- `net` does **not** include `local`. So a helper that may change something important can answer programs on this computer, without any access to the network.
+
 ## Permissions
 
 - `net.connect` allows calling other computers, and `net.listen` allows being called. `net` means both.
+- `local.connect` allows calling programs on this computer through a file, and `local.listen` allows being called that way. `local` means both. A service can also be reached on `127.0.0.1`, and that belongs to `net`.
 - `send` and `read` need no permission, because nobody can get a connection without one. A function that you hand a connection to can use that connection, and its signature shows that it takes one.
 
 ## Time
@@ -185,7 +231,8 @@ Apps can't reach an OpenSSL there, so Codi uses the encryption that belongs to A
 - A server can't ask callers for a certificate, and a caller can't show one.
 - On a system without OpenSSL 3, encrypted connections fail with a message.
 - Packets are not encrypted, and there is no QUIC. Packets to a group (multicast) are not supported.
-- Packets have not been tested on Android yet.
+- Packets have not been tested on Android yet, and neither have connections through a file. On the web and outside of Linux those fail with a message.
+- `std.http` can't use a connection through a file yet. Names of users can't be looked up, only numbers count.
 - Looking up a name, such as `example.com`, can't be cut short. The system gives up by itself after a while. Written addresses don't have this problem.
 - `net.connect` allows calling any computer. It can't be limited to one yet. A program can limit itself with `outside_only`.
 - One task at a time can read from a connection, and one can send. They can do that at the same time as each other.

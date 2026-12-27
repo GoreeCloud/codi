@@ -1,0 +1,31 @@
+// A small service for `tests/local.py`, which sends it orders and checks every answer.
+// Arguments: the path, how many at once, the limit for each connection, and the users who are let in too, with commas.
+use std.net
+
+fn answer(c: net.Connection) -> ! {
+    while true {
+        match try c.read_line(200) {
+            None => return
+            Some(line) => {
+                let at = line.split(" ")
+                if at[0] == "back" { try c.send(try c.read_exactly(try at[1].parse_int())) }
+                if at[0] == "who" { try c.send("{c.user().otherwise(-1)} [{c.address()}]\n") }
+                if at[0] == "fail" { fail "asked to fail" }
+                if at[0] == "crash" { try c.send("{1 / (at.len - 1)}") }
+            }
+        }
+    }
+}
+
+fn main() -> ! uses io, env, local.listen, clock {
+    let a = args()
+    var users: List[Int] = []
+    for u in a[3].split(",") { if u != "" { users.push(try u.parse_int()) } }
+    var how = net.local(a[0]).with_users(users)
+    how.at_once = try a[1].parse_int()
+    how.limit = try a[2].parse_int()
+    try net.listen_local(how, fn(l) -> ! {
+        print("ready")
+        try l.serve(answer, fn(why) { print("trouble: {why}") })
+    })
+}

@@ -14,6 +14,9 @@
 - **Fixed:** the written grammar took `fn() = 1 < 2 < 3`, which the compiler refuses. A comparison is never followed by another one.
 - A weekly job on GitHub opens an issue when SQLite, Argon2 or the SHA-2 code that Codi has copied has a newer version, or SQLite a vulnerability that is repaired.
 - Two tests on Android that failed now and then without a fault in Codi are steadier. They ask for as much as before.
+- `std.wireguard` sets up private connections between computers with the WireGuard that Linux has: interfaces, addresses, keys and peers. `keep_only` makes the peers exactly those of a list, and leaves the connections of the others alone. See [WireGuard](WIREGUARD.md).
+- The permission `system.network` lets a program change the network settings of this computer. `net` does not include it.
+- Programs on the same computer talk through a file, with `net.connect_local` and `net.serve_local`. Both sides know from the system which user the other one is. This needs the permissions `local.connect` and `local.listen`, which `net` does not include. See [Networking](NETWORKING.md#programs-on-the-same-computer).
 
 ## Unreleased: 0.0.33, 2026-12-26
 

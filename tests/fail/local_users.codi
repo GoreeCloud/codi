@@ -1,0 +1,6 @@
+// expect: `users`
+use std.net
+fn main() {
+    var l = net.local("/tmp/x")
+    l.users = [1000]
+}

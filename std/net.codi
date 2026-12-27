@@ -149,22 +149,30 @@ pub fn Listener.accept[T](l: Listener, work: fn(Connection) -> T!) -> T! uses ne
 // connection, and is told to `trouble`.
 pub fn serve(server: Server, answer: fn(Connection) -> !, trouble: fn(Text)) -> ! uses net.listen, clock = listen(server, fn(l) = l.serve(answer, trouble))
 // The same for a listener that is there already.
-pub fn Listener.serve(l: Listener, answer: fn(Connection) -> !, trouble: fn(Text)) -> ! uses net.listen, clock = serve_all(l, false, answer, trouble)
+pub fn Listener.serve(l: Listener, answer: fn(Connection) -> !, trouble: fn(Text)) -> ! uses net.listen, clock = serve_calls(l, false, answer, trouble)
 // The same for connections that may stay for long. `limit` then only holds for agreeing on the encryption, and `answer` has to see
 // to the rest with `tasks.within`.
-pub fn Listener.serve_long(l: Listener, answer: fn(Connection) -> !, trouble: fn(Text)) -> ! uses net.listen, clock = serve_all(l, true, answer, trouble)
-fn serve_all(l: Listener, long: Bool, answer: fn(Connection) -> !, trouble: fn(Text)) -> ! uses net.listen, clock {
-    var workers: List[Int] = []
-    for i in 0..l.server.at_once { workers.push(i) }
+pub fn Listener.serve_long(l: Listener, answer: fn(Connection) -> !, trouble: fn(Text)) -> ! uses net.listen, clock = serve_calls(l, true, answer, trouble)
+fn serve_calls(l: Listener, long: Bool, answer: fn(Connection) -> !, trouble: fn(Text)) -> ! uses net.listen, clock {
     let started = rt_watch(true)
-    tasks.map_at_most(l.server.at_once, workers, fn(w) -> Bool! {
+    serve_all(l.server.at_once, l.server.limit, long, fn() = rt_accept(l.id, true), l.id, [], answer, trouble) catch why {
+        let stopped = rt_watch(false)
+        fail why
+    }
+    let stopped = rt_watch(false)
+}
+// `next` waits for a call, and gives -1 when the program was asked to stop. `local` says who may come in, if this is not for the network.
+fn serve_all(at_once: Int, limit: Int, long: Bool, next: fn() -> Int!, listener: Int, local: List[Local], answer: fn(Connection) -> !, trouble: fn(Text)) -> ! uses clock {
+    var workers: List[Int] = []
+    for i in 0..at_once { workers.push(i) }
+    let ended = try tasks.map_at_most(at_once, workers, fn(w) -> Bool! {
         while true {
-            let id = try rt_accept(l.id, true)
+            let id = try next()
             if id < 0 { return true }
             var well = true
             rt_alone(fn() -> ! {
-                try tasks.within(l.server.limit, fn() -> ! {
-                    try rt_greet(id, l.id)
+                try tasks.within(limit, fn() -> ! {
+                    if local.len > 0 { try local[0].lets_in(id) } else { try rt_greet(id, listener) }
                     if not long { try answer(Connection { id: id }) }
                 })
                 if long { try answer(Connection { id: id }) }
@@ -174,16 +182,15 @@ fn serve_all(l: Listener, long: Bool, answer: fn(Connection) -> !, trouble: fn(T
             }
             let closed = rt_close(id, well)
         }
-    }) catch why {
-        let stopped = rt_watch(false)
-        fail why
-    }
-    let stopped = rt_watch(false)
+    })
 }
 
+fn sensible(at_once: Int, limit: Int) -> ! {
+    if at_once < 1 or at_once > 250 { fail "a server can do 1 to 250 things at once, not {at_once}" }
+    if limit < 1 { fail "a connection needs some time, not {limit} ms" }
+}
 fn Server.sensible(s: Server) -> ! {
-    if s.at_once < 1 or s.at_once > 250 { fail "a server can do 1 to 250 things at once, not {s.at_once}" }
-    if s.limit < 1 { fail "a connection needs some time, not {s.limit} ms" }
+    try sensible(s.at_once, s.limit)
     if s.certificate.len == 0 and not s.plain and not s.address.starts_with("127.") and s.address != "::1" {
         fail "others could read and change everything that is sent on {s.address}; give the server a certificate, or set `plain` to true if the network is safe"
     }
@@ -196,6 +203,74 @@ fn during[T](id: Int, work: fn(Connection) -> T!) -> T! {
     let closed = rt_close(id, true)
     return result
 }
+
+// Programs on this computer, which find each other by a file. Nothing goes over a network, so nothing has to be encrypted, and the
+// system says for sure which user is on the other side.
+
+// Where, and with whom. Only programs of the same user and of the administrator (root) are let in, on both sides. `at_once` and
+// `limit` are for the one who serves: how many at once, and how many thousandths of a second each connection may take.
+pub struct Local { pub path: Text, pub at_once: Int, pub limit: Int, users: List[Int] }
+pub fn local(path: Text) -> Local = Local { path: path, at_once: 16, limit: 30000, users: [] }
+// Lets in programs of these users too, by the numbers that the system knows them by.
+pub fn Local.with_users(l: Local, users: List[Int]) -> Local {
+    var new = l
+    new.users = users
+    return new
+}
+// The number of the user whose program is on the other side. None if it is on another computer, or came over the network of this one.
+pub fn Connection.user(c: Connection) -> Option[Int] {
+    let user = rt_local_user(c.id)
+    return if user < 0 { Option.None } else { Option.Some(user) }
+}
+fn Local.lets_in(l: Local, id: Int) -> ! {
+    let user = rt_local_user(id)
+    if user < 0 { fail "the system does not say which user the other program belongs to" }
+    if user == 0 or user == rt_local_me() { return }
+    for u in l.users { if u == user { return } }
+    fail "user {user} is not let in"
+}
+fn Local.sensible(l: Local) -> ! {
+    try sensible(l.at_once, l.limit)
+    for u in l.users { if u < 0 or u > 4294967294 or u == 65534 { fail "{u} is not the number of one certain user" } }
+}
+
+// Calls a program on this computer, and hands the connection to `work`. It fails if the program that serves there belongs to
+// somebody who is not let in, so nobody can pretend to be it.
+pub fn connect_local[T](to: Local, work: fn(Connection) -> T!) -> T! uses local.connect {
+    try to.sensible()
+    let id = try rt_local_connect(to.path)
+    to.lets_in(id) catch why {
+        let closed = rt_close(id, false)
+        fail "can't trust {to.path}: {why}"
+    }
+    return during(id, work)
+}
+
+pub struct LocalListener { id: Int, how: Local }
+// Waits for programs on this computer. `work` gets the listener. The file is there until `work` ends. The folder has to be there
+// already, and no other user may be able to change it. Next to the file stays another one that ends in `.lock`.
+pub fn listen_local[T](how: Local, work: fn(LocalListener) -> T!) -> T! uses local.listen {
+    try how.sensible()
+    return apart(try rt_local_listen(how.path, how.users.len > 0), fn(id) = work(LocalListener { id: id, how: how }))
+}
+// Waits for the next call, and hands the connection to `work`. It fails if the caller is not let in.
+pub fn LocalListener.accept[T](l: LocalListener, work: fn(Connection) -> T!) -> T! uses local.listen {
+    let id = try rt_local_accept(l.id, false)
+    return during(id, fn(c) -> T! {
+        try l.how.lets_in(id)
+        return work(c)
+    })
+}
+// Answers every call until the program is asked to stop, as `serve` does. Who is not let in hears nothing, and `trouble` is told.
+pub fn LocalListener.serve(l: LocalListener, answer: fn(Connection) -> !, trouble: fn(Text)) -> ! uses local.listen, clock {
+    let started = rt_local_watch(true)
+    serve_all(l.how.at_once, l.how.limit, false, fn() = rt_local_accept(l.id, true), l.id, [l.how], answer, trouble) catch why {
+        let stopped = rt_local_watch(false)
+        fail why
+    }
+    let stopped = rt_local_watch(false)
+}
+pub fn serve_local(how: Local, answer: fn(Connection) -> !, trouble: fn(Text)) -> ! uses local.listen, clock = listen_local(how, fn(l) = l.serve(answer, trouble))
 
 // Packets (UDP): short messages that arrive whole, or not at all. They can get lost, come twice or in another order, and nothing
 // is encrypted. The sender of a packet can be made up, so an answer should not be much larger than its question.

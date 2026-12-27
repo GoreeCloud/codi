@@ -23,6 +23,8 @@ Codi is a stage-0 compiler that has not been released. Its author has reviewed i
 | A `Secret` can't be printed, compared, turned into text or put into an error message without `uses secrets`. | [secret_leak.codi](../tests/fail/secret_leak.codi) `expect`, [security.py](../tests/security.py) `secrets` |
 | A value in a question to a database is sent apart from the question, so it can't become a part of it. | [sql_variable.codi](../tests/fail/sql_variable.codi) `expect`, [database.py](../tests/database.py) `script` |
 | Tasks that run at the same time can't change a value under each other. | [tasks.py](../tests/tasks.py) `thread` |
+| Nobody changes the network settings of this computer without `uses system.network`. `net` does not include it. | [system_network_permission.codi](../tests/fail/system_network_permission.codi) `expect` |
+| Nobody gets at the programs of this computer through a file without `uses local.connect`. `net` does not include it. | [local_permission.codi](../tests/fail/local_permission.codi) `expect` |
 | Code can't hide behind characters that nobody sees. | [hidden_direction.codi](../tests/fail/hidden_direction.codi) `expect`, [security.py](../tests/security.py) `hidden` |
 
 ## While it runs
@@ -40,6 +42,9 @@ Codi is a stage-0 compiler that has not been released. Its author has reviewed i
 | Somebody who sends little, slowly or in tiny pieces can't keep a server busy for long. | Limits on time and size. What they cost grows with what they send, and not faster. | [streams.py](../tests/streams.py) `cut off`, [security.py](../tests/security.py) `tiny pieces` |
 | Nobody can guess what `std.random` gives. | Random values from the system or the browser. | [secure.py](../tests/secure.py) `random` |
 | Passwords are kept as Argon2id. Sealed data shows every change. A token is believed only with the right signature, maker, audience and time. | Argon2 and OpenSSL. None of the cryptography is Codi's own. | [secure.py](../tests/secure.py) `vectors` |
+| `std.wireguard` gives nobody the private key of an interface, or the keys that peers share, and leaves no copy of them in memory besides the one that the program holds. | The answer of the system is wiped before Codi code gets it. | [wireguard.py](../tests/wireguard.py) `copies` |
+| On the same computer, no program of another user gets in, and none can pretend to be the one that serves, unless you name that user. | Linux says who is on the other side. | [local.py](../tests/local.py) `several` |
+| A damaged answer of the system about the network is refused, and harms nothing. | Every length is checked, in C and again in Codi. | [wireguard.py](../tests/wireguard.py) `damaged` |
 | A session in a store that somebody has stolen can't be used to sign in. | Only a hash of the code is kept. | [sessions.py](../tests/sessions.py) `hash` |
 
 ## A second line of defense
@@ -61,6 +66,7 @@ The runtime below every program is about 2,600 lines of C. That is the only part
 - **Text from somebody else in a web page** has to go through `http.escape`.
 - **`plain`** switches encryption off, and `"*"` in `names` or `guests` switches off a protection of the web server.
 - **Packets (UDP) are not encrypted**, and their sender can be made up. Don't believe an address, and don't answer with much more than was asked.
+- **Whom you name in `with_users`** can send anything to your program, and the administrator (root) always gets in. What a caller may ask for, your program has to decide.
 - **`expose`** opens a secret. After that it is an ordinary text, and can end up in a log.
 - **Who may do what** in your program is a question that no compiler can answer.
 - **Keys and passwords** do not belong in the code.
@@ -98,5 +104,7 @@ The whole runtime, the parts of the standard library that touch files, connectio
 | Two places in the C code trusted that their callers had checked a length. They had. Now both check for themselves. | None today |
 
 What came in on the same day, `outside_only` and packets over UDP, was read as well before it was put together with this. Nothing was found there.
+
+`std.wireguard` came in later that day, and its author read it before that. A search of the memory of a running program found a private key that stayed on the stack after the first call. It was repaired before the code came in.
 
 Nothing serious that was found is still open.

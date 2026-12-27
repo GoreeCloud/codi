@@ -1,0 +1,3 @@
+// expect: needs permission to change the network settings of this computer
+use std.wireguard
+fn main() -> ! uses net, fs, env, random { try wireguard.create("wg0") }
