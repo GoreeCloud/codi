@@ -20,6 +20,7 @@
 - Programs on the same computer talk through a file, with `net.connect_local` and `net.serve_local`. Both sides know from the system which user the other one is. This needs the permissions `local.connect` and `local.listen`, which `net` does not include. See [Networking](NETWORKING.md#programs-on-the-same-computer).
 - `net.nearby(port).ask(question)` finds devices: it asks everybody in the networks of this computer and collects the answers. See [Devices nearby](NETWORKING.md#devices-nearby).
 - `std.outdated` has SHA-1 and AES-128-CBC from OpenSSL, only for devices whose login asks for them. See [Outdated methods](SEALING.md#outdated-methods-that-some-devices-ask-for).
+- Bytes from PostgreSQL (`bytea`) are read in one step, without a list of numbers in between. That took eight times the memory of the bytes themselves.
 
 ## Unreleased: 0.0.33, 2026-12-26
 
