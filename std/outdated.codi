@@ -1,0 +1,14 @@
+// Methods from another time, for devices and protocols that know nothing better. Never choose them for anything new: `std.hash` and
+// `std.sealing` do the same without the holes. See docs/SEALING.md.
+
+// SHA-1 of a text, or of any bytes in one, as 20 bytes. People can make two different texts with the same one, so it proves nothing.
+pub fn sha1(data: Text) -> Text! = rt_old_sha1(data)
+// The same for something secret, such as a password. Whoever gets the result can try out passwords very fast, so it stays secret too.
+pub fn sha1_secret(data: Secret[Text]) -> Secret[Text]! = rt_old_sha1_secret(data)
+
+// Locks any bytes with AES-128-CBC and PKCS #7 padding. The key and `start` have 16 bytes each. With the same key, `start` has to be
+// another one each time, and nobody may be able to guess it. This hides the data, but does not notice changes.
+pub fn aes128_cbc_lock(key: Secret[Text], start: Text, data: Text) -> Text! = rt_old_aes(key, start, data, false)
+// Opens it again. Another key, or data that was changed, can give nonsense instead of an error. So check a signature of the locked data
+// first, and never tell the other side why it failed: with many tries, that gives away what was locked.
+pub fn aes128_cbc_open(key: Secret[Text], start: Text, locked: Text) -> Text! = rt_old_aes(key, start, locked, true)

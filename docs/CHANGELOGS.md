@@ -19,6 +19,7 @@
 - The permission `system.network` lets a program change the network settings of this computer. `net` does not include it.
 - Programs on the same computer talk through a file, with `net.connect_local` and `net.serve_local`. Both sides know from the system which user the other one is. This needs the permissions `local.connect` and `local.listen`, which `net` does not include. See [Networking](NETWORKING.md#programs-on-the-same-computer).
 - `net.nearby(port).ask(question)` finds devices: it asks everybody in the networks of this computer and collects the answers. See [Devices nearby](NETWORKING.md#devices-nearby).
+- `std.outdated` has SHA-1 and AES-128-CBC from OpenSSL, only for devices whose login asks for them. See [Outdated methods](SEALING.md#outdated-methods-that-some-devices-ask-for).
 
 ## Unreleased: 0.0.33, 2026-12-26
 
