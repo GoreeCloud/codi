@@ -58,6 +58,12 @@ The runtime below every program is about 2,600 lines of C. That is the only part
 
 `tests/security.py` looks at finished programs from gcc and clang to see that all of this is really in them.
 
+The package of Codi is protected as well:
+
+- It is built twice for each kind of processor, without a network, and has to be the same byte by byte. So a computer that adds something to it is noticed, unless both do the same.
+- GitHub signs it only after every test has passed, and only from `main`.
+- `codi self` compares every file with its checksum before and after it copies it, refuses packages that would write anywhere else, and refuses an older version.
+
 ## Your part
 
 - **`uses` is no sandbox.** It shows what the code of a program can do, and the compiler holds everybody to it. It does not lock in a program that is already built, and `uses fs.read` covers every file that the user may read, not a folder. For that, use what the system has, such as systemd's `ProtectSystem` or a container.
@@ -83,7 +89,9 @@ The runtime below every program is about 2,600 lines of C. That is the only part
 - **Time gives things away.** Codi code is not written to take equally long for every secret. Argon2 and OpenSSL are.
 - **C code that uses a library** made with Codi can break its memory like any other C code.
 - **The C compiler, OpenSSL, SQLite and the system** are trusted.
-- A build is not yet the same, byte by byte, on every computer.
+- **A program is not the same, byte by byte, from every C compiler.** The package of the compiler itself is, see [Installing Codi](INSTALLING.md#build-the-same-package-again).
+- **`codi self update` does not check who made a package.** It shows the checksum, and [`gh` checks the signature](INSTALLING.md#is-it-genuine).
+- **The compiler has unsafe code of its own** in one place, `src/memory.rs`: 40 lines that hand out its memory.
 
 ## If you find a problem
 

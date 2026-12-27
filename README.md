@@ -6,7 +6,7 @@
 
 Codi is GoreeCloud's planned default programming language: statically typed, compiled to native code and WebAssembly, with permissions and secrets checked by the compiler.
 
-> **Status: 0.0.34, stage-0 bootstrap compiler.** It runs real programs, but it is not ready for production. The language will change without notice.
+> **Status: 0.0.35, stage-0 bootstrap compiler.** It runs real programs, but it is not ready for production. The language will change without notice.
 
 ```codi
 fn load(path: Text) -> Text! uses fs.read = read_file(path)
@@ -50,7 +50,7 @@ C, C++, Python, web pages, Android apps and others can call Codi code built as a
 
 ## Try it
 
-You need Rust (tested with 1.97), a C compiler (`cc`), and clang with `wasm-ld` for the web target. There are no other dependencies.
+No [package](docs/INSTALLING.md) has been published yet, so build it from the source. You need Rust (tested with 1.97), a C compiler (`cc`), and clang with `wasm-ld` for the web target. There are no other dependencies.
 
 ```sh
 cargo build --release
@@ -84,6 +84,7 @@ Tested: Linux on x86-64 and 64-bit ARM, and WebAssembly under Node.js 22 and in 
 - All rules of the language are written down, each with an example of what works and what is refused. See [The Codi language](docs/REFERENCE.md).
 - Every change is tried with new random programs, in every build. See [Codi Forge](docs/FORGE.md).
 - `codi format` gives all code one layout. It never changes what a program does.
+- `codi self` installs Codi from a package, updates it, goes back to the version before, and removes it. Whoever builds a package again gets the same bytes. See [Installing Codi](docs/INSTALLING.md).
 
 ## Memory
 

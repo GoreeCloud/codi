@@ -1,4 +1,6 @@
-mod ast; mod format; mod gen; mod generics; mod kotlin; mod lexer; mod library; mod messages; mod package; mod parser;
+#[global_allocator] static MEMORY: memory::Pieces = memory::Pieces;
+mod memory; mod ast; mod format; mod gen; mod generics; mod kotlin; mod lexer; mod library; mod messages; mod package; mod parser;
+#[cfg(unix)] mod setup;
 use ast::Module;
 use lexer::{Error, Pos};
 use messages::{show, show_all, stop};
@@ -21,6 +23,7 @@ const HELP: &str = concat!("Codi ", env!("CARGO_PKG_VERSION"), " (stage-0 bootst
   codi build <file> --library [-o folder] [--target native|web|android] [--kotlin package]
                              make a library that C, JavaScript, TypeScript or Kotlin can call
   codi emit-c <file>         show the generated C
+  codi self                  install Codi, update it, go back, or remove it
 
 Set CODI_CC to choose the C compiler (default: cc; web needs clang). Android needs Google's NDK.");
 
@@ -201,6 +204,7 @@ fn cli() {
     let (Some(cmd), file) = (args.first(), args.get(1)) else { println!("{HELP}"); return };
     if matches!(cmd.as_str(), "help" | "--help" | "-h") { println!("{HELP}"); return; }
     if matches!(cmd.as_str(), "version" | "--version") { println!("codi {} stage-0", env!("CARGO_PKG_VERSION")); return; }
+    #[cfg(unix)] if cmd == "self" { match setup::run(&args[1..]) { Ok(m) => { if !m.is_empty() { println!("{m}"); } } Err(e) => die(&e) } return; }
     if cmd == "explain" { messages::explain(file.map(String::as_str)); return; }
     if !["run", "check", "test", "permissions", "build", "emit-c", "format", "lock"].contains(&cmd.as_str()) { die(&format!("unknown command `{cmd}`; try `codi help`")); }
     if cmd == "lock" { lock(&args[1..]); return; }
@@ -329,6 +333,8 @@ fn argon(name: &str, dir: &Path, cc: &Path, flags: &[&str]) -> Result<PathBuf, S
     let mut c = Command::new(cc); c.args(["-std=gnu11", "-O3", "-w", "-fPIC", "-fvisibility=hidden"]).args(HARDEN).args(flags).arg("-I").arg(at.join("include")).arg("-c").arg(&src).arg("-o").arg(&o); run(c, "compiling Argon2")?; Ok(o)
 }
 /// Elsewhere than on Android, the SQLite of the system is used. The tests ask for the other one, to compare both.
+/// Where Codi keeps what takes long to make.
+fn cache() -> Option<PathBuf> { std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).or_else(|| std::env::var_os("HOME").filter(|h| !h.is_empty()).map(|h| PathBuf::from(h).join(".cache"))).map(|p| p.join("codi")) }
 fn own_sqlite() -> bool { std::env::var("CODI_SQLITE").is_ok_and(|v| v == "own") }
 
 /// Compiles SQLite, which takes half a minute. So it is kept for next time, under a name that says exactly what it was made from.
@@ -336,7 +342,7 @@ fn sqlite(dir: &Path, cc: &Path, flags: &[&str]) -> Result<PathBuf, String> {
     let bad = |e: std::io::Error| format!("can't write the build file: {e}"); let of = Command::new(cc).args(flags).arg("-v").output().map_err(|e| format!("can't start `{}`: {e}", cc.display()))?;
     let args: Vec<&str> = ["-std=gnu11", "-O2", "-w", "-fPIC", "-fvisibility=hidden"].iter().chain(HARDEN).chain(SQLITE_FLAGS).copied().chain(flags.iter().copied()).collect();
     let id = package::sha256(format!("{}\n{}\n{}\n{}", package::sha256(SQLITE.as_bytes()), cc.display(), args.join("\n"), String::from_utf8_lossy(&of.stderr)).as_bytes());
-    let keep = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).or_else(|| std::env::var_os("HOME").filter(|h| !h.is_empty()).map(|h| PathBuf::from(h).join(".cache"))).map(|p| p.join("codi")); let kept = keep.as_ref().map(|k| k.join(format!("sqlite-{id}.o")));
+    let keep = cache(); let kept = keep.as_ref().map(|k| k.join(format!("sqlite-{id}.o")));
     if let Some(k) = kept.as_ref().filter(|k| k.is_file()) { return Ok(k.clone()); }
     let (src, o) = (dir.join("sqlite3.c"), dir.join(format!("sqlite-{id}.o"))); std::fs::write(&src, SQLITE).map_err(bad)?; eprintln!("compiling SQLite for the first time; this takes a minute");
     let mut c = Command::new(cc); c.args(&args).arg("-c").arg(&src).arg("-o").arg(&o); run(c, "compiling SQLite")?;

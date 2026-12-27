@@ -18,7 +18,7 @@ Approved by the founder on 2026-12-24. Once Codi is a Candidate, every GoreeClou
 3. **A real app:** one GoreeCloud app runs Codi code inside an installed Android app on a real phone, and one does so in the browser.
 4. **Settled language:** a written reference, which exists since 2026-12-26: [The Codi language](REFERENCE.md). What compiles with the Candidate also compiles with Stable.
 5. **Security:** a review of the compiler and the runtime with nothing serious left open, and a notice when SQLite has a repair. Reviewed on 2026-12-26 by its author, with nothing serious left open: [what Codi guarantees](SECURITY.md). A weekly job gives the notice. What is added to the runtime later has to be reviewed as well.
-6. **Release:** a package with checksums that can be installed, updated and taken back, built twice with the same result.
+6. **Release:** a package with checksums that can be installed, updated and taken back, built twice with the same result. Built on 2026-12-27: [Installing Codi](INSTALLING.md). Nothing is published yet.
 7. **Platforms:** Linux on x86-64 and ARM, Android 7 and later, and the web. iPhone is left out until it can be tested.
 
 Codi may become Candidate and Stable with its compiler written in Rust. A compiler written in Codi is part of phase 6.
