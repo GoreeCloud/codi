@@ -101,10 +101,9 @@ for name, kind, link in ((f'{topname}/../../../../bin/evil', tarfile.REGTYPE, ''
 for what, data in (('half a package', third.read_bytes()[:2_000_000]), ('no package at all', b'hello'), ('an empty file', b'')): p = T / 'odd.tar.gz'; p.write_bytes(data); refused(what, run('codi', 'self', 'update', p), 'package', here)
 refused('a package of something else', run('codi', 'self', 'update', wrong(third, lambda a, b: copy(a, b, lambda m, d: (setattr(m, 'name', m.name.replace('codi-', 'other-', 1)), (m, d))[1]))), 'not a package of Codi', here)
 def broken(out): out[BIN] = (True, b'#!/bin/sh\nexit 1\n')
-def liar(out): out[BIN] = (True, main[BIN][1])
-def outside(out): out['../../../../evil'] = (False, b'evil')
+def unfit(out): a, b = b'pub struct Field { pub name: Text', b'pub struct Field { pub name: Tezt'; assert out[BIN][1].count(a) == 1; out[BIN] = (True, out[BIN][1].replace(a, b))
 refused('a file that is not there', run('codi', 'self', 'update', T / 'nowhere.tar.gz'), "can't read", here); refused('a new version that does not run', run('codi', 'self', 'update', other(near(3), broken)), 'nothing was changed', here)
-# The lists are right in these two, so it is the last checks that have to notice.
+refused('a new version that runs, but can not read a program', run('codi', 'self', 'update', other(near(3), unfit)), 'does not work on this computer', here)
 half = unpack(third); shell = half / BIN; real = shell.with_name('real'); shell.rename(real); shell.write_text(f'#!/bin/sh\n[ "$1" = check ] && exit 1\nexec {real} "$@"\n'); shell.chmod(0o755)
 gone = other(near(3), lambda out: out.pop(BIN)); refused('a package without this processor', run('codi', 'self', 'update', gone), 'no Codi for this kind', here)
 r = run(half / 'install'); refused('a changed package that is unpacked by hand', r, 'not come from a package' if 'not come from' in r.stderr else 'damaged', here)
