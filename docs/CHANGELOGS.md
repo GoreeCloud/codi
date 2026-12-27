@@ -2,6 +2,7 @@
 
 ## Unreleased: 0.0.34, 2026-12-26
 
+- Security problems are reported to GoreeCloud Support, in private. [How to report](../SECURITY.md).
 - [What Codi guarantees, and what it does not](SECURITY.md) says what is ensured before a program starts, what while it runs, and what is up to you. Each promise names a test that shows it.
 - The compiler and the runtime were reviewed. What follows was found that way.
 - **Security:** a path with a zero byte in it opens no file any more. The system stopped reading at that byte, so `"secret.txt\0.jpg"` ended with `.jpg` and opened `secret.txt`.
