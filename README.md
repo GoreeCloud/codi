@@ -75,7 +75,7 @@ Tested: Linux on x86-64 and 64-bit ARM, and WebAssembly under Node.js 22 and in 
 - `args()`, `read_line()` and `read_input()` read what a program is given. `main` can return an exit code.
 - `use std.openid` signs people in to a website through GoreeCloud Identity, `std.sessions` keeps them signed in, `std.guesses` slows down whoever guesses passwords, and forged requests are refused. See [Signing in on a website](docs/SIGNING-IN.md).
 - `use std.random`, `std.passwords`, `std.signatures` and `std.tokens` are for signing people in. See [Random values, passwords, signatures and tokens](docs/PASSWORDS-AND-SIGNATURES.md).
-- `use std.sealing` locks data with a key before it is stored, and notices every change. See [Locking data](docs/SEALING.md).
+- `use std.sealing` locks data with a key before it is stored, and notices every change. See [Locking data](docs/SEALING.md). For old devices that ask for them, `std.outdated` has SHA-1 and AES-128-CBC.
 - `use std.net` also connects programs on the same computer, and each side knows for sure which user the other one is. See [Networking](docs/NETWORKING.md#programs-on-the-same-computer).
 - `use std.wireguard` sets up private connections between computers with the WireGuard that Linux has. It needs a permission of its own, `system.network`. See [Private connections with WireGuard](docs/WIREGUARD.md).
 - `use std.files` looks at files and folders, hashes them, and replaces them in one step. `use std.time` and `use std.hash` are there too. See [Building a service](docs/SERVICES.md). `use std.json` reads and writes JSON.

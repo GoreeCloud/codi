@@ -45,6 +45,7 @@ fn system(n: &str) -> Option<(&'static str, Vec<Type>, Type, &'static str)> {
         "rt_key_new" => ("rt_key_new", vec![Int], f(Type::Secret(Box::new(Text))), "random"), "rt_key_kind" => ("rt_key_kind", vec![Type::Secret(Box::new(Text))], f(Int), ""), "rt_key_public" => ("rt_key_public", vec![Type::Secret(Box::new(Text))], f(Text), ""), "rt_key_opens" => ("rt_key_opens", vec![Text], f(Int), ""),
         "rt_sign" => ("rt_sign", vec![Type::Secret(Box::new(Text)), Int, Text], f(Text), ""), "rt_signed" => ("rt_signed", vec![Text, Int, Text, Text], Bool, ""),
         "rt_seal_key" => ("rt_seal_key", vec![Type::Secret(Box::new(Text))], f(Int), ""), "rt_seal" => ("rt_seal", vec![Type::Secret(Box::new(Text)), Text, Text, Text], f(Text), ""), "rt_seal_secret" => ("rt_seal", vec![Type::Secret(Box::new(Text)), Text, Type::Secret(Box::new(Text)), Text], f(Text), ""),
+        "rt_old_sha1" => ("rt_old_sha1", vec![Text], f(Text), ""), "rt_old_sha1_secret" => ("rt_old_sha1", vec![Type::Secret(Box::new(Text))], f(Type::Secret(Box::new(Text))), ""), "rt_old_aes" => ("rt_old_aes", vec![Type::Secret(Box::new(Text)), Text, Text, Bool], f(Text), ""),
         "rt_unseal" => ("rt_unseal", vec![Type::Secret(Box::new(Text)), Text, Text, Text], f(Text), ""), "rt_unseal_secret" => ("rt_unseal", vec![Type::Secret(Box::new(Text)), Text, Text, Text], f(Type::Secret(Box::new(Text))), ""),
         "rt_db_open" => ("rt_db_open", vec![Text], f(Int), "fs"), "rt_db_read" => ("rt_db_read", vec![Text], f(Int), "fs.read"), "rt_db_memory" => ("rt_db_memory", vec![], f(Int), ""), "rt_db_close" => ("rt_db_close", vec![Int], Bool, ""), "rt_db_copy" => ("rt_db_copy", vec![Int, Int, Int, Text], f(Nothing), "fs.write"),
         "rt_db_start" => ("rt_db_start", vec![Int, Int, Int, Text, Int], f(Int), ""), "rt_db_give" => ("rt_db_give", vec![Int, Int, Int, Int, Float, Text], f(Nothing), ""), "rt_db_step" => ("rt_db_step", vec![Int], f(Bool), ""),
@@ -59,7 +60,7 @@ fn system(n: &str) -> Option<(&'static str, Vec<Type>, Type, &'static str)> {
 }
 
 /// What needs `runtime/codi_secure.h`.
-const SECURE: &[&str] = &["rt_random", "rt_secret_len", "rt_password_hash", "rt_password_check", "rt_key_new", "rt_key_kind", "rt_key_public", "rt_key_opens", "rt_sign", "rt_signed", "rt_seal_key", "rt_seal", "rt_unseal"];
+const SECURE: &[&str] = &["rt_random", "rt_secret_len", "rt_password_hash", "rt_password_check", "rt_key_new", "rt_key_kind", "rt_key_public", "rt_key_opens", "rt_sign", "rt_signed", "rt_seal_key", "rt_seal", "rt_unseal", "rt_old_sha1", "rt_old_aes"];
 /// What needs `runtime/codi_net.h`.
 const NET: &[&str] = &["rt_connect", "rt_outside", "rt_listen", "rt_packets_to", "rt_packets_on", "rt_packet_read", "rt_packet_send", "rt_nearby", "rt_accept", "rt_watch", "rt_stopping", "rt_next", "rt_port", "rt_address", "rt_close", "rt_read", "rt_line", "rt_send", "rt_finish", "rt_protect", "rt_certify", "rt_greet", "rt_message", "rt_local_connect", "rt_local_listen", "rt_local_accept", "rt_local_watch", "rt_local_user", "rt_local_me"];
 
