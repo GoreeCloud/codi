@@ -20,6 +20,10 @@
 #include <poll.h>
 #include <signal.h>
 #include <sys/socket.h>
+#ifdef CT_USE_rt_nearby
+#include <ifaddrs.h>
+#include <net/if.h>
+#endif
 #ifndef MSG_NOSIGNAL
 #define MSG_NOSIGNAL 0
 #endif
@@ -430,7 +434,7 @@ static ty_FI rt_packets_on(ct_text address, int64_t port) {
   return r;
 }
 #endif
-#if (defined(CT_USE_rt_packet_read) || defined(CT_USE_rt_packet_send)) && !defined(__wasm__)
+#if (defined(CT_USE_rt_packet_read) || defined(CT_USE_rt_packet_send) || defined(CT_USE_rt_nearby)) && !defined(__wasm__)
 /* The C library shows its own `in6_pktinfo` only to programs that ask for all of its extensions. */
 typedef struct { struct in6_addr at; unsigned int through; } ct_asked_6;
 /* Who sent a packet, and which address of this computer it was for: `kind` is 4 or 6, or 0 if the system did not say. */
@@ -529,6 +533,81 @@ static ty_FN rt_packet_send(int64_t id, ct_text data, ct_text to) {
     /* A full queue of the network card does not show up as something to wait for. */
     int64_t until = errno == ENOBUFS ? ct_clock() + 10 : 0; if (ct_net_wait(until ? -1 : fd, POLLOUT, -1, until) == CT_NOT_WANTED) { r.e = ct_fail(CT_UNWANTED); break; }
   }
+#endif
+  return r;
+}
+#endif
+#ifdef CT_USE_rt_nearby
+#ifndef __wasm__
+/* A network that this computer is part of, and where one address stands for everybody. `card` is the network card. */
+typedef struct { struct in_addr own, mask, all; int card; } ct_near;
+/* Finds them, all or only those with a name from `only`. Gives how many, or -1 with the reason in `e`. */
+static int ct_networks(ct_near *to, int most, ty_LT only, ct_text **e) {
+  struct ifaddrs *list = NULL; int n = 0; if (getifaddrs(&list)) { *e = ct_os_fail(CT_T("looking for the networks of this computer")); return -1; }
+  bool *found = ct_alloc(only.len + 1); memset(found, 0, (size_t)only.len + 1);
+  for (struct ifaddrs *a = list; a; a = a->ifa_next) {
+    if (!a->ifa_addr || a->ifa_addr->sa_family != AF_INET || !a->ifa_netmask || !a->ifa_broadaddr) continue;
+    if (!(a->ifa_flags & IFF_UP) || !(a->ifa_flags & IFF_BROADCAST) || (a->ifa_flags & (IFF_LOOPBACK | IFF_POINTOPOINT))) continue;
+    bool wanted = !only.len; size_t l = strlen(a->ifa_name);
+    for (int64_t i = 0; i < only.len; i++) if (only.d[i].len == (int64_t)l && !memcmp(only.d[i].p, a->ifa_name, l)) wanted = found[i] = true;
+    if (!wanted || n >= most) continue;
+    ct_near w = { ((struct sockaddr_in *)a->ifa_addr)->sin_addr, ((struct sockaddr_in *)a->ifa_netmask)->sin_addr, ((struct sockaddr_in *)a->ifa_broadaddr)->sin_addr, (int)if_nametoindex(a->ifa_name) };
+    /* In a network of one or two there is nobody else to ask. The address for everybody is worked out again, because a wrong one could lead outside. */
+    if ((ntohl(w.mask.s_addr) & 3) == 0 && w.all.s_addr == (w.own.s_addr | ~w.mask.s_addr)) to[n++] = w;
+  }
+  freeifaddrs(list); int64_t missing = -1; for (int64_t i = 0; i < only.len && missing < 0; i++) if (!found[i]) missing = i;
+  ct_free(found); if (missing < 0) return n;
+  ct_text p[3] = { CT_T("this computer has no network `"), only.d[missing], CT_T("` where everybody can be asked") }; *e = ct_fail(ct_cat(3, p)); return -1;
+}
+static bool ct_ask_near(int fd, const ct_near *w, int64_t port, ct_text question) {
+  struct sockaddr_in to = { .sin_family = AF_INET, .sin_port = htons((uint16_t)port), .sin_addr = w->all };
+  ct_extra extra; memset(&extra, 0, sizeof extra); (void)extra; struct iovec v = { (char *)question.p, (size_t)question.len }; struct msghdr m = { .msg_name = &to, .msg_namelen = sizeof to, .msg_iov = &v, .msg_iovlen = 1 };
+#ifdef IP_PKTINFO
+  /* Two cards can be in the same network. Each asks through its own. */
+  struct in_pktinfo from; memset(&from, 0, sizeof from); from.ipi_ifindex = w->card; from.ipi_spec_dst = w->own; m.msg_control = &extra; m.msg_controllen = CMSG_SPACE(sizeof from);
+  struct cmsghdr *c = CMSG_FIRSTHDR(&m); c->cmsg_level = IPPROTO_IP; c->cmsg_type = IP_PKTINFO; c->cmsg_len = CMSG_LEN(sizeof from); memcpy(CMSG_DATA(c), &from, sizeof from);
+#endif
+  ssize_t n; do n = sendmsg(fd, &m, MSG_NOSIGNAL); while (n < 0 && errno == EINTR); return n >= 0;
+}
+/* One device that sends without end must not leave room for no other. */
+#define CT_NEAR_EACH 8
+#endif
+/* Asks everybody in the networks of this computer the same thing, three times in `wait` ms, because packets get lost. Gives for each different
+   answer what is in it, and the address and port that it came from. What is too long, or comes from somewhere else, is dropped. */
+static ty_FLT rt_nearby(int64_t port, ct_text question, int64_t most, int64_t wait, int64_t at_most, ty_LT only) {
+  ty_FLT r = { 0 };
+#ifdef __wasm__
+  (void)port; (void)question; (void)most; (void)wait; (void)at_most; (void)only; r.e = ct_fail(CT_NO_NET);
+#else
+  if (!ct_wanted()) { r.e = ct_fail(CT_UNWANTED); return r; }
+  ct_near w[64]; int n = ct_networks(w, 64, only, &r.e); if (n < 0) return r;
+  if (!n) { r.e = ct_fail(CT_T("this computer is in no network where everybody can be asked")); return r; }
+  int fd = ct_socket_of(AF_INET, SOCK_DGRAM), on = 1, ttl = 1; if (fd < 0) { r.e = ct_os_fail(CT_T("asking the devices nearby")); return r; }
+  /* No router passes a packet on that may only make one step. */
+  setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &on, sizeof on); setsockopt(fd, IPPROTO_IP, IP_TTL, &ttl, sizeof ttl);
+  int64_t start = ct_clock(), end = start + wait; int asked = 0; char *b = ct_alloc(most + 1);
+  while (r.v.len / 3 < at_most) {
+    int64_t now = ct_clock(), next = asked < 3 ? start + wait * asked / 3 : end; if (now >= end) break;
+    if (asked < 3 && now >= next) {
+      bool sent = false; int why = 0; for (int i = 0; i < n; i++) if (ct_ask_near(fd, &w[i], port, question)) sent = true; else why = errno;
+      if (!asked++ && !sent && why != EAGAIN && why != EWOULDBLOCK && why != ENOBUFS) { errno = why; r.e = ct_os_fail(CT_T("asking the devices nearby")); break; }
+      continue;
+    }
+    int got = ct_net_wait(fd, POLLIN, -1, next); if (got == CT_NOT_WANTED) { r.e = ct_fail(CT_UNWANTED); break; } if (got == CT_LATE) continue;
+    struct sockaddr_in from; memset(&from, 0, sizeof from); socklen_t size = sizeof from; ssize_t l = recvfrom(fd, b, (size_t)most + 1, 0, (struct sockaddr *)&from, &size);
+    if (l < 0 && errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK) { r.e = ct_os_fail(CT_T("waiting for a packet")); break; }
+    if (l < 0 || l > most || !from.sin_port) continue;
+    bool near = false; for (int i = 0; i < n; i++) if ((from.sin_addr.s_addr & w[i].mask.s_addr) == (w[i].own.s_addr & w[i].mask.s_addr)) near = true;
+    char a[INET_ADDRSTRLEN]; if (!near || !inet_ntop(AF_INET, &from.sin_addr, a, sizeof a)) continue;
+    ct_text who = { a, (int64_t)strlen(a), 0 }, at = ct_number(ntohs(from.sin_port)); int same = 0; bool again = false;
+    for (int64_t i = 0; i < r.v.len && !again; i += 3) {
+      ct_text d = r.v.d[i], x = r.v.d[i + 1], y = r.v.d[i + 2]; if (x.len != who.len || memcmp(x.p, who.p, (size_t)who.len)) continue;
+      same++; again = d.len == l && !memcmp(d.p, b, (size_t)l) && y.len == at.len && !memcmp(y.p, at.p, (size_t)at.len);
+    }
+    if (again || same >= CT_NEAR_EACH) { drop_T(&at); continue; }
+    push_LT(&r.v, ct_copy_text(b, l)); push_LT(&r.v, ct_copy_text(a, who.len)); push_LT(&r.v, at);
+  }
+  ct_free(b); close(fd); if (r.e) { ct_text *e = r.e; drop_LT(&r.v); r = (ty_FLT){ .e = e }; }
 #endif
   return r;
 }

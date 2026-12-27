@@ -239,6 +239,33 @@ test "packets that are kept find themselves closed" uses net.connect {
     kept.send("x") catch why { expect why == "this connection is closed"; return }
     fail "it was still open"
 }
+fn refused(how: net.Nearby, question: Text) -> Text uses net.connect {
+    let got = how.ask(question) catch why { return why }
+    return "found {got.len}"
+}
+test "questions to everybody that make no sense are refused" uses net.connect {
+    expect refused(net.nearby(0), "hello") == "0 is not a port, which is a number from 1 to 65535"
+    expect refused(net.nearby(65536), "hello") == "65536 is not a port, which is a number from 1 to 65535"
+    var how = net.nearby(9)
+    how.wait = 0
+    expect refused(how, "hello") == "`wait` has to be from 1 to 60000 ms, and it is 0"
+    how.wait = 60001
+    expect refused(how, "hello") == "`wait` has to be from 1 to 60000 ms, and it is 60001"
+    how = net.nearby(9)
+    how.most = 0
+    expect refused(how, "hello") == "`most` has to be from 1 to 65507 bytes, and it is 0"
+    how.most = 65508
+    expect refused(how, "hello") == "`most` has to be from 1 to 65507 bytes, and it is 65508"
+    how = net.nearby(9)
+    how.at_most = 0
+    expect refused(how, "hello") == "`at_most` has to be from 1 to 1024 answers, and it is 0"
+    how.at_most = 1025
+    expect refused(how, "hello") == "`at_most` has to be from 1 to 1024 answers, and it is 1025"
+    expect refused(net.nearby(9), many("x", 1401)) == "a question to everybody can have 1400 bytes at most, and this one has 1401"
+    expect refused(net.nearby(9).through([]), "hello") == "`through` was given no network"
+    expect refused(net.nearby(9).through(["no such one"]), "hello") == "this computer has no network `no such one` where everybody can be asked"
+}
+
 test "packets don't pretend to be encrypted" uses net {
     let one = net.packets(net.to(HOME, 9), fn(p) -> Text! = "in") catch why { why }
     expect one == "packets are not encrypted, so their target has to be made with net.plain"

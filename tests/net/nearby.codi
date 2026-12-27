@@ -1,0 +1,20 @@
+// For `tests/nearby.py`: asks everybody nearby, and says who answered.
+use std.base64
+use std.net
+use std.tasks
+
+fn main() -> ! uses io, net.connect, clock, env {
+    // port, wait, most, at_most, limit, networks with commas or "-", question
+    let a = args()
+    var how = net.nearby(try a[0].parse_int())
+    how.wait = try a[1].parse_int()
+    how.most = try a[2].parse_int()
+    how.at_most = try a[3].parse_int()
+    if a[5] != "-" { how = how.through(if a[5] == "" { [] } else { a[5].split(",") }) }
+    let found = tasks.within(try a[4].parse_int(), fn() = how.ask(a[6])) catch why {
+        print("error {why}")
+        return
+    }
+    for p in found { print("{p.address} {p.port} {p.data.len} {base64.encode(p.data)}") }
+    print("found {found.len}")
+}
