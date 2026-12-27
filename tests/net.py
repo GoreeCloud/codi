@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Talks to Codi programs over connections on this computer, politely and not. Usage: tests/net.py [conversations] [seed]"""
-import os, random, resource, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time
+import os, random, re, resource, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent; CODI = ROOT / 'target/release/codi'; done = bad = 0
 def ok(good, what, more=''):
@@ -176,6 +176,21 @@ def packets(t, name, cc, flags, count, R, *more):
     serve = serving(at_once=2, limit=300)
     with post() as s: s.send(b'slow'); s.send(b'slow'); ok(until(lambda: serve.trouble() == ['this took longer than 300 ms'] * 2), f'{name}: work that takes too long is stopped', serve.trouble()); ok(ask(s, b'now') == b'got now', f'{name}: and others get their turn')
     code, err = serve.end(); ok(code == 0, f'{name}: ends after slow work', err[-2000:])
+    # Two hundred that wait cost next to nothing, and don't slow each other down: one watches, and the others wait for their turn.
+    serve = serving(at_once=200)
+    with post() as s:
+        ask(s, b'first'); time.sleep(.3); woken = lambda: sum(int(re.search(r'^voluntary_ctxt_switches:\s*(\d+)', Path(f'/proc/{serve.p.pid}/task/{x}/status').read_text(), re.M)[1]) for x in os.listdir(f'/proc/{serve.p.pid}/task')) if sys.platform == 'linux' else 0
+        start = woken()
+        for i in range(200): ask(s, b'%d' % i)
+        ok(woken() - start < 200 * 20, f'{name}: a packet wakes only a few', (woken() - start) / 200)
+    code, err = serve.end(); ok(code == 0, f'{name}: two hundred end together', err[-2000:])
+    # Any of those who wait may be the one that is told to stop.
+    late = 0
+    for _ in range(12):
+        serve = serving()
+        with post() as s: ask(s, b'first')
+        late += serve.end(wait=10)[0] != 0
+    ok(not late, f'{name}: {late} of 12 did not stop')
     # The answer comes from the address that was asked. A socket that is connected does not even see another one.
     if sys.platform == 'linux':
         for address, asked in (('0.0.0.0', ('127.0.0.1', '127.0.0.5', '127.9.8.7')), ('::', ('::1', '127.0.0.6'))):
