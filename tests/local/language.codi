@@ -1,0 +1,45 @@
+use std.net
+use std.random
+use std.tasks
+
+fn place() -> net.Local! uses random = net.local("/tmp/codi-{try random.int(1, 1000000000)}.sock")
+// Runs both sides at once: `server` gets the first call, and `client` makes it.
+fn talk[A, B](how: net.Local, server: fn(net.Connection) -> A!, client: fn(net.Connection) -> B!) -> tasks.Both[A, B]! uses local = net.listen_local(how, fn(l) = tasks.both(fn() = l.accept(server), fn() = net.connect_local(how, client)))
+
+test "both sides say something, and know who it is" uses local, random {
+    let how = try place()
+    let r = try talk(how, fn(c) -> Option[Int]! {
+        try c.send("you said {try c.read_all(100)}")
+        expect c.address() == ""
+        return c.user()
+        }, fn(c) -> Option[Int]! {
+            try c.send("hello")
+            try c.finish()
+            expect (try c.read_all(100)) == "you said hello"
+            return c.user()
+    })
+    expect r.first.is_some() and r.first == r.second
+}
+test "a mistake closes both sides, and the place is free again" uses local, random {
+    let how = try place()
+    for i in 0..3 {
+        let r = talk(how, fn(c) -> Text! { fail "no" }, fn(c) = c.read_all(100)) catch why {
+            expect why == "no"
+            continue
+        }
+        fail "it went on"
+    }
+    net.connect_local(how, fn(c) -> ! {}) catch why { expect why.ends_with(": No such file or directory"); return }
+    fail "somebody is still there"
+}
+test "a connection over the network has no user" uses net {
+    let r = try net.listen(net.on(0), fn(l) = tasks.both(fn() = l.accept(fn(c) = c.user()), fn() = net.connect(net.plain("127.0.0.1", l.port), fn(c) = c.user())))
+    expect r.first == Option.None and r.second == Option.None
+}
+test "who can't be meant" uses local.connect {
+    for n in [-1, 65534, 4294967295] {
+        var wrong = false
+        net.connect_local(net.local("/tmp/x").with_users([n]), fn(c) -> ! {}) catch why { wrong = why == "{n} is not the number of one certain user" }
+        expect wrong
+    }
+}

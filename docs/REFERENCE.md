@@ -3040,6 +3040,7 @@ What reaches outside the program needs a permission. A function lists its permis
 | `io` | Print, and read what is typed |
 | `fs.read`, `fs.write` | Read files, and write them |
 | `net.connect`, `net.listen` | Call other computers, and be called |
+| `local.connect`, `local.listen` | Call other programs on this computer through a file, and be called. `net` does not include it |
 | `clock` | Read the time, and wait |
 | `env` | Read its arguments and environment |
 | `random` | Use random numbers |
@@ -3047,7 +3048,7 @@ What reaches outside the program needs a permission. A function lists its permis
 | `process` | Kept for later: starting other programs |
 | `system.network` | Change the network settings of this computer. `net` does not include it |
 
-`fs` means both of its parts, and so does `net`.
+`fs` means both of its parts, and so do `net` and `local`.
 
 Works:
 

@@ -2,6 +2,13 @@
    twice, so one that is kept too long finds nothing, instead of somebody else's connection. Every wait ends when the result
    is no longer needed, or when a limit on time has passed. */
 #define CT_CLOSED CT_T("this connection is closed")
+/* `codi_local.h` waits and stops in the same way. */
+#if defined(CT_USE_rt_local_accept) && !defined(CT_USE_rt_accept)
+#define CT_USE_rt_accept
+#endif
+#if defined(CT_USE_rt_local_watch) && !defined(CT_USE_rt_watch)
+#define CT_USE_rt_watch
+#endif
 #ifdef __wasm__
 #define CT_NO_NET CT_T("connections are not available on the web target")
 #else
@@ -24,8 +31,9 @@ extern int accept4(int fd, struct sockaddr *who, socklen_t *size, int flags);
 #define CT_PIECE 65536
 /* `below`: the one that this task opened before, plus one. `busy`: who is reading (1) and sending (2) at the moment. */
 struct ct_tls; static void ct_tls_free(struct ct_tls *t); static void ct_ctx_free(void *ctx);
-/* `tls`: the encryption, if it has one. `ctx`: for a listener, the certificate that it shows. */
-typedef struct { int64_t id; int below, busy; char *held; int64_t at, len, cap; struct ct_tls *tls; void *ctx; } ct_sock;
+/* `tls`: the encryption, if it has one. `ctx`: for a listener, the certificate that it shows. `file`: for a listener on this computer, the file that others
+   find it by, and `lock`, which says that the file is in use. */
+typedef struct { int64_t id; int below, busy; char *held; int64_t at, len, cap; struct ct_tls *tls; void *ctx; char *file; int lock; } ct_sock;
 static ct_sock ct_socks[CT_SOCKS]; static int64_t ct_serial;
 
 static void ct_quiet(int fd) {
@@ -49,11 +57,11 @@ static int ct_socket(int family) { return ct_socket_of(family, SOCK_STREAM); }
 static int64_t ct_open(int fd) {
   int64_t id = __atomic_add_fetch(&ct_serial, 1, __ATOMIC_RELAXED) * CT_SOCKS + fd; ct_sock *s = &ct_socks[fd];
   /* Whoever had this place before is done with it. */
-  (void)__atomic_load_n(&s->id, __ATOMIC_ACQUIRE); s->below = ct_opened; s->busy = 0; s->held = NULL; s->at = s->len = s->cap = 0; s->tls = NULL; s->ctx = NULL; __atomic_store_n(&s->id, id, __ATOMIC_RELEASE); ct_opened = fd + 1; return id;
+  (void)__atomic_load_n(&s->id, __ATOMIC_ACQUIRE); s->below = ct_opened; s->busy = 0; s->held = NULL; s->at = s->len = s->cap = 0; s->tls = NULL; s->ctx = NULL; s->file = NULL; __atomic_store_n(&s->id, id, __ATOMIC_RELEASE); ct_opened = fd + 1; return id;
 }
 /* The place of a connection, or NULL if it is closed. */
 static ct_sock *ct_sock_of(int64_t id) { ct_sock *s = id > 0 ? &ct_socks[id % CT_SOCKS] : NULL; return s && __atomic_load_n(&s->id, __ATOMIC_ACQUIRE) == id ? s : NULL; }
-static void ct_shut(int fd) { ct_sock *s = &ct_socks[fd]; ct_opened = s->below; char *held = s->held; struct ct_tls *tls = s->tls; void *ctx = s->ctx; s->held = NULL; s->tls = NULL; s->ctx = NULL; __atomic_store_n(&s->id, 0, __ATOMIC_RELEASE); ct_tls_free(tls); ct_ctx_free(ctx); close(fd); ct_free(held); }
+static void ct_shut(int fd) { ct_sock *s = &ct_socks[fd]; ct_opened = s->below; char *held = s->held; struct ct_tls *tls = s->tls; void *ctx = s->ctx; char *file = s->file; int lock = s->lock; s->held = NULL; s->tls = NULL; s->ctx = NULL; s->file = NULL; __atomic_store_n(&s->id, 0, __ATOMIC_RELEASE); ct_tls_free(tls); ct_ctx_free(ctx); if (file) unlink(file); close(fd); if (file) { close(lock); free(file); } ct_free(held); }
 static void ct_close_down_to(int mark) { while (ct_opened != mark && ct_opened) ct_shut(ct_opened - 1); }
 
 static ct_rope *ct_hold_rope(void) {
@@ -322,7 +330,7 @@ static int64_t rt_port(int64_t id) {
 static ct_text rt_address(int64_t id) {
 #ifndef __wasm__
   struct sockaddr_storage a; socklen_t n = sizeof a; char b[128];
-  if (ct_sock_of(id) && !getpeername((int)(id % CT_SOCKS), (struct sockaddr *)&a, &n) && !getnameinfo((struct sockaddr *)&a, n, b, sizeof b, NULL, 0, NI_NUMERICHOST)) { char *p = strncmp(b, "::ffff:", 7) || !strchr(b, '.') ? b : b + 7; return ct_copy_text(p, (int64_t)strlen(p)); }
+  if (ct_sock_of(id) && !getpeername((int)(id % CT_SOCKS), (struct sockaddr *)&a, &n) && a.ss_family != AF_UNIX && !getnameinfo((struct sockaddr *)&a, n, b, sizeof b, NULL, 0, NI_NUMERICHOST)) { char *p = strncmp(b, "::ffff:", 7) || !strchr(b, '.') ? b : b + 7; return ct_copy_text(p, (int64_t)strlen(p)); }
 #endif
   (void)id; return CT_T("");
 }

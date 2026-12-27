@@ -1622,7 +1622,7 @@ fn main() uses io {
 there is no permission named `*`
 -->
 
-The permissions are `io`, `fs.read`, `fs.write`, `clock`, `secrets`, `net.connect`, `net.listen`, `env`, `random`, `process` and `system.network`. `fs` and `net` stand for both of their parts.
+The permissions are `io`, `fs.read`, `fs.write`, `clock`, `secrets`, `net.connect`, `net.listen`, `local.connect`, `local.listen`, `env`, `random`, `process` and `system.network`. `fs`, `net` and `local` stand for both of their parts.
 
 Refused:
 

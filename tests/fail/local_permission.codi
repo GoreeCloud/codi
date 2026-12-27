@@ -1,0 +1,3 @@
+// expect: needs permission to call other programs on this computer
+use std.net
+fn main() -> ! uses net, fs, env, random, clock { try net.connect_local(net.local("/tmp/x"), fn(c) -> ! {}) }
