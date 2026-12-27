@@ -17,6 +17,7 @@
 - Two tests on Android that failed now and then without a fault in Codi are steadier. They ask for as much as before.
 - `std.wireguard` sets up private connections between computers with the WireGuard that Linux has: interfaces, addresses, keys and peers. `keep_only` makes the peers exactly those of a list, and leaves the connections of the others alone. See [WireGuard](WIREGUARD.md).
 - The permission `system.network` lets a program change the network settings of this computer. `net` does not include it.
+- `http.ask(...).outside_only()` never asks this computer or one in a private network, as `net` could already.
 - Programs on the same computer talk through a file, with `net.connect_local` and `net.serve_local`. Both sides know from the system which user the other one is. This needs the permissions `local.connect` and `local.listen`, which `net` does not include. See [Networking](NETWORKING.md#programs-on-the-same-computer).
 - `net.nearby(port).ask(question)` finds devices: it asks everybody in the networks of this computer and collects the answers. See [Devices nearby](NETWORKING.md#devices-nearby).
 

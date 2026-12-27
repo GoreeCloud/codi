@@ -96,6 +96,7 @@ fn main() -> ! uses io, net.connect, clock {
 - An answer such as 404 is an answer, not an error. Errors are for when there is no whole answer.
 - All of it may take 30 seconds and give back 10 MB. `question.limit` and `question.most` change that.
 - It does not follow to another address by itself. The status is then 301 to 308, and `r.header("location")` says where to. That way nothing is sent to a place you did not name.
+- `.outside_only()` never asks this computer or one in a private network, whatever the name leads to. Use it for addresses that somebody else typed, and when you follow to another address. [More about that](NETWORKING.md#names-that-somebody-else-typed).
 - `http.encode` makes any text fit into an address, and `http.decode` is the way back.
 
 ## Bit by bit
