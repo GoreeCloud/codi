@@ -84,6 +84,10 @@ The runtime below every program is about 2,600 lines of C. That is the only part
 - **The C compiler, OpenSSL, SQLite and the system** are trusted.
 - A build is not yet the same, byte by byte, on every computer.
 
+## If you find a problem
+
+Tell GoreeCloud Support about it, in private. [Here is how](../SECURITY.md).
+
 ## Code from others
 
 SQLite (only for Android), Argon2 and SHA-2 from HACL* are copied into Codi. Nobody updates a copy by itself. So [a job on GitHub](../.github/workflows/watch.yml) asks every Monday whether there is a newer version or a known vulnerability, and opens an issue. If a page can't be read, it fails, because silence would look like good news. GitHub switches such jobs off when nothing has happened in a repository for 60 days. OpenSSL, and SQLite everywhere else, are the ones of the system, and get their repairs from there. [third_party/README.md](../third_party/README.md) has the versions.
