@@ -11,7 +11,7 @@ class Service:
     def __init__(self, program, path, at_once=16, limit=20000, users='', **how):
         self.p = subprocess.Popen([str(program), str(path), str(at_once), str(limit), users], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **how); self.path = str(path); self.said = []; self.up = self.p.stdout.readline() == 'ready\n'
         if self.up: threading.Thread(target=lambda: self.said.extend(l.rstrip('\n') for l in self.p.stdout), daemon=True).start(); self.why = ''
-        else: self.why = self.p.communicate(timeout=20)[1].strip()
+        else: self.why = self.p.communicate(timeout=20)[1].split('\n')[0]  # A sanitizer may add something.
     def ask(self, what, path=None): return knock(path or self.path, what)
     def end(self, sig=signal.SIGTERM): self.p.send_signal(sig); self.p.wait(20); return self.p.returncode, self.p.stderr.read()
 def knock(path, what, timeout=20):
@@ -150,7 +150,7 @@ if __name__ == '__main__':
         how = root(t); [p.chmod(0o755) for p in (t, *programs)]
         if how is None: print('skip  several users: this needs root, or an image for Docker in CODI_ANY_IMAGE'); net.bad += bool(os.environ.get('CI'))
         else: r = subprocess.run([*how, sys.executable if how[:1] != ['docker'] else '/usr/bin/python3', '-B', ROOT / 'tests/local.py', 'several', *programs], capture_output=True, text=True); print(r.stdout, end=''); ok(r.returncode == 0 and ' 0 failed' in r.stdout, 'the part with several users', r.stderr[-1500:])
-        r = run(CODI, 'permissions', 'tests/local/service.codi'); ok('local.listen' in r.stdout and re.search(r'It cannot use: .*net', r.stdout), 'a service like this has no access to the network', r.stdout)
+        r = run(CODI, 'permissions', 'tests/local/service.codi'); ok('local.listen' in r.stdout and re.search(r'^It cannot use: .*net\.connect, net\.listen, local\.connect, .*system\.network$', r.stdout, re.M), 'a service like this has no access to the network', r.stdout)
         for i, text in enumerate(re.findall(r'```codi\n(.*?)```', (ROOT / 'docs/NETWORKING.md').read_text().split('## Programs on the same computer')[1].split('\n## ')[0], re.S)): (t / 'page.codi').write_text(text); r = run(CODI, 'check', t / 'page.codi'); ok(r.returncode == 0 and 'warning' not in r.stderr + r.stdout, f'example {i + 1} of docs/NETWORKING.md', r.stderr + r.stdout)
         (t / 'web.codi').write_text('use std.net\nfn main() uses io, local.connect { net.connect_local(net.local("/tmp/x"), fn(c) -> ! {}) catch why { print(why) } }\n'); r = run(CODI, 'build', t / 'web.codi', '--target', 'web', '-o', t / 'web.wasm', env={'CODI_CC': 'clang', 'CODI_CFLAGS': ''})
         if 'wasm-ld' in r.stderr or not shutil.which('node'): print('skip  a web page: no linker for the web, or no node, here')
