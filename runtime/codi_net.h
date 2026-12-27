@@ -438,6 +438,20 @@ typedef struct { struct sockaddr_storage who; socklen_t size; int kind; struct i
 typedef union { struct cmsghdr first; char room[256]; } ct_extra;
 #endif
 #ifdef CT_USE_rt_packet_read
+#ifndef __wasm__
+/* Many tasks can serve one place. If all of them watched it, every packet would wake them all, and all but one for nothing. So they
+   take turns: one watches, and the others wait for their turn. A place keeps its lock for good, because somebody could still look at it. */
+typedef struct { pthread_mutex_t lock; pthread_cond_t free; bool taken; } ct_turn;
+static ct_turn *ct_turns[CT_SOCKS]; static pthread_mutex_t ct_turns_lock = PTHREAD_MUTEX_INITIALIZER;
+static ct_turn *ct_turn_take(int fd) {
+  pthread_mutex_lock(&ct_turns_lock); ct_turn *t = ct_turns[fd];
+  if (!t && (t = calloc(1, sizeof *t))) { pthread_mutex_init(&t->lock, NULL); pthread_cond_init(&t->free, NULL); ct_turns[fd] = t; }
+  pthread_mutex_unlock(&ct_turns_lock); if (!t) return NULL;
+  /* Not a lock that is held the whole time: the thread sanitizer passes no signal on to somebody who waits for a lock. */
+  pthread_mutex_lock(&t->lock); while (t->taken) pthread_cond_wait(&t->free, &t->lock); t->taken = true; pthread_mutex_unlock(&t->lock); return t;
+}
+static void ct_turn_give(ct_turn *t) { pthread_mutex_lock(&t->lock); t->taken = false; pthread_cond_signal(&t->free); pthread_mutex_unlock(&t->lock); }
+#endif
 /* Waits for the next packet of at most `most` bytes. Gives what is in it, the address and the port of its sender, and what an answer
    needs. A longer one is dropped, and gives one empty text. Gives nothing if `stops` and the program was asked to stop. */
 static ty_FLT rt_packet_read(int64_t id, int64_t most, bool stops) {
@@ -447,6 +461,8 @@ static ty_FLT rt_packet_read(int64_t id, int64_t most, bool stops) {
 #else
   if (!ct_sock_of(id)) { r.e = ct_fail(CT_CLOSED); return r; } int fd = (int)(id % CT_SOCKS);
   if (most < 0) most = 0; if (most > 65535) most = 65535; char *b = ct_alloc(most + 1);
+  /* Only for those who serve. Others may have a limit on their time, and waiting for a turn does not look at that. */
+  ct_turn *turn = NULL; if (stops) { /* What was printed so far must not wait as well. */ fflush(stdout); turn = ct_turn_take(fd); }
   for (;;) {
     int w = ct_net_wait(fd, POLLIN, stops ? ct_stop_pipe[0] : -1, 0); if (w == CT_ALSO) break;
     if (w == CT_NOT_WANTED) { r.e = ct_fail(CT_UNWANTED); break; }
@@ -474,6 +490,7 @@ static ty_FLT rt_packet_read(int64_t id, int64_t most, bool stops) {
     if (!strncmp(a, "::ffff:", 7) && strchr(a, '.')) p += 7;
     push_LT(&r.v, ct_copy_text(b, n)); push_LT(&r.v, ct_copy_text(p, (int64_t)strlen(p))); push_LT(&r.v, ct_number(port)); push_LT(&r.v, ct_copy_text((char *)&from, sizeof from)); break;
   }
+  if (turn) ct_turn_give(turn);
   ct_free(b);
 #endif
   return r;
