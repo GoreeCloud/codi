@@ -93,6 +93,8 @@ def extra(name, kind=tarfile.REGTYPE, link=''):
     return how
 third = other(near(3)); topname = f'codi-{near(3)}-linux'
 for name in (BIN, 'TRACE.json', 'NOTICES.txt', 'SHA256SUMS'): refused(f'a changed {name}', run('codi', 'self', 'update', wrong(third, damage(name))), 'damaged', here)
+mark = T / 'ran'; evil = f'#!/bin/sh\ntouch {mark}\nexit 1\n'.encode()
+refused('another program in place of the compiler', run('codi', 'self', 'update', wrong(third, lambda a, b: copy(a, b, lambda m, d: (m, evil if m.name.endswith('/' + BIN) else d)))), 'damaged', here); ok(not mark.exists(), 'and it was never started')
 refused('a missing file', run('codi', 'self', 'update', wrong(third, lambda a, b: copy(a, b, lambda m, d: (None if m.name.endswith('LICENSE') else m, d)))), 'damaged', here)
 for name, kind, link in ((f'{topname}/../../../../bin/evil', tarfile.REGTYPE, ''), ('/tmp/codi-evil', tarfile.REGTYPE, ''), ('evil', tarfile.REGTYPE, ''), (f'{topname}/two\nlines', tarfile.REGTYPE, ''), (f'{topname}/link', tarfile.SYMTYPE, '/etc'), (f'{topname}/hard', tarfile.LNKTYPE, f'{topname}/{BIN}'), (f'{topname}/pipe', tarfile.FIFOTYPE, '')):
     refused(f'a package with {name} in it', run('codi', 'self', 'update', wrong(third, extra(name, kind, link))), 'does not belong', here)
