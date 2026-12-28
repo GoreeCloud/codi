@@ -23,7 +23,7 @@ fn system(n: &str) -> Option<(&'static str, Vec<Type>, Type, &'static str)> {
         "rt_read_line" => ("rt_read_line", vec![], l(Text), "io"), "rt_read_input" => ("rt_read_input", vec![], f(Text), "io"),
         "rt_info" => ("rt_info", vec![Text, Bool], f(l(Int)), "fs.read"), "rt_list" => ("rt_list", vec![Text], f(l(Text)), "fs.read"),
         "rt_cell_seen" => ("rt_cell_seen", vec![Int], f(Int), ""), "rt_cell_end" => ("rt_cell_end", vec![Int], Bool, ""),
-        "rt_sha256" => ("rt_sha256", vec![Text, Int], f(l(Text)), "fs.read"), "rt_bytes" => ("rt_bytes", vec![l(Int)], Text, ""),
+        "rt_sha256" => ("rt_sha256", vec![Text, Int], f(l(Text)), "fs.read"), "rt_bytes" => ("rt_bytes", vec![l(Int)], Text, ""), "rt_unhex" => ("rt_unhex", vec![Text, Int], l(Text), ""),
         "rt_char" => ("rt_char", vec![Text, Int], Int, ""), "rt_unix" => ("rt_unix", vec![], Int, "clock"), "rt_time" => ("rt_time", vec![], Int, "clock"), "rt_digest" => ("rt_digest", vec![Text], Text, ""),
         "rt_there" => ("rt_there", vec![Text], f(Bool), "fs.read"), "rt_load" => ("rt_load", vec![Text, Bool, Int], f(l(Text)), "fs.read"), "rt_replace" => ("rt_replace", vec![Text, Text], f(Nothing), "fs.write"), "rt_remove" => ("rt_remove", vec![Text], f(Bool), "fs.write"),
         "rt_folder" => ("rt_folder", vec![Text], f(Bool), "fs.write"), "rt_lock" => ("rt_lock", vec![Text], f(Int), "fs.write"), "rt_unlock" => ("rt_unlock", vec![Int], Bool, ""),

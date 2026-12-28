@@ -417,17 +417,9 @@ fn value_of(kind: Int, t: Text) -> sql.Value {
 }
 // `\x00ff` as PostgreSQL writes bytes.
 fn from_hex(t: Text) -> sql.Value {
-    if not t.starts_with("\\x") or t.len % 2 != 0 { return sql.Value.Text(t) }
-    var out: List[Int] = []
-    for i in 1..t.len / 2 {
-        let high = digit(t.byte(2 * i))
-        let low = digit(t.byte(2 * i + 1))
-        if high < 0 or low < 0 { return sql.Value.Text(t) }
-        out.push(high * 16 + low)
-    }
-    return sql.bytes(rt_bytes(out))
+    let bytes = if t.starts_with("\\x") { rt_unhex(t, 2) } else { [] }
+    return if bytes.len == 1 { sql.bytes(bytes[0]) } else { sql.Value.Text(t) }
 }
-fn digit(b: Int) -> Int = if b >= 48 and b < 58 { b - 48 } else { if b >= 97 and b < 103 { b - 87 } else { -1 } }
 // "INSERT 0 3", "UPDATE 3" and so on. Others, such as "SELECT 3", change nothing.
 fn changed_by(tag: Text) -> Int {
     let p = tag.split(" ")
