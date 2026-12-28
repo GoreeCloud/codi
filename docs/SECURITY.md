@@ -35,6 +35,7 @@ Codi is a stage-0 compiler that has not been released. Its author has reviewed i
 | Nothing is read or written outside of a list or a text. | The same. | [run.sh](../tests/run.sh) `index outside the list`, [run.sh](../tests/run.sh) `fsanitize=address` |
 | Memory is given back once, and not used after that. | The compiler writes the code that counts who still needs a value. The C code below is tested with sanitizers, not proven. | [forge.py](../tests/forge.py) `all released`, [run.sh](../tests/run.sh) `fsanitize=address` |
 | Calls that go too deep end the program, and never reach other data. | The system stops the program. The stack is touched in small steps on the way, so the guard behind it can't be jumped over. On the web, the browser stops it. | [security.py](../tests/security.py) `too deep` |
+| What comes after a loop that never ends is never reached. | The C code has such loops in a form that no C compiler may remove. | [security.py](../tests/security.py) `keeps running` |
 | A path with a zero byte in it opens no file. Otherwise `"secret.txt\0.jpg"` would look like a picture and open something else. | It counts as a file that does not exist. | [security.py](../tests/security.py) `zero byte` |
 | `std.net` and `std.http` connect with encryption, to whoever proves the name that was asked for. | OpenSSL 3, or Android's own. Without encryption only if the code says `plain`. | [tls.py](../tests/tls.py) `CERTIFICATES`, [safety.py](../tests/safety.py) `CERTIFICATES` |
 | With `outside_only`, a name that somebody else typed can't lead to this computer or a private network. | The addresses are checked after the name was looked up, and just those are called. | [net.py](../tests/net.py) `outside` |
@@ -116,6 +117,12 @@ The whole runtime, the parts of the standard library that touch files, connectio
 | With clang, no program that uses `std.net` could be built. A function of the system was used without its declaration. | No danger, but Android and the web use clang |
 | A question to PostgreSQL says in 4 bytes how long it is, and only each value had a limit. With several values of up to 1 GB each, the length could have started again at zero, and a part of a value could have passed for a question of its own. | Low. It takes more than 4 GB from outside, and `std.http` takes 1 MB unless told otherwise. |
 | Two places in the C code trusted that their callers had checked a length. They had. Now both check for themselves. | None today |
+
+On December 27, 2026, the [random programs](../tests/forge.py) found another one, which the review had missed:
+
+| Found | How bad |
+| --- | --- |
+| With clang, on Android and in the browser, a loop that never ends and does nothing that can be seen was removed, because C allows that. The program then ran on into code that was not meant to come next. | Serious. It broke what this page promises, although no such program is known. Repaired in 0.0.35, before the first version was published. |
 
 What came in on the same day, `outside_only` and packets over UDP, was read as well before it was put together with this. Nothing was found there.
 

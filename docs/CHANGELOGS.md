@@ -3,6 +3,7 @@
 ## 0.0.35, 2026-12-28
 
 - **The first version that is published.** The [page of releases](https://github.com/GoreeCloud/codi/releases) has the package, its record and its signature. A version is published by hand, from what `main` has tested and signed, and a number is used once.
+- **Security:** a loop that never ends and only calculates keeps running. With clang, on Android and in the browser, it was removed, and the program ran on into code that was not meant to come next. The random programs of the hosted tests found it.
 - There is a package for Linux, for 64-bit PCs and 64-bit ARM in one file. `install` in it needs no administrator. See [Installing Codi](INSTALLING.md).
 - `codi self` updates from a package, goes back to the version before, shows and checks what is installed, repairs it, and removes it. The change happens in one step, so there is always a version that runs.
 - Every change is built twice for each kind of processor, on different computers. The packages have to be the same byte by byte. What is on `main` is signed by GitHub after all tests have passed.

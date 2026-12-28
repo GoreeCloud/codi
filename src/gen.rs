@@ -550,7 +550,9 @@ impl Gen {
             StmtKind::While(c, b) => {
                 let x = self.condition(c);
                 self.loops += 1; let r = self.stmts(b, None, None); self.loops -= 1;
-                let _ = writeln!(o, "while ({x}) {{\n{}}}", r?.0);
+                // C may take for granted that a loop with a condition ends, and clang then removes one that never does, and runs on into
+                // whatever code comes next. It may not with a loop that has no condition.
+                let _ = writeln!(o, "for (;;) {{\nif (!({x})) break;\n{}}}", r?.0);
                 if matches!(c.kind, Kind::Bool(true)) && !has_break(b) { return Ok(Type::Never); }
             }
             StmtKind::ForRange(n, a, b, body) => {
