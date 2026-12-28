@@ -22,14 +22,18 @@ t = json.load(open(sys.argv[1])); sys.exit(not (t['version'] == sys.argv[2] and 
 P
 # A number is used once. What people have under that name never changes.
 if gh api "repos/$REPO/git/ref/tags/v$version" > /dev/null 2>&1; then no "version $version is published already. A change needs a new number"; fi
-mkdir "$dir/out"; cp "$dir/in/$file" "$dir/out/"; cp "$top/TRACE.json" "$dir/out/codi-$version-TRACE.json"; (cd "$dir/out" && sha256sum "$file" "codi-$version-TRACE.json" > "codi-$version-SHA256SUMS"); sum=$(sha256sum "$dir/in/$file" | cut -d ' ' -f 1)
+sum=$(sha256sum "$dir/in/$file" | cut -d ' ' -f 1); mkdir "$dir/out"; cp "$dir/in/$file" "$dir/out/"; cp "$top/TRACE.json" "$dir/out/codi-$version-TRACE.json"
+# The signature goes along as a file, so that it can be checked without an account at GitHub.
+gh api "repos/$REPO/attestations/sha256:$sum" --jq '.attestations[0].bundle' > "$dir/out/codi-$version-signature.json"
+gh attestation verify "$dir/in/$file" --repo "$REPO" --bundle "$dir/out/codi-$version-signature.json" --source-digest "$sha" > /dev/null 2>&1 || no "the signature is not right when it comes as a file"
+(cd "$dir/out" && sha256sum -- * > "$dir/sums" && mv "$dir/sums" "codi-$version-SHA256SUMS")
 cat > "$dir/notes" <<N
 **This is a development version.** The language can still change, and Codi is not a Candidate yet.
 
 For Linux on 64-bit PCs and 64-bit ARM. It needs no administrator:
 
 \`\`\`sh
-gh attestation verify $file --repo $REPO   # is it genuine?
+gh attestation verify $file --repo $REPO
 tar -xzf $file
 codi-$version-linux/install
 \`\`\`

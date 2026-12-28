@@ -16,6 +16,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: |
-          release/publish.sh 52181038562 --trial
-          for bad in "" x 1 52173025002; do if release/publish.sh "$bad" --trial; then exit 1; fi; done
+          set -x; R=52181038562; S=release/publish.sh
+          $S $R --trial > /dev/null
+          refuse() { grep -q "$2" "$S" && sed "$1" $S > t.sh && ! cmp -s t.sh $S || exit 9; if sh t.sh $R --trial > said 2>&1; then cat said; exit 8; fi; tail -2 said; grep -q "$3" said; }
+          refuse 's|^file=$(ls "$dir/in"); |&printf x >> "$dir/in/$file"; |' 'file=.(ls' 'signature is not right'
+          refuse 's|--source-digest "$sha" > "$dir/said"|--source-digest 1234567890123456789012345678901234567890 > "$dir/said"|' 'source-digest' 'signature is not right'
+          refuse 's|&& sha256sum --quiet|\&\& echo x >> LICENSE \&\& sha256sum --quiet|' 'sha256sum --quiet' 'not the ones of the list'
+          refuse 's|^python3 - "$top/TRACE.json" "$version"|python3 - "$top/TRACE.json" 9.9.9|' '^python3 -' 'something else'
+          # A draft can only be seen by who can write here. It is made, compared, and taken away again.
+          sed 's|^gh release edit .*|gh release view "v$version" -R "$REPO" --json isDraft,isPrerelease,tagName,assets --jq "{isDraft,isPrerelease,tagName,files:[.assets[]\|{name,size}]}"; exit 0|' $S > t.sh; sh t.sh $R; gh release delete v0.0.35 -R GoreeCloud/codi --yes
+          gh api repos/GoreeCloud/codi/releases --jq length; if gh api repos/GoreeCloud/codi/git/ref/tags/v0.0.35; then exit 7; fi
         env: { GH_TOKEN: "${{ github.token }}" }

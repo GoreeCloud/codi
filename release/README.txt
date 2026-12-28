@@ -18,7 +18,7 @@ SHA256SUMS    has the checksum of every file. `install` compares them first.
 NOTICES.txt   has the licenses of the code from others.
 
 Whether GoreeCloud's own build on GitHub made this package can be checked with
-GitHub's program `gh`, before unpacking it:
+GitHub's program `gh`, version 2.49 or newer, before unpacking it:
 
     gh attestation verify codi-VERSION-linux.tar.gz --repo GoreeCloud/codi
 

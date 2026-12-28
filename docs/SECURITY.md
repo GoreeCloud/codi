@@ -62,6 +62,7 @@ The package of Codi is protected as well:
 
 - It is built twice for each kind of processor, without a network, and has to be the same byte by byte. So a computer that adds something to it is noticed, unless both do the same.
 - GitHub signs it only after every test has passed, and only from `main`.
+- Only a package that `main` has tested and signed can be published, unchanged, and only by hand. A version number is used once.
 - `codi self` compares every file with its checksum before and after it copies it, refuses packages that would write anywhere else, and refuses an older version.
 
 ## Your part
