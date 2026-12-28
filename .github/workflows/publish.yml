@@ -1,0 +1,21 @@
+# Gives a package to everybody. It starts only by hand, with the number of a run of `Codi` on `main`, and builds nothing itself.
+name: Publish
+on:
+  workflow_dispatch:
+    inputs:
+      run: { description: "Number of the run on main whose package is published", required: true, type: string }
+      trial: { description: "Only check, and publish nothing", type: boolean, default: true }
+  push: { branches: [feat/publish] }
+permissions: {}
+concurrency: { group: publish, cancel-in-progress: false }
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: { contents: write, actions: read, attestations: read }
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          release/publish.sh 52181038562 --trial
+          for bad in "" x 1 52173025002; do if release/publish.sh "$bad" --trial; then exit 1; fi; done
+        env: { GH_TOKEN: "${{ github.token }}" }
