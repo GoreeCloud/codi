@@ -595,8 +595,8 @@ fn sendable(h: Header) -> ! {
 
 // A question to a web server. `limit` is how many thousandths of a second all of it may take, and `most` how many bytes may
 // come back.
-pub struct Question { pub method: Text, pub url: Text, pub headers: List[Header], pub body: Text, pub limit: Int, pub most: Int, trust: List[Text] }
-pub fn ask(method: Text, url: Text) -> Question = Question { method: method, url: url, headers: [], body: "", limit: 30000, most: 10000000, trust: [] }
+pub struct Question { pub method: Text, pub url: Text, pub headers: List[Header], pub body: Text, pub limit: Int, pub most: Int, trust: List[Text], outside: Bool }
+pub fn ask(method: Text, url: Text) -> Question = Question { method: method, url: url, headers: [], body: "", limit: 30000, most: 10000000, trust: [], outside: false }
 pub fn Question.with_header(q: Question, name: Text, value: Text) -> Question {
     var new = q
     new.headers.push(Header { name: name, value: value })
@@ -611,6 +611,13 @@ pub fn Question.with_body(q: Question, kind: Text, body: Text) -> Question {
 pub fn Question.trusting(q: Question, certificates: Text) -> Question {
     var new = q
     new.trust = [certificates]
+    return new
+}
+// Only asks computers on the internet, whatever the name leads to, as with `net.to(...).outside_only()`. For addresses that somebody
+// else typed, and for those that another server sends you on to.
+pub fn Question.outside_only(q: Question) -> Question {
+    var new = q
+    new.outside = true
     return new
 }
 // Gets what is at an address. "https://" is encrypted, and "http://" is not. An answer such as 404 is an answer, not an error.
@@ -690,7 +697,7 @@ fn Question.told(q: Question, at: Address, broke: Text, why: Text) -> Text {
 fn Question.target(q: Question, at: Address) -> net.Target {
     var to = if at.safe { net.to(at.host, at.port) } else { net.plain(at.host, at.port) }
     for t in q.trust { to = to.trusting(t) }
-    return to
+    return if q.outside { to.outside_only() } else { to }
 }
 // The first line and the headers, without how long the body is.
 fn Question.opening(q: Question, at: Address) -> Text! {
