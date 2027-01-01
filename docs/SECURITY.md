@@ -122,7 +122,9 @@ On December 27, 2026, the [random programs](../tests/forge.py) found another one
 
 | Found | How bad |
 | --- | --- |
-| With clang, on Android and in the browser, a loop that never ends and does nothing that can be seen was removed, because C allows that. The program then ran on into code that was not meant to come next. | Serious. It broke what this page promises, although no such program is known. Repaired in 0.0.35, before the first version was published. |
+| With clang, on Android and in the browser, a loop that never ends and does nothing that can be seen was removed, because C allows that. The program then ran on into code that was not meant to come next. | Serious. It broke what this page promises, although no such program is known. Repaired in 0.0.35. |
+
+On January 1, 2027, the code that came into 0.0.35 for bytes from PostgreSQL, and `outside_only` and `for_host` of `std.http`, was read as well, by an assistant that works for its author. Nothing was found there.
 
 What came in on the same day, `outside_only` and packets over UDP, was read as well before it was put together with this. Nothing was found there.
 

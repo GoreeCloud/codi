@@ -2,7 +2,7 @@
 
 There is one package for Linux, for 64-bit PCs and 64-bit ARM. It goes into your own folder and needs no administrator.
 
-Take `codi-0.0.35-linux.tar.gz` from the [page of releases](https://github.com/GoreeCloud/codi/releases). These are development versions: the language can still change.
+Published packages are on the [page of releases](https://github.com/GoreeCloud/codi/releases). If 0.0.35 is not there, it has not been published yet. Until then, build Codi from its source, as the [front page](../README.md#try-it) says. These are development versions: the language can still change.
 
 ```sh
 tar -xzf codi-0.0.35-linux.tar.gz
@@ -46,7 +46,7 @@ cosign verify-blob-attestation codi-0.0.35-linux.tar.gz --bundle codi-0.0.35-sig
   --certificate-identity https://github.com/GoreeCloud/codi/.github/workflows/ci.yml@refs/heads/main
 ```
 
- `codi self update` shows the checksum of a package, but does not check the signature. There is no key that could be stolen: GitHub confirms with a certificate that lives for minutes which repository, which revision and which run made the file.
+`codi self update` shows the checksum of a package, but does not check the signature. There is no key that could be stolen: GitHub confirms with a certificate that lives for minutes which repository, which revision and which run made the file.
 
 ## What is in it
 

@@ -50,7 +50,7 @@ C, C++, Python, web pages, Android apps and others can call Codi code built as a
 
 ## Try it
 
-On Linux, take the package from the [page of releases](https://github.com/GoreeCloud/codi/releases) and run `install` in it. [Installing Codi](docs/INSTALLING.md) says more. To build Codi from its source instead, you need Rust (tested with 1.97), a C compiler (`cc`), and clang with `wasm-ld` for the web target. There are no other dependencies.
+On Linux, published packages are on the [page of releases](https://github.com/GoreeCloud/codi/releases). Run `install` in one, as [Installing Codi](docs/INSTALLING.md) says. If the page is empty, nothing has been published yet, and you build Codi from its source. For that, you need Rust (tested with 1.97), a C compiler (`cc`), and clang with `wasm-ld` for the web target. There are no other dependencies.
 
 ```sh
 cargo build --release
