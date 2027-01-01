@@ -70,9 +70,10 @@ with tempfile.TemporaryDirectory() as t:
             """A database as it is on the device, with the journal of a change that was cut off."""
             into = t / 'fetched'; shutil.rmtree(into, ignore_errors=True); into.mkdir(); there = sh(f'cd {far} && wc -c {name} {name}-journal 2> /dev/null').stdout
             for x in ('', '-journal') if '-journal' in there else ('',):
-                # The way from the device breaks off now and then. What counts is that all of it is here in the end.
+                # The way from the device breaks off now and then, and the device can be away for a moment. What counts is that all of it is here in the end.
                 size = re.search(rf'(\d+) {re.escape(name + x)}\r?$', there, re.M)
-                for _ in range(3):
+                for again in range(3):
+                    if again: time.sleep(2); run('timeout', '60', adb, 'wait-for-device')
                     r = run(adb, 'pull', f'{far}/{name}{x}', into / f'{name}{x}')
                     if size and (into / f'{name}{x}').exists() and (into / f'{name}{x}').stat().st_size == int(size[1]): break
                 ok(size and (into / f'{name}{x}').exists() and (into / f'{name}{x}').stat().st_size == int(size[1]), f'{name}{x} comes over whole', f'{there} {r.stdout} {r.stderr}')

@@ -42,6 +42,7 @@ python3 tests/tls.py "${CODI_NET:-1500}" > "$T/s" 2>&1; ok $? "$(tail -1 "$T/s")
 python3 tests/secure.py > "$T/a" 2>&1; ok $? "$(tail -1 "$T/a")"; grep -A6 -E '^FAIL|^skip|Error' "$T/a"
 python3 tests/security.py > "$T/a" 2>&1; ok $? "$(grep '^security' "$T/a")"; grep -A6 -E '^FAIL|^skip|Error' "$T/a"
 python3 tests/watch.py --self-test > "$T/a" 2>&1; ok $? "$(tail -1 "$T/a")"
+python3 tests/setup.py > "$T/a" 2>&1; ok $? "$(tail -1 "$T/a")"; grep -A6 -E '^FAIL|^skip|Error' "$T/a"
 python3 tests/safety.py > "$T/a" 2>&1; ok $? "$(tail -1 "$T/a")"; grep -A6 -E '^FAIL|^skip|Error' "$T/a"
 python3 tests/sessions.py "${CODI_NET:-1500}" > "$T/h" 2>&1; ok $? "$(grep '^signing in' "$T/h" | tail -1)"; grep -A6 -E '^FAIL|^skip|Error' "$T/h"
 python3 tests/guesses.py > "$T/h" 2>&1; ok $? "$(grep '^guessing' "$T/h" | tail -1)"; grep -A6 -E '^FAIL|^skip|Error' "$T/h"

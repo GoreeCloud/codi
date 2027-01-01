@@ -3,7 +3,7 @@
 
 Wycheproof collects signatures and sealed data that programs have got wrong before. It is under the Apache License 2.0, (c) the Wycheproof authors. Only the
 form is changed: `K kind form key...` starts a group with one key, and `T number result message signature` is a test (v valid, i invalid,
-a depends). `S number result key random about message sealed` is a test for sealing. Everything is in hexadecimal digits, and `-` is nothing."""
+a depends). `S number result key random about message sealed` is a test for sealing, and `C number result key start message locked` one for AES-128-CBC. Everything is in hexadecimal digits, and `-` is nothing."""
 import json, subprocess, sys
 from pathlib import Path
 d = Path(sys.argv[1]); out = []
@@ -17,5 +17,9 @@ j = json.loads((d / 'testvectors_v1/aes_gcm_test.json').read_text()); put('#', '
 for g in j['testGroups']:
     if (g['keySize'], g['ivSize']) == (256, 96):
         for t in g['tests']: put('S', t['tcId'], t['result'][0], t['key'], t['iv'], t['aad'], t['msg'], t['ct'] + t['tag'])
+j = json.loads((d / 'testvectors_v1/aes_cbc_pkcs5_test.json').read_text()); put('#', 'aes_cbc_pkcs5, 128 bits', sum(len(g['tests']) for g in j['testGroups'] if g['keySize'] == 128))
+for g in j['testGroups']:
+    if g['keySize'] == 128:
+        for t in g['tests']: put('C', t['tcId'], t['result'][0], t['key'], t['iv'], t['msg'], t['ct'])
 rev = subprocess.run(['git', '-C', d, 'rev-parse', 'HEAD'], capture_output=True, text=True).stdout.strip()
 (Path(__file__).parent / 'vectors.txt').write_text(f'# From https://github.com/C2SP/wycheproof at {rev}, Apache License 2.0. Written by vectors.py.\n' + '\n'.join(out) + '\n')

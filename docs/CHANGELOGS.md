@@ -1,5 +1,15 @@
 # Changelogs
 
+## Unreleased: 0.0.35, 2026-12-27
+
+- `http.ask(...).outside_only()` never asks this computer or one in a private network, as `net` could already.
+- There is a package for Linux, for 64-bit PCs and 64-bit ARM in one file. `install` in it needs no administrator. See [Installing Codi](INSTALLING.md).
+- `codi self` updates from a package, goes back to the version before, shows and checks what is installed, repairs it, and removes it. The change happens in one step, so there is always a version that runs.
+- Every change is built twice for each kind of processor, on different computers. The packages have to be the same byte by byte. What is on `main` is signed by GitHub after all tests have passed.
+- `TRACE.json` in the package names the source, the build environment, the tools, the settings, the code from others and every file.
+- The compiler hands out its memory itself, because the C library in the package is slow at that. Checking a large program is a fifth faster than before, and takes 1.6 times the memory.
+- The test on Android waits for the device to come back when the connection to it breaks off.
+
 ## Unreleased: 0.0.34, 2026-12-26
 
 - Security problems are reported to GoreeCloud Support, in private. [How to report](../SECURITY.md).
@@ -17,9 +27,10 @@
 - Two tests on Android that failed now and then without a fault in Codi are steadier. They ask for as much as before.
 - `std.wireguard` sets up private connections between computers with the WireGuard that Linux has: interfaces, addresses, keys and peers. `keep_only` makes the peers exactly those of a list, and leaves the connections of the others alone. See [WireGuard](WIREGUARD.md).
 - The permission `system.network` lets a program change the network settings of this computer. `net` does not include it.
-- `http.ask(...).outside_only()` never asks this computer or one in a private network, as `net` could already.
 - Programs on the same computer talk through a file, with `net.connect_local` and `net.serve_local`. Both sides know from the system which user the other one is. This needs the permissions `local.connect` and `local.listen`, which `net` does not include. See [Networking](NETWORKING.md#programs-on-the-same-computer).
 - `net.nearby(port).ask(question)` finds devices: it asks everybody in the networks of this computer and collects the answers. See [Devices nearby](NETWORKING.md#devices-nearby).
+- `std.outdated` has SHA-1 and AES-128-CBC from OpenSSL, only for devices whose login asks for them. See [Outdated methods](SEALING.md#outdated-methods-that-some-devices-ask-for).
+- Bytes from PostgreSQL (`bytea`) are read in one step, without a list of numbers in between. That took eight times the memory of the bytes themselves.
 
 ## Unreleased: 0.0.33, 2026-12-26
 
