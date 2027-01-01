@@ -28,7 +28,8 @@ def numbers(msg):
 NOT = r'type|variable|function| and |-\*|did you mean .*|use (text|to_|names of).*|build text .*|its length.*|a (module|Secret stays).*|\*\.len|\* == \*|ct_text_eq.*|\*/\*|\*"\)|\s+\*.*= 0;\n|there is no \* named `\*`|.*\n(compiling the library )?\*? ?failed|can\'t start .*|'
 def document():
     ok(len({e.number for e in ALL}) == len(ALL) and all(re.fullmatch(r'C\d{3}', e.number) for e in ALL), 'every number is there once'); shown = [said.plain(t) for _, _, t in said.said()]; ok(len(shown) > 200, 'the messages in the source are found', len(shown))
-    msgs = [(f'{f}:{l}', said.plain(t)) for f, l, t in said.said() if not re.fullmatch(NOT, said.plain(t), re.S)]
+    # What setup.rs says is about an installation, never about a program. tests/setup.py looks at that.
+    msgs = [(f'{f}:{l}', said.plain(t)) for f, l, t in said.said() if f != 'setup.rs' and not re.fullmatch(NOT, said.plain(t), re.S)]
     for at, m in msgs:
         n = numbers(m.replace('*', 'X1')); ok(len(n) == 1, f'the message in {at} has one number, so give it one in docs/MESSAGES.md', (m, n))
     for e in ALL:

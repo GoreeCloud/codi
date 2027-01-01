@@ -279,9 +279,10 @@ fn main() uses io {
 
 <!--
 unknown escape; use \n*
+`\u` needs the number of a character*
 -->
 
-After `\` in a text, only `n`, `t`, `r`, `0`, `"`, `\`, `{` and `}` have a meaning.
+After `\` in a text, only `n`, `t`, `r`, `0`, `"`, `\`, `{`, `}` and `u` have a meaning. `\u{e9}` is the character with that number in Unicode, in one to six digits from 0 to f.
 
 Refused:
 
@@ -534,6 +535,30 @@ Works:
 
 ```codi
 fn first[T](items: List[T]) -> T = items[0]
+```
+
+### C122 A hidden character
+
+<!--
+there is a hidden character here, U+*
+-->
+
+Some characters can't be seen, but move the cursor or turn the direction of writing. With them, code could look harmless and do something else, so no file may hold one. They often come along when text is copied from a web page or a chat. Delete the character. If a text needs it, write its number.
+
+Refused:
+
+```codi
+fn main() uses io {
+    print("abc‮def")
+}
+```
+
+Works:
+
+```codi
+fn main() uses io {
+    print("abc\u{202e}def")
+}
 ```
 
 ## Names: what is meant
@@ -1597,7 +1622,7 @@ fn main() uses io {
 there is no permission named `*`
 -->
 
-The permissions are `io`, `fs.read`, `fs.write`, `clock`, `secrets`, `net.connect`, `net.listen`, `env`, `random` and `process`. `fs` and `net` stand for both of their parts.
+The permissions are `io`, `fs.read`, `fs.write`, `clock`, `secrets`, `net.connect`, `net.listen`, `local.connect`, `local.listen`, `env`, `random`, `process` and `system.network`. `fs`, `net` and `local` stand for both of their parts.
 
 Refused:
 

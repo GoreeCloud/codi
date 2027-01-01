@@ -1,5 +1,42 @@
 # Changelogs
 
+## Unreleased: 0.0.35, 2026-12-27
+
+- `http.ask(...).outside_only()` never asks this computer or one in a private network, as `net` could already.
+- There is a package for Linux, for 64-bit PCs and 64-bit ARM in one file. `install` in it needs no administrator. See [Installing Codi](INSTALLING.md).
+- `codi self` updates from a package, goes back to the version before, shows and checks what is installed, repairs it, and removes it. The change happens in one step, so there is always a version that runs.
+- Every change is built twice for each kind of processor, on different computers. The packages have to be the same byte by byte. What is on `main` is signed by GitHub after all tests have passed.
+- `TRACE.json` in the package names the source, the build environment, the tools, the settings, the code from others and every file.
+- The compiler hands out its memory itself, because the C library in the package is slow at that. Checking a large program is a fifth faster than before, and takes 1.6 times the memory.
+- The test on Android waits for the device to come back when the connection to it breaks off.
+
+## Unreleased: 0.0.34, 2026-12-26
+
+- Security problems are reported to GoreeCloud Support, in private. [How to report](../SECURITY.md).
+- [What Codi guarantees, and what it does not](SECURITY.md) says what is ensured before a program starts, what while it runs, and what is up to you. Each promise names a test that shows it.
+- The compiler and the runtime were reviewed. What follows was found that way.
+- **Security:** a path with a zero byte in it opens no file any more. The system stopped reading at that byte, so `"secret.txt\0.jpg"` ended with `.jpg` and opened `secret.txt`.
+- **Security:** programs are built in a new folder that only you can open, with a name that nobody can guess. Before, it was `/tmp/codi-` and a number. Somebody else on the same computer could have put a folder of their own there, and changed what was built. The folder is also gone if a build fails or is stopped.
+- **Security:** `x.body` of `http.serve_calls` puts a body together without copying it again for each piece. 2.4 MB in tiny pieces kept a server busy for 6 seconds, and now for a quarter of one.
+- **Security:** a question to PostgreSQL can have 1 GB in all. Only each value had that limit, and beyond 4 GB a part of a value could have passed for a question of its own.
+- **Security:** programs and libraries get stack protection, checked C functions, stack that is touched in small steps, and tables that can't be changed, from every C compiler. Ubuntu's gcc did most of that by itself, and others did not. The benchmarks take as long as before.
+- **Changed:** characters that can't be seen, but change how code looks, are refused in every file: `C122` and rule 112. In a text, write their number, as in `\u{202e}`. That works for every character. Rule 108.
+- **Fixed:** programs that use `std.net` can be built with clang on Linux.
+- **Fixed:** the written grammar took `fn() = 1 < 2 < 3`, which the compiler refuses. A comparison is never followed by another one.
+- A weekly job on GitHub opens an issue when SQLite, Argon2 or the SHA-2 code that Codi has copied has a newer version, or SQLite a vulnerability that is repaired.
+- Two tests on Android that failed now and then without a fault in Codi are steadier. They ask for as much as before.
+- `std.wireguard` sets up private connections between computers with the WireGuard that Linux has: interfaces, addresses, keys and peers. `keep_only` makes the peers exactly those of a list, and leaves the connections of the others alone. See [WireGuard](WIREGUARD.md).
+- The permission `system.network` lets a program change the network settings of this computer. `net` does not include it.
+- Programs on the same computer talk through a file, with `net.connect_local` and `net.serve_local`. Both sides know from the system which user the other one is. This needs the permissions `local.connect` and `local.listen`, which `net` does not include. See [Networking](NETWORKING.md#programs-on-the-same-computer).
+- `net.nearby(port).ask(question)` finds devices: it asks everybody in the networks of this computer and collects the answers. See [Devices nearby](NETWORKING.md#devices-nearby).
+- `std.outdated` has SHA-1 and AES-128-CBC from OpenSSL, only for devices whose login asks for them. See [Outdated methods](SEALING.md#outdated-methods-that-some-devices-ask-for).
+- Bytes from PostgreSQL (`bytea`) are read in one step, without a list of numbers in between. That took eight times the memory of the bytes themselves.
+
+## Unreleased: 0.0.33, 2026-12-26
+
+- `net.to(host, port).outside_only()` refuses to call this computer and private networks, whatever a name leads to. It is for names that somebody else typed. `net.is_outside(address)` answers the same question for one address. See [Names that somebody else typed](NETWORKING.md#names-that-somebody-else-typed).
+- The field `limit` of a target says how long it may take until a connection is there and encrypted. The time that is spent with the connection afterwards doesn't count.
+
 ## Unreleased: 0.0.32, 2026-12-26
 
 - [The Codi language](REFERENCE.md) describes every rule of the language, with a number that stays, an example that works and one that is refused, and the grammar.

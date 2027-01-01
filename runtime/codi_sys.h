@@ -142,6 +142,18 @@ static ct_text rt_bytes(ty_LI l) {
   return t;
 }
 #endif
+#ifdef CT_USE_rt_unhex
+/* The bytes that small hexadecimal digits stand for, from a position on. Nothing if anything else is among them. */
+static ty_LT rt_unhex(ct_text t, int64_t from) {
+  /* One more than each digit is worth, so 0 means that it is none. */
+  static const unsigned char worth[256] = { ['0'] = 1, ['1'] = 2, ['2'] = 3, ['3'] = 4, ['4'] = 5, ['5'] = 6, ['6'] = 7, ['7'] = 8, ['8'] = 9, ['9'] = 10, ['a'] = 11, ['b'] = 12, ['c'] = 13, ['d'] = 14, ['e'] = 15, ['f'] = 16 };
+  ty_LT r = { 0 }; if (from < 0 || from > t.len || (t.len - from) % 2) return r;
+  int64_t n = (t.len - from) / 2; ct_text b = ct_new_text(n, n); const unsigned char *p = (const unsigned char *)t.p + from; bool good = true;
+  for (int64_t i = 0; i < n; i++) { unsigned h = worth[p[2 * i]], l = worth[p[2 * i + 1]]; good &= h && l; b.o->d[i] = (char)((h - 1) << 4 | (l - 1)); }
+  if (good) push_LT(&r, b); else drop_T(&b);
+  return r;
+}
+#endif
 #ifdef CT_USE_rt_char
 /* The character at a byte position, as code * 8 + length. A byte that is not valid UTF-8 gives 0xDC00 + byte, length 1. */
 static int64_t rt_char(ct_text t, int64_t i) {

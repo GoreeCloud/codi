@@ -6,7 +6,7 @@
 
 Codi is GoreeCloud's planned default programming language: statically typed, compiled to native code and WebAssembly, with permissions and secrets checked by the compiler.
 
-> **Status: 0.0.31, stage-0 bootstrap compiler.** It runs real programs, but it is not ready for production. The language will change without notice.
+> **Status: 0.0.35, stage-0 bootstrap compiler.** It runs real programs, but it is not ready for production. The language will change without notice.
 
 ```codi
 fn load(path: Text) -> Text! uses fs.read = read_file(path)
@@ -50,7 +50,7 @@ C, C++, Python, web pages, Android apps and others can call Codi code built as a
 
 ## Try it
 
-You need Rust (tested with 1.97), a C compiler (`cc`), and clang with `wasm-ld` for the web target. There are no other dependencies.
+No [package](docs/INSTALLING.md) has been published yet, so build it from the source. You need Rust (tested with 1.97), a C compiler (`cc`), and clang with `wasm-ld` for the web target. There are no other dependencies.
 
 ```sh
 cargo build --release
@@ -75,12 +75,16 @@ Tested: Linux on x86-64 and 64-bit ARM, and WebAssembly under Node.js 22 and in 
 - `args()`, `read_line()` and `read_input()` read what a program is given. `main` can return an exit code.
 - `use std.openid` signs people in to a website through GoreeCloud Identity, `std.sessions` keeps them signed in, `std.guesses` slows down whoever guesses passwords, and forged requests are refused. See [Signing in on a website](docs/SIGNING-IN.md).
 - `use std.random`, `std.passwords`, `std.signatures` and `std.tokens` are for signing people in. See [Random values, passwords, signatures and tokens](docs/PASSWORDS-AND-SIGNATURES.md).
-- `use std.sealing` locks data with a key before it is stored, and notices every change. See [Locking data](docs/SEALING.md).
+- `use std.sealing` locks data with a key before it is stored, and notices every change. See [Locking data](docs/SEALING.md). For old devices that ask for them, `std.outdated` has SHA-1 and AES-128-CBC.
+- `use std.net` also connects programs on the same computer, and each side knows for sure which user the other one is. See [Networking](docs/NETWORKING.md#programs-on-the-same-computer).
+- `use std.wireguard` sets up private connections between computers with the WireGuard that Linux has. It needs a permission of its own, `system.network`. See [Private connections with WireGuard](docs/WIREGUARD.md).
 - `use std.files` looks at files and folders, hashes them, and replaces them in one step. `use std.time` and `use std.hash` are there too. See [Building a service](docs/SERVICES.md). `use std.json` reads and writes JSON.
 - The compiler shows all mistakes of a program at once. Each message has a number, and `codi explain C301` says more, without a network. See [Messages](docs/MESSAGES.md).
+- What is ensured, by what, and what is up to you is on one page, and each promise names its test. See [What Codi guarantees](docs/SECURITY.md).
 - All rules of the language are written down, each with an example of what works and what is refused. See [The Codi language](docs/REFERENCE.md).
 - Every change is tried with new random programs, in every build. See [Codi Forge](docs/FORGE.md).
 - `codi format` gives all code one layout. It never changes what a program does.
+- `codi self` installs Codi from a package, updates it, goes back to the version before, and removes it. Whoever builds a package again gets the same bytes. See [Installing Codi](docs/INSTALLING.md).
 
 ## Memory
 

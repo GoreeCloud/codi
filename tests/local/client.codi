@@ -1,0 +1,21 @@
+// Calls whom `tests/local.py` says, one line after another: how long it may take, the users who are trusted too, what to send, and the path.
+use std.net
+use std.tasks
+
+fn ask(limit: Int, how: net.Local, what: Text) -> Text! uses local.connect, clock = tasks.within(limit, fn() = net.connect_local(how, fn(c) -> Text! {
+    try c.send("{what}\n")
+    try c.finish()
+    return try c.read_all(1000)
+}))
+
+fn main() -> ! uses io, local.connect, clock {
+    while true {
+        let w = read_line().otherwise("").split(" ")
+        if w.len < 4 { return }
+        var users: List[Int] = []
+        for u in w[1].split(",") { if u != "" { users.push(try u.parse_int()) } }
+        let path = w[3].split("\\0").join("\u{0}")
+        let said = ask(try w[0].parse_int(), net.local(path).with_users(users), w[2]) catch why { "error: {why}" }
+        print(said.split("\n").join("/"))
+    }
+}

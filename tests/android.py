@@ -3,7 +3,7 @@
 
 Needs the Android SDK and NDK, a Kotlin compiler, and exactly one device (or ANDROID_SERIAL). Nothing is installed: the
 files go to a folder of their own in /data/local/tmp, which is removed afterwards."""
-import os, random, re, shutil, struct, subprocess, sys, tempfile
+import os, random, re, shutil, struct, subprocess, sys, tempfile, time
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent)); from kotlin_here import kotlin_compiler, runtime; from goreemark import cases, write; import database, net, postgres, safety, tasks
 ROOT = Path(__file__).resolve().parent.parent; CODI = ROOT / 'target/release/codi'; done = bad = 0
@@ -70,7 +70,13 @@ with tempfile.TemporaryDirectory() as t:
             """A database as it is on the device, with the journal of a change that was cut off."""
             into = t / 'fetched'; shutil.rmtree(into, ignore_errors=True); into.mkdir(); there = sh(f'cd {far} && wc -c {name} {name}-journal 2> /dev/null').stdout
             for x in ('', '-journal') if '-journal' in there else ('',):
-                r = run(adb, 'pull', f'{far}/{name}{x}', into / f'{name}{x}'); size = re.search(rf'(\d+) {re.escape(name + x)}\r?$', there, re.M); ok(size and (into / f'{name}{x}').exists() and (into / f'{name}{x}').stat().st_size == int(size[1]), f'{name}{x} comes over whole', f'{there} {r.stdout} {r.stderr}')
+                # The way from the device breaks off now and then, and the device can be away for a moment. What counts is that all of it is here in the end.
+                size = re.search(rf'(\d+) {re.escape(name + x)}\r?$', there, re.M)
+                for again in range(3):
+                    if again: time.sleep(2); run('timeout', '60', adb, 'wait-for-device')
+                    r = run(adb, 'pull', f'{far}/{name}{x}', into / f'{name}{x}')
+                    if size and (into / f'{name}{x}').exists() and (into / f'{name}{x}').stat().st_size == int(size[1]): break
+                ok(size and (into / f'{name}{x}').exists() and (into / f'{name}{x}').stat().st_size == int(size[1]), f'{name}{x} comes over whole', f'{there} {r.stdout} {r.stderr}')
             return into / name
         r = sh(f'cd {far} && chmod 755 far && LD_LIBRARY_PATH={far} ./far play play.db < lines.txt 2> far.err; echo "exit $?"'); got, _, end = r.stdout.replace('\r', '').rpartition('\nexit '); wrong = database.differ(lines, got.split('\n'), want); f = fetch('play.db')
         ok(not wrong and end == '0\n' and database.healthy(f) and database.look(f, 'select k, v, typeof(v) from t order by k') == p.execute('select k, v, typeof(v) from t order by k').fetchall(), f'on Android: {len(lines)} questions to a database get the answers that Python gets', f'{wrong} {end} ' + sh(f'cat {far}/far.err').stdout); p.close()
@@ -89,7 +95,12 @@ with tempfile.TemporaryDirectory() as t:
             r = run(*kotlinc, '-include-runtime' if len(kotlinc) == 1 else '-no-reflect', '-jvm-target', '1.8', '-d', t / 's.jar', t / 's/Safe.kt', 'tests/net/Safe.kt'); ok(r.returncode == 0, 'its Kotlin program compiles', r)
             r = run(tools / 'd8', '--release', '--min-api', '24', '--output', t / 'sdex.jar', t / 's.jar', *runtime(kotlinc)); ok(r.returncode == 0, 'and becomes Android code', r); [run(adb, 'push', p, far + '/') for p in (t / 's/jniLibs' / abi / 'libsafe.so', t / 'sdex.jar')]
             start = lambda *via: safety.Program([adb, 'shell', '-T', f'cd {far} && CLASSPATH={far}/sdex.jar LD_LIBRARY_PATH={far} exec app_process -Xcheck:jni -Djava.library.path={far}:/system/lib64 {far} SafeKt'])
-            def bring(port): run(adb, 'reverse', f'tcp:{port}', f'tcp:{port}')
+            def bring(port):
+                """Lets the device reach this port. A program on the device can be using the same number at the moment, and then nobody would
+                answer there. So this waits until the number is free, and says so if it never is."""
+                end = time.monotonic() + 60
+                while (r := run(adb, 'reverse', f'tcp:{port}', f'tcp:{port}')).returncode and time.monotonic() < end: print(f'wait  the device can\'t have port {port} yet: {(r.stderr or r.stdout).strip()}', flush=True); time.sleep(1)
+                if r.returncode: net.ok(False, f'the device gets port {port}', r.stderr or r.stdout)
             reach = lambda port: int(run(adb, 'forward', 'tcp:0', f'tcp:{port}').stdout)
             bins = postgres.programs(); server = postgres.Postgres(bins, q / 'pg', certs) if bins else print('skip  PostgreSQL: not here'); safety.check.api = api
             try: went, places = safety.check(q, start, peer, certs, bring, (server.port, 'app', postgres.WORD) if server else None); safety.serving(start, peer, certs, reach); safety.large(start, certs)

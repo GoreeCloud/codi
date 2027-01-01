@@ -6,6 +6,11 @@ Evidence: `tests/run.sh`, run on Linux x86-64 and 64-bit ARM on 2026-12-24. `tes
 | --- | --- | --- |
 | Types | Int, Float, Bool, Text, List, Secret, structs, enums with data, recursive enums | `tests/language.codi` |
 | Safety | Overflow, division by zero and list bounds stop the program with a line number | `tests/run.sh` "stops on" |
+| Guarantees | [One page](SECURITY.md) says what is ensured, by what, and what is not. Every promise names its test | `tests/security.py` |
+| Hardened builds | Stack protection, checked C functions, moving addresses and fixed tables, with gcc and clang; builds in a folder of their own | `tests/security.py` |
+| Package | One file for both kinds of processor, the same bytes from two builds, with a record of what it was made of; signed on `main` | `.github/workflows/ci.yml`, `release/` |
+| Installing | Install, update, go back, repair and remove, without an administrator; an update that is stopped changes nothing | `tests/setup.py`, `tests/systems.sh` |
+| Code from others | A weekly job tells when SQLite, Argon2 or HACL* has something newer | `tests/watch.py`, `.github/workflows/watch.yml` |
 | Errors | `T!`, `fail`, `try`, `catch`; ignoring an error does not compile | `tests/fail/ignored_error.codi` |
 | Permissions | io, fs.read, fs.write, net.connect, net.listen, clock, env, secrets enforced through the whole call chain; `fs` and `net` mean both of theirs; `codi permissions` explains why | `tests/fail/permission*.codi` |
 | Secrets | A `Secret` can't be printed, compared or put in text without `expose` | `tests/fail/secret_leak.codi` |
@@ -29,14 +34,17 @@ Evidence: `tests/run.sh`, run on Linux x86-64 and 64-bit ARM on 2026-12-24. `tes
 | Databases in a file | SQLite from the system, and on Android SQLite 3.55.0 inside the library; values can't become commands, checked by the compiler; a change happens whole or not at all, also when the program is killed, the disk is full or the power fails | `tests/database.py`, `tests/android.py`, `tests/sqlite/`, `tests/fail/sql_*.codi` |
 | PostgreSQL | The same questions as for a database in a file; encrypted; both sides prove that they know the password; several tasks at once; changes that collide are done again | `tests/postgres.py`, `tests/postgres/` |
 | Sealing data | AES-256-GCM from OpenSSL. Refuses what was changed, sealed with another key, or sealed for something else. Next to Go, and 66 cases that programs have got wrong before | `tests/secure.py`, `tests/secure/` |
+| Outdated methods for old devices | SHA-1 and AES-128-CBC from OpenSSL, in a module that says not to use them for anything new. Next to Go, and 72 cases that programs have got wrong before | `tests/secure.py` |
 | Random values, passwords, signatures, tokens | From the system, Argon2 and OpenSSL. Next to Go, another Argon2, and about 1,200 signatures that programs have got wrong before | `tests/secure.py`, `tests/secure/` |
 | Encryption on Android | The encryption that Android brings and updates, held to the same rules as on Linux; signing in to PostgreSQL with a password | `tests/safety.py`, `tests/android.py`, `tests/net/safe.codi` |
-| Connections | Calling and serving over TCP; always closed, limited in time and size; a server survives crashes, rude callers and too few open files, and ends its work when asked to stop | `tests/net/`, `tests/net.py`, `tests/android.py`, `tests/fail/net_*.codi` |
+| Connections | Calling and serving over TCP; can refuse this computer and private networks; always closed, limited in time and size; a server survives crashes, rude callers and too few open files, and ends its work when asked to stop | `tests/net/`, `tests/net.py`, `tests/android.py`, `tests/fail/net_*.codi` |
+| Connections on the same computer | Through a file, on Linux. Both sides know from the system which user the other one is, and strangers are kept out. Survives crashes, and pushes nobody aside. Needs the permission `local` | `tests/local.py`, `tests/local/`, `tests/fail/local_*.codi` |
+| Private connections | Sets up WireGuard in the Linux kernel: interfaces, addresses, keys and peers. Needs the permission `system.network`. Next to `ip` and `wg`, with a real message through it, and thousands of damaged answers. See [WireGuard](WIREGUARD.md) | `tests/wireguard.py`, `tests/wireguard/`, `tests/fail/wireguard_*.codi` |
 | Parts for services | Values that tasks share without losing changes; going on after a crash without losing memory; files that are replaced whole, also when killed or out of room; locks; time; hashes; files built into the program | `tests/service.py`, `tests/service/`, `tests/fail/embed_*.codi` |
 | Formatter | One layout for all code; checks its own result before writing | `tests/format/`, `tests/fuzz.py` |
 | Command line | Arguments, typed input, error output, exit codes | `tests/run.sh`, `examples/ucli-file` |
 | A real parser | The GoreeMark parser in Codi gives the same pages as the Rust version, on Linux, the web and Android | `tests/goreemark.py`, `tests/android.py` |
-| Standard modules | `std.files`, `std.json`, `std.time`, `std.hash`, `std.tasks`, `std.net`, `std.http`, `std.sql`, `std.sqlite`, `std.postgres`, `std.base64`, `std.random`, `std.passwords`, `std.signatures`, `std.tokens`, `std.sessions`, `std.openid`, `std.guesses` and `std.sealing` | `tests/files.codi`, `tests/json.codi`, `tests/ucli.py`, `tests/tasks.py`, `tests/net.py`, `tests/tls.py`, `tests/web.py`, `tests/database.py`, `tests/postgres.py` |
+| Standard modules | `std.files`, `std.json`, `std.time`, `std.hash`, `std.tasks`, `std.net` (connections, packets over UDP, and finding devices nearby, both on Linux), `std.http`, `std.sql`, `std.sqlite`, `std.postgres`, `std.base64`, `std.random`, `std.passwords`, `std.signatures`, `std.tokens`, `std.sessions`, `std.openid`, `std.guesses`, `std.sealing`, `std.wireguard` and `std.outdated` | `tests/files.codi`, `tests/json.codi`, `tests/ucli.py`, `tests/tasks.py`, `tests/net.py`, `tests/tls.py`, `tests/web.py`, `tests/database.py`, `tests/postgres.py` |
 | Damaged input | Random damage to real files is refused with a message, without a crash or a hang | `tests/broken.py`, `tests/forge.py` |
 | Messages | All mistakes of a program at once, without those that only follow. Each has a number, an explanation in `codi explain`, and examples that are tested. `codi check --json` for other programs. See [Messages](MESSAGES.md) | `tests/messages.py` |
 | Language reference | All 93 rules with examples that are tested, what is always there, and the grammar, which a second reader compares with the compiler. See [The Codi language](REFERENCE.md) | `tests/reference.py`, `tests/grammar.py`, `tests/combine.py` |
@@ -56,6 +64,7 @@ Evidence: `tests/run.sh`, run on Linux x86-64 and 64-bit ARM on 2026-12-24. `tes
 - Encryption on Android has not been tried inside an installed app yet, only in programs that run on the device. Android 7 does not end encrypted connections properly.
 - PostgreSQL has been tried with version 16 only, and not through a program in between, such as PgBouncer.
 - No SQLite on the web. One task at a time uses a database. On Android it has not been tried inside an installed app yet, and its repairs only come with a new build of the app.
+- `std.wireguard` works on Linux only, and knows no keys that two peers share in addition. It sets no other routes and no firewall.
 - No HTTP/2, WebSocket or compression. A question sends its whole body before it reads the answer.
 - `net.connect` covers every computer; it can't be limited to one.
 - Looking up the name of a computer can't be cut short.

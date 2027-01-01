@@ -35,7 +35,13 @@
 - **License:** SQLite is in the public domain.
 - **Changes:** none. `SQLITE_FLAGS` in `src/main.rs` says how it is built.
 - **How it is used:** `runtime/codi_db.h` names the functions and numbers that it needs. `tests/sqlite/sqlite.c` compares the numbers with SQLite's header files. `CODI_SQLITE=own` builds any program with the copy, and `tests/database.py` runs with both.
-- **Updating:** look at SQLite's [list of vulnerabilities](https://sqlite.org/cves.html) and [releases](https://sqlite.org/chronology.html). Apps don't get repairs by themselves, so a repair here means a new version of Codi, and every app with a database has to be built again. Copy the new file, change the versions and checksums here, in `docs/SQLITE.md` and in `docs/INTEGRATIONS.md`, and run `tests/run.sh`, which compares the checksum.
+- **Updating:** `tests/watch.py` looks once a week, and opens an issue. By hand, look at SQLite's [list of vulnerabilities](https://sqlite.org/cves.html) and [releases](https://sqlite.org/chronology.html). Apps don't get repairs by themselves, so a repair here means a new version of Codi, and every app with a database has to be built again. Copy the new file, change the versions and checksums here, in `docs/SQLITE.md` and in `docs/INTEGRATIONS.md`, and run `tests/run.sh`, which compares the checksum.
+
+## musl and the standard library of Rust - only in the package
+
+- **What:** the compiler in the package for Linux has them built in, so that it runs on every Linux. They come with the build environment that `release/build.sh` pins: Rust 1.97.0, with musl 1.2.5.
+- **License:** musl is under MIT, and `release/musl.txt` is its notice, copied from the release `musl-1.2.5.tar.gz`. The notices of Rust's library are taken from the build environment. `release/package.py` puts them all into `NOTICES.txt`.
+- **Updating:** change the image in `release/build.sh`, and the version of musl next to it. To find that out, look for `1.2.` in the `libc.a` of the image.
 
 ## Wycheproof - only for tests
 

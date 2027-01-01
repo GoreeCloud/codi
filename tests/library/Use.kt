@@ -43,8 +43,9 @@ fun main(args: Array<String>) {
     val before = Probe.blocks()
     for (i in 0 until 20000) { Book.parse("t$i\nline").use { it.addLine("more"); it.line(0); try { Notes.number("x") } catch (e: CodiException) { } } }
     same("20,000 rounds give all memory back", Probe.blocks(), before)
-    fun leave() { for (i in 0 until 500) Book.new("left") }
-    leave(); val left = Probe.blocks() - before
+    // The list holds on to them while they are counted. Otherwise some could be gone already.
+    fun leave(): Long { val all = List(500) { Book.new("left") }; val n = Probe.blocks() - before; same("all are there", all.sumOf { it.size() }, 0L); return n }
+    val left = leave()
     for (i in 0 until 100) { if (Probe.blocks() - before < 10) break; Runtime.getRuntime().gc(); System.runFinalization(); Thread.sleep(20); Book.new("sweeps up").close() }
     same("forgotten ones were there", left > 500, true); same("and are released", Probe.blocks() - before < 10, true)
 

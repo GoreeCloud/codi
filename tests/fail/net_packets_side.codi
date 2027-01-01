@@ -1,0 +1,3 @@
+// expect: `std.net.listen_packets` needs permission to let other computers call it, but `main` does not declare it
+use std.net
+fn main() -> ! uses net.connect { try net.listen_packets(net.on(0), fn(l) -> ! {}) }

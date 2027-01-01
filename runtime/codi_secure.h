@@ -1,5 +1,6 @@
 /* Random values, passwords and signatures. None of the cryptography is Codi's own: random values come from the system, Argon2
-   from its reference implementation (third_party/argon2), and signatures and sealing from the system's OpenSSL 3. */
+   from its reference implementation (third_party/argon2), and signatures, sealing and outdated methods from the
+   system's OpenSSL 3. */
 #ifdef CT_USE_rt_secret_len
 static int64_t rt_secret_len(ct_text t) { return t.len; }
 #endif
@@ -11,6 +12,7 @@ static int64_t rt_secret_len(ct_text t) { return t.len; }
 #endif
 /* Nobody can guess these, also not from others that came before. There is no way to go on without them. */
 static ct_text rt_random(int64_t n) {
+  if (n < 0) ct_trap("there can't be less than no random bytes", 0);
   ct_text t = ct_new_text(n, n); char *to = t.o->d;
 #ifdef __wasm__
   /* The page gives 52 random bits at a time, from the browser's own source for keys. */
@@ -268,6 +270,65 @@ static ty_FT rt_seal(ct_text key, ct_text once, ct_text data, ct_text about) { r
 #ifdef CT_USE_rt_unseal
 static ty_FT rt_unseal(ct_text key, ct_text once, ct_text data, ct_text about) { return ct_seal_do(key, once, data, about, true); }
 #endif
+#endif
+#endif
+#endif
+/* Methods that are outdated, for `std.outdated`. They come from OpenSSL as well, but nothing else depends on whether it still has them. */
+#if defined(CT_USE_rt_old_sha1) || defined(CT_USE_rt_old_aes)
+#if defined(__wasm__) || defined(__ANDROID__)
+#ifdef __wasm__
+#define CT_NO_OLD CT_T("outdated methods are not available on the web target")
+#else
+#define CT_NO_OLD CT_T("outdated methods are not available on Android yet")
+#endif
+#ifdef CT_USE_rt_old_sha1
+static ty_FT rt_old_sha1(ct_text data) { ty_FT r = { 0 }; (void)data; r.e = ct_fail(CT_NO_OLD); return r; }
+#endif
+#ifdef CT_USE_rt_old_aes
+static ty_FT rt_old_aes(ct_text key, ct_text start, ct_text data, bool open) { ty_FT r = { 0 }; (void)key; (void)start; (void)data; (void)open; r.e = ct_fail(CT_NO_OLD); return r; }
+#endif
+#else
+#include <dlfcn.h>
+#include <pthread.h>
+#define CT_OLD_LIST(X) \
+  X(void *, EVP_CIPHER_CTX_new, (void)) X(void, EVP_CIPHER_CTX_free, (void *)) X(const void *, EVP_aes_128_cbc, (void)) X(int, EVP_CipherInit_ex, (void *, const void *, void *, const unsigned char *, const unsigned char *, int)) \
+  X(int, EVP_CipherUpdate, (void *, unsigned char *, int *, const unsigned char *, int)) X(int, EVP_CipherFinal_ex, (void *, unsigned char *, int *)) X(const void *, EVP_sha1, (void)) \
+  X(int, EVP_Digest, (const void *, size_t, unsigned char *, unsigned int *, const void *, void *)) X(void, OPENSSL_cleanse, (void *, size_t)) X(void, ERR_clear_error, (void))
+enum { CT_OLD_BLOCK = 16, CT_OLD_SHA1 = 20 };
+#define CT_ONE(ret, name, args) ret (*name) args;
+static struct { CT_OLD_LIST(CT_ONE) } ct_old;
+#undef CT_ONE
+static pthread_once_t ct_old_once = PTHREAD_ONCE_INIT; static bool ct_old_there;
+static void ct_old_open(void) {
+  void *c = dlopen("libcrypto.so.3", RTLD_NOW | RTLD_LOCAL); if (!c) return;
+#define CT_ONE(ret, name, args) if (!(*(void **)&ct_old.name = dlsym(c, #name))) return;
+  CT_OLD_LIST(CT_ONE)
+#undef CT_ONE
+  ct_old_there = true;
+}
+#define CT_OLD_MISSING CT_T("this system has no OpenSSL 3, which outdated methods need")
+#ifdef CT_USE_rt_old_sha1
+static ty_FT rt_old_sha1(ct_text data) {
+  ty_FT r = { 0 }; pthread_once(&ct_old_once, ct_old_open); if (!ct_old_there) { r.e = ct_fail(CT_OLD_MISSING); return r; }
+  unsigned char d[64]; unsigned int n = 0; bool good = ct_old.EVP_Digest(data.len ? data.p : "", (size_t)data.len, d, &n, ct_old.EVP_sha1(), NULL) == 1 && n == CT_OLD_SHA1; ct_old.ERR_clear_error();
+  if (good) r.v = ct_copy_text((char *)d, CT_OLD_SHA1); else r.e = ct_fail(CT_T("OpenSSL does not offer SHA-1 here")); ct_old.OPENSSL_cleanse(d, sizeof d); return r;
+}
+#endif
+#ifdef CT_USE_rt_old_aes
+static ct_text *ct_old_size(const char *what, int64_t n) { char b[24]; ct_text p[3] = { { what, (int64_t)strlen(what), 0 }, CT_T(" of AES-128-CBC has 16 bytes, and this one has "), { b, ct_itoa(n, b), 0 } }; return ct_fail(ct_cat(3, p)); }
+static ty_FT rt_old_aes(ct_text key, ct_text start, ct_text data, bool open) {
+  ty_FT r = { 0 }; pthread_once(&ct_old_once, ct_old_open); if (!ct_old_there) { r.e = ct_fail(CT_OLD_MISSING); return r; }
+  if (key.len != CT_OLD_BLOCK) { r.e = ct_old_size("the key", key.len); return r; } if (start.len != CT_OLD_BLOCK) { r.e = ct_old_size("the start", start.len); return r; }
+  if (data.len > 1 << 30) { r.e = ct_fail(CT_T("AES-128-CBC takes 1 GB at most")); return r; }
+  /* The same answer for everything that can't be opened. */
+  if (open && (!data.len || data.len % CT_OLD_BLOCK)) { r.e = ct_fail(CT_T("this can't be opened")); return r; }
+  int64_t room = data.len + CT_OLD_BLOCK; unsigned char *to = ct_alloc(room); int n = 0, m = 0; void *x = ct_old.EVP_CIPHER_CTX_new();
+  bool good = x && ct_old.EVP_CipherInit_ex(x, ct_old.EVP_aes_128_cbc(), NULL, (const unsigned char *)key.p, (const unsigned char *)start.p, !open) == 1;
+  good = good && (!data.len || ct_old.EVP_CipherUpdate(x, to, &n, (const unsigned char *)data.p, (int)data.len) == 1) && ct_old.EVP_CipherFinal_ex(x, to + n, &m) == 1;
+  if (x) ct_old.EVP_CIPHER_CTX_free(x); ct_old.ERR_clear_error();
+  if (good) r.v = ct_copy_text((char *)to, (int64_t)n + m); else r.e = ct_fail(open ? CT_T("this can't be opened") : CT_T("OpenSSL does not offer AES-128-CBC here"));
+  ct_old.OPENSSL_cleanse(to, (size_t)room); ct_free(to); return r;
+}
 #endif
 #endif
 #endif

@@ -4,20 +4,20 @@ permissions: { contents: read }
 jobs:
   # `main` asks for this one check, so it stands for all the others.
   test:
-    needs: [suite, forge, android, goreemark, identity]
+    needs: [suite, forge, android, goreemark, identity, build, package, install]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - run: '[ "${{ needs.suite.result }} ${{ needs.forge.result }} ${{ needs.android.result }} ${{ needs.goreemark.result }} ${{ needs.identity.result }}" = "success success success success success" ]'
+      - run: '[ "${{ needs.suite.result }} ${{ needs.forge.result }} ${{ needs.android.result }} ${{ needs.goreemark.result }} ${{ needs.identity.result }} ${{ needs.build.result }} ${{ needs.package.result }} ${{ needs.install.result }}" = "success success success success success success success success" ]'
   suite:
     # Phones have ARM processors, so everything is also tested on one.
     strategy: { fail-fast: false, matrix: { os: [ubuntu-24.04, ubuntu-24.04-arm] } }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y clang lld postgresql
+      - run: sudo apt-get update && sudo apt-get install -y clang lld postgresql wireguard-tools
       - run: cargo build --release --locked
       # The Python version that the Codi file tool is compared with, at a fixed revision.
       - uses: actions/checkout@v4
@@ -83,3 +83,53 @@ jobs:
           nohup "$ANDROID_HOME/emulator/emulator" -avd codi -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/emulator.log" 2>&1 &
           timeout 300 "$ANDROID_HOME/platform-tools/adb" wait-for-device shell 'while [ -z "$(getprop sys.boot_completed)" ]; do sleep 1; done' || { tail -50 "$RUNNER_TEMP/emulator.log"; exit 1; }
       - run: python3 tests/android.py
+  # The package for Linux. The compiler is built twice for each kind of processor, on different computers, and has to be the same.
+  build:
+    strategy: { fail-fast: false, matrix: { os: [ubuntu-24.04, ubuntu-24.04-arm], turn: [first, second] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      # The second time, the folder, the user's rights on new files, the language and the clock are other ones. Nothing of that may matter.
+      - run: if [ "$TURN" = second ]; then umask 077; export TZ=Asia/Tokyo LANG=de_DE.UTF-8; git clone -q . "$RUNNER_TEMP/another place"; cd "$RUNNER_TEMP/another place"; fi; release/build.sh "$GITHUB_WORKSPACE/target/built"
+        env: { TURN: "${{ matrix.turn }}" }
+      - uses: actions/upload-artifact@v4
+        with: { name: "built-${{ matrix.turn }}-${{ matrix.os }}", path: target/built, retention-days: 7, if-no-files-found: error }
+  package:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { pattern: built-first-*, path: target/first, merge-multiple: true }
+      - uses: actions/download-artifact@v4
+        with: { pattern: built-second-*, path: target/second, merge-multiple: true }
+      - run: diff -r target/first target/second && ls target/first/x86_64/codi target/first/aarch64/codi && release/package.py target/first target/package && release/package.py target/second target/again && diff -r target/package target/again
+      - uses: actions/upload-artifact@v4
+        with: { name: package, path: target/package, retention-days: 90, if-no-files-found: error }
+  # The finished package, on both kinds of processor and on other systems: the oldest Debian that gets repairs, a new Fedora, and
+  # Alpine, which has another C library.
+  install:
+    needs: package
+    strategy: { fail-fast: false, matrix: { os: [ubuntu-24.04, ubuntu-24.04-arm] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: package, path: target/package }
+      - run: python3 tests/setup.py target/package/codi-*-linux.tar.gz
+      - run: tests/systems.sh target/package/codi-*-linux.tar.gz
+  # Only what is on `main`, and has passed everything above, is signed. The signature comes from GitHub and names this run. No key exists.
+  sign:
+    needs: [test, package]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: { contents: read, id-token: write, attestations: write }
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with: { name: package, path: package }
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with: { subject-path: package/codi-*-linux.tar.gz }

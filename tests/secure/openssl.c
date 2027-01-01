@@ -14,4 +14,7 @@ CT_SIGN_LIST(CT_ONE)
 #undef CT_ONE
 #define CT_ONE(ret, name, args) static void name##_sealing(void) { ret (*ours) args = (ret (*) args)name; (void)ours; }
 CT_SEAL_LIST(CT_ONE)
+#undef CT_ONE
+#define CT_ONE(ret, name, args) static void name##_outdated(void) { ret (*ours) args = (ret (*) args)name; (void)ours; }
+CT_OLD_LIST(CT_ONE)
 int main(void) { return 0; }
