@@ -80,6 +80,8 @@ def outside(t):
         r = run(program, 'call', host, port); ok(r.returncode == 1 and b'private network' in r.stderr, f'{host} is not called', r.stderr)
     for way in ('http', 'http-open'):
         for host in ('127.0.0.1', 'localhost', '[::1]', '10.0.0.1'): r = run(program, way, host, port); ok(r.returncode == 1 and b'private network' in r.stderr and not r.stdout, f'{way}: {host} is not asked', r.stderr)
+    for way in ('http-host', 'http-host-open', 'http-host-send'):
+        r = run(program, way, '127.0.0.1', port); ok(r.returncode == 1 and b'private network' in r.stderr and not r.stdout, f'{way}: an overridden Host does not admit loopback', r.stderr)
     try: l.accept(); came = True
     except TimeoutError: came = False
     ok(not came, 'and nothing arrives there'); r = run(program, 'call-any', '127.0.0.1', port); ok(r.returncode == 0, 'without the rule it is called', r.stderr); l.accept()[0].close()

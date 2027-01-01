@@ -19,6 +19,9 @@ fn main() -> ! uses io, net.connect, clock, env {
         return print("there {(try q.send()).status}")
     }
     if a[0] == "http-open" { return http.ask("GET", "https://{a[1]}:{a[2]}/").outside_only().open(fn(r, body) -> ! { print("there") }) }
+    if a[0] == "http-host" { return print("there {(try http.ask("GET", "http://{a[1]}:{a[2]}/").outside_only().for_host("example.invalid").send()).status}") }
+    if a[0] == "http-host-open" { return http.ask("GET", "https://{a[1]}:{a[2]}/").for_host("example.invalid").outside_only().open(fn(r, body) -> ! { print("there") }) }
+    if a[0] == "http-host-send" { return http.ask("POST", "http://{a[1]}:{a[2]}/").outside_only().for_host("example.invalid").open_sending(Option.Some(0), fn(s) {}, fn(r, body) -> ! { print("there") }) }
     if a[0] == "slow" {
         var to = net.to(a[1], try a[2].parse_int())
         to.limit = 300
