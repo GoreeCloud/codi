@@ -362,6 +362,20 @@ static ct_text rt_address(int64_t id) {
   (void)id; return CT_T("");
 }
 #endif
+#ifdef CT_USE_rt_asked
+/* The name that the other side asked for while the encryption was agreed on, in small letters. What is no name comes as "?", so that it
+   can't pass for one, and can't pass for asking for none either. */
+static ct_text rt_asked(int64_t id) {
+#if !defined(__wasm__) && !defined(CT_JAVA_TLS)
+  ct_sock *s = ct_sock_of(id); if (!s || !s->tls) return CT_T(""); char name[256]; size_t n = 0; bool odd = false;
+  pthread_mutex_lock(&s->tls->lock); const char *asked = ct_ssl.SSL_get_servername(s->tls->ssl, 0); if (asked) { n = strlen(asked); odd = !n || n > 253; if (!odd) memcpy(name, asked, n); } pthread_mutex_unlock(&s->tls->lock);
+  for (size_t i = 0; i < n && !odd; i++) { char c = name[i]; if (c >= 'A' && c <= 'Z') name[i] = c = (char)(c + 32); odd = !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '.'); }
+  return odd ? CT_T("?") : ct_copy_text(name, (int64_t)n);
+#else
+  (void)id; return CT_T("");
+#endif
+}
+#endif
 
 /* A program that serves is asked to stop with the usual signals. The first one is a request, and the second one ends it. */
 #if defined(CT_USE_rt_watch) || defined(CT_USE_rt_accept) || defined(CT_USE_rt_packet_read) || defined(CT_USE_rt_stopping) || defined(CT_USE_rt_next)

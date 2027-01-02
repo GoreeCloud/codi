@@ -43,10 +43,12 @@ if __name__ == '__main__':
             for v in (None, ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_3):
                 for name, want in table:
                     got = call(s.port, name, c=context(v)); right = m[want] if want else m['others'] if others == 'yes' else 'refused'; ok(got[0] == right and (right == 'refused' or got[1] == 'hello x') and (right != 'refused' or 'UNRECOGNIZED_NAME' in got[1]), f'{name} gets {want}', (got, right))
+                    if right != 'refused': got = call(s.port, name, 'asked', context(v)); ok(got[1] == f'asked for <{(name or "").lower()}>', f'the server hears that {name} was asked for', got)
             ok(call(s.port, 'b.test')[0] == m['b'], 'whoever was turned away changes nothing')
             # Names that are none. OpenSSL lets them pass, so the server has to.
             for odd in (b'a.test b.test', b' a.test ', b'*.a.test', b'a.test.', b'a..test', b'.a.test', b'a_b.a.test', b'\xff.a.test', b'x' * 254):
                 hello = subprocess.run(['openssl', 's_client', '-connect', f'127.0.0.1:{s.port}', '-servername', odd, '-showcerts'], input=b'', capture_output=True, timeout=20).stdout; got = hashlib.sha256(ssl.PEM_cert_to_DER_cert('-----BEGIN' + hello.decode('latin-1').split('-----BEGIN')[1].split('-----END')[0] + '-----END CERTIFICATE-----\n')).hexdigest()[:12] if b'-----BEGIN' in hello else 'refused'; ok(got == (m['others'] if others == 'yes' else 'refused'), f'{odd[:20]} is no name', got)
+                if others == 'yes': heard = subprocess.run(['openssl', 's_client', '-quiet', '-connect', f'127.0.0.1:{s.port}', '-servername', odd], input=b'asked\n', capture_output=True, timeout=20).stdout; want = b'a.test.' if odd == b'a.test.' else b'a..test' if odd == b'a..test' else b'.a.test' if odd == b'.a.test' else b'?'; ok(heard == b'asked for <' + want + b'>\n', f'and the server hears {want} for {odd[:20]}', heard)
             # Exchanged. A conversation that is open keeps the old one.
             with socket.create_connection(('127.0.0.1', s.port), 20) as c, context().wrap_socket(c, server_hostname='a.test') as open_one:
                 got = call(s.port, 'a.test', f'exchange {two}'); ok(got == (m['a'], 'done'), 'the certificates are exchanged', got); ok([call(s.port, x)[0] for x in ('a.test', 'b.test', 'z.a.test')] == [n['a'], n['b'], n['stars']], 'from the next call on, all of them are new'); open_one.sendall(b'still here\n'); ok(open_one.recv(100) == b'hello still here\n', 'whoever is connected stays so')

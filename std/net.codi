@@ -100,6 +100,9 @@ pub fn Connection.read_strict_line(c: Connection, most: Int) -> Option[Text]! {
 pub fn Connection.finish(c: Connection) -> ! = rt_finish(c.id)
 // The address of the other side.
 pub fn Connection.address(c: Connection) -> Text = rt_address(c.id)
+// The name that a caller asked for when the encryption began, in small letters. Empty if it named none or nothing is encrypted, and "?" if
+// it sent something that is no name. It decides which certificate is shown, and a caller can say something else later on.
+pub fn Connection.asked(c: Connection) -> Text = rt_asked(c.id)
 const PIECE = 65536
 
 // How to serve: where, how many at once, and how many thousandths of a second each connection may take. "127.0.0.1" lets in

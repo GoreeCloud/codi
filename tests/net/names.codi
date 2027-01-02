@@ -1,5 +1,6 @@
 // A server with certificates by name, for `tests/certificates.py`. Arguments: "yes" or "no" for a certificate for everybody else, and
-// a folder with NAME.pem and NAME.key. It says "hello" to everybody, and exchanges its certificates for those in a folder that it is told.
+// a folder with NAME.pem and NAME.key. It says "hello" to everybody, tells
+// whoever sends "asked" which name it asked for, and exchanges its certificates for those in a folder that it is told.
 use std.files
 use std.net
 
@@ -22,6 +23,10 @@ fn main() -> ! uses io, env, fs.read, net.listen, clock {
         print("port {l.port}")
         try l.serve(fn(c) -> ! {
             let line = (try c.read_line(1000)).otherwise("")
+            if line == "asked" {
+                try c.send("asked for <{c.asked()}>\n")
+                return
+            }
             if not line.starts_with("exchange ") {
                 try c.send("hello {line}\n")
                 return

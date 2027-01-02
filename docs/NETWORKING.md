@@ -131,6 +131,7 @@ Without a certificate, a server on any address but this computer's own refuses t
 | `c.read_all(most)` | Everything until the end, if that is at most `most` bytes |
 | `c.finish()` | Says that nothing more will be sent. Reading goes on |
 | `c.address()` | The address of the other side |
+| `c.asked()` | For a server: the name that the caller asked for when the encryption began. Empty if there was none, `"?"` if it was no name. Always empty on Android |
 
 With encryption, the end of what the other side sends is part of what is protected. If the connection is cut before that, reading fails, instead of giving half of it as if it were all.
 

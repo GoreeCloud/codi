@@ -7,8 +7,9 @@ use std.tasks
 pub struct Header { pub name: Text, pub value: Text }
 
 // What somebody asks for. `path` is decoded, starts with "/", and never holds a part ".." that leads out of a folder. `query`
-// is what comes after the "?", as it was sent. `from` is the address of whoever called.
-pub struct Request { pub method: Text, pub path: Text, pub query: Text, pub headers: List[Header], pub body: Text, pub from: Text }
+// is what comes after the "?", as it was sent. `from` is the address of whoever called, and `asked` the
+// name that it asked for when the encryption began, as `asked` of a connection in `std.net` gives it.
+pub struct Request { pub method: Text, pub path: Text, pub query: Text, pub headers: List[Header], pub body: Text, pub from: Text, pub asked: Text }
 // The first header with this name. Capital letters make no difference.
 pub fn Request.header(r: Request, name: Text) -> Option[Text] = lookup(r.headers, name)
 // A value from the query, such as "tea" for `find` in "/shop?find=tea".
@@ -505,7 +506,7 @@ fn read_head(c: net.Connection, line: Text, most: Int) -> Head! {
     if expects.len > 0 {
         if expects.len > 1 or lower(expects[0]) != "100-continue" { fail "417 this can't be done" }
     }
-    let request = Request { method: part[0], path: if path == "*" and part[0] == "OPTIONS" { path } else { try clean_path(path) }, query: if mark < 0 { "" } else { target.slice(mark + 1, target.len) }, headers: headers, body: "", from: c.address() }
+    let request = Request { method: part[0], path: if path == "*" and part[0] == "OPTIONS" { path } else { try clean_path(path) }, query: if mark < 0 { "" } else { target.slice(mark + 1, target.len) }, headers: headers, body: "", from: c.address(), asked: c.asked() }
     return Head { request: request, size: size, keep: now and not has_word(headers, "connection", "close"), now: now, waits: expects.len > 0 and now and size != 0 }
 }
 
@@ -595,8 +596,8 @@ fn sendable(h: Header) -> ! {
 
 // A question to a web server. `limit` is how many thousandths of a second all of it may take, and `most` how many bytes may
 // come back.
-pub struct Question { pub method: Text, pub url: Text, pub headers: List[Header], pub body: Text, pub limit: Int, pub most: Int, trust: List[Text], outside: Bool, host: List[Text] }
-pub fn ask(method: Text, url: Text) -> Question = Question { method: method, url: url, headers: [], body: "", limit: 30000, most: 10000000, trust: [], outside: false, host: [] }
+pub struct Question { pub method: Text, pub url: Text, pub headers: List[Header], pub body: Text, pub limit: Int, pub most: Int, trust: List[Text], outside: Bool, host: List[Text], bare: Bool }
+pub fn ask(method: Text, url: Text) -> Question = Question { method: method, url: url, headers: [], body: "", limit: 30000, most: 10000000, trust: [], outside: false, host: [], bare: false }
 pub fn Question.with_header(q: Question, name: Text, value: Text) -> Question {
     var new = q
     new.headers.push(Header { name: name, value: value })
@@ -625,6 +626,13 @@ pub fn Question.outside_only(q: Question) -> Question {
 pub fn Question.for_host(q: Question, name: Text) -> Question {
     var new = q
     new.host = [name]
+    return new
+}
+// Says nothing in the name of whoever asked: no `User-Agent`, `Accept` or `Accept-Encoding` of its own. For a program that passes on what
+// somebody else asked. The answer may then be packed, if `headers` allow that with `Accept-Encoding`, and it is handed over as it came.
+pub fn Question.adding_nothing(q: Question) -> Question {
+    var new = q
+    new.bare = true
     return new
 }
 // Gets what is at an address. "https://" is encrypted, and "http://" is not. An answer such as 404 is an answer, not an error.
@@ -717,6 +725,7 @@ fn Question.opening(q: Question, at: Address) -> Text! {
         try sendable(h)
         out += "{h.name}: {h.value}\r\n"
     }
+    if q.bare { return out + "Connection: close\r\n" }
     if lookup(q.headers, "user-agent") == Option.None { out += "User-Agent: codi\r\n" }
     if lookup(q.headers, "accept") == Option.None { out += "Accept: */*\r\n" }
     return out + "Accept-Encoding: identity\r\nConnection: close\r\n"

@@ -29,6 +29,7 @@ A function gets each request and gives an answer.
 | `r.cookie("theme")` | A [cookie](SIGNING-IN.md#cookies-of-your-own) that the browser has kept |
 | `r.header("accept")` | A header. Capital letters make no difference |
 | `r.body`, `r.query`, `r.headers`, `r.from` | What was sent along, everything after the `?`, all headers, and the address of the caller |
+| `r.asked` | The name that the caller asked for when the encryption began, which can differ from the `Host` header. See [`c.asked()`](NETWORKING.md) |
 
 | An answer | What it is |
 | --- | --- |
@@ -93,6 +94,7 @@ fn main() -> ! uses io, net.connect, clock {
 ```
 
 - `.for_host("photos.example.org")` tells the server that name instead of the one in the address, for a program that passes requests on. Whom to call, and whose certificate has to fit, still comes from the address.
+- `.adding_nothing()` leaves out the `User-Agent`, `Accept` and `Accept-Encoding` that are sent otherwise, so that a program that passes requests on says nothing that its visitor did not say. If you pass on an `Accept-Encoding`, the answer can be packed. It is handed over as it came, together with its `Content-Encoding`.
 - `https://` is encrypted, and checks who answers. `http://` is not encrypted. `.trusting(certificates)` works as it does [for connections](NETWORKING.md#calling).
 - An answer such as 404 is an answer, not an error. Errors are for when there is no whole answer.
 - All of it may take 30 seconds and give back 10 MB. `question.limit` and `question.most` change that.
