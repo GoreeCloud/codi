@@ -1,0 +1,42 @@
+// For `tests/service.py`: seven tasks look at a large value while another one replaces it, and some of them crash meanwhile. One of them
+// takes copies with `get`, and one catches a crash while it looks.
+use std.tasks
+
+struct Big { names: List[Text], n: Int }
+fn make(n: Int) -> Big {
+    var l: List[Text] = []
+    for i in 0..1000 { l.push("name {i} of {n}") }
+    return Big { names: l, n: n }
+}
+fn main() -> ! uses io {
+    try tasks.share(make(0), fn(s) -> ! {
+        let done = try tasks.map([0, 1, 2, 3, 4, 5, 6, 7], fn(t) -> Int! {
+            var good = 0
+            for i in 0..3000 {
+                if t == 0 { if i % 10 == 0 { try s.set(make(i)) } } else {
+                    let got = if t == 3 {
+                        let b = try s.get()
+                        [b.names[i % 1000], "{b.n}"]
+                    } else {
+                        s.look(fn(b) -> List[Text]! {
+                            if t == 1 and i % 7 == 0 { fail b.names[3] }
+                            if t == 4 and i % 50 == 0 {
+                                let no = tasks.alone(fn() -> Int! { let copy = b.names; return copy.len / (b.n - b.n) }) catch why { -1 }
+                                if no != -1 { fail "it did not crash inside" }
+                            }
+                            return [b.names[i % 1000], "{b.n}"]
+                        }) catch why { [why, "", ""] }
+                    }
+                    if got.len == 3 { if got[0].starts_with("name 3 of ") { good += 1 } } else { if got[0] == "name {i % 1000} of " + got[1] { good += 1 } }
+                }
+                // A crash in the middle of a look.
+                if t == 2 and i % 50 == 0 {
+                    let no = tasks.alone(fn() -> Int! = s.look(fn(b) -> Int! { let copy = b.names; return copy.len / (b.n - b.n) })) catch why { -1 }
+                    if no != -1 { fail "it did not crash" }
+                }
+            }
+            return good
+        })
+        print(done.map(fn(n) = "{n}").join(" "))
+    })
+}

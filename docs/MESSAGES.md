@@ -1894,7 +1894,7 @@ fn main() -> ! uses io {
 tasks can't share *, because it holds a function
 -->
 
-A function may hold values that only one task may use at a time. Share plain values, and let each task use the function on its own.
+A function may hold values that only one task may use at a time. Share plain values, and let each task use the function on its own. What `look` gives back follows the same rule.
 
 ## Modules and packages
 

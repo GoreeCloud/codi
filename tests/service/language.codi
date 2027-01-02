@@ -31,6 +31,22 @@ test "what was read stays as it was" {
         expect (try s.change(fn(l) = l.map(fn(x) = x + "!"))) == ["b!", "c!"]
     })
 }
+test "looking at a value without a copy" {
+    try tasks.share(["a", "b"], fn(s) -> ! {
+        expect (try s.look(fn(l) -> Int! = l.len)) == 2 and (try s.look(fn(l) -> List[Text]! = l)) == ["a", "b"]
+        expect why_not(fn() = s.look(fn(l) -> Int! { fail "no {l[1]}" })) == "no b"
+        // What is looked at stays, also when the value is replaced meanwhile.
+        expect (try s.look(fn(l) -> Text! {
+            try s.set(["c"])
+            return l.join("") + (try s.get()).join("")
+        })) == "abc"
+        // One look inside another, and a crash in the inner one.
+        expect (try s.look(fn(l) -> Text! = why_not(fn() = tasks.alone(fn() = s.look(fn(m) -> Int! = m.len / (l.len - m.len)))) + l[0])).ends_with("division by zeroc")
+        expect (try s.get()) == ["c"]
+    })
+    let kept = try tasks.share("x", fn(s) -> tasks.Shared[Text]! = s)
+    expect why_not(fn() = kept.look(fn(t) -> Int! = t.len)) == "this shared value is over"
+}
 test "a change that was overtaken is done again" {
     try tasks.share([0], fn(tries) -> ! {
         try tasks.share("", fn(s) -> ! {

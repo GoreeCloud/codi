@@ -12,6 +12,10 @@ with tempfile.TemporaryDirectory() as t:
     t = pathlib.Path(t)
     def build(name, code, *more, env={}):
         (t / f'{name}.codi').write_text(code); r = run(CODI, 'build', t / f'{name}.codi', '-o', t / name, *more, env={**os.environ, **env}); ok(r.returncode == 0, f'builds {name}', r.stderr + r.stdout); return t / name
+    # Looking at a shared value without a copy, while it is replaced and while others crash. Everything is given back.
+    for name, flags, more in (('as usual', '', ()), ('counting memory', '', ('--check-memory',)), ('address', '-fsanitize=address,undefined -fno-sanitize-recover=all -O1 -g', ()), ('thread', '-fsanitize=thread -O1 -g', ())):
+        p = t / 'look'; r = run(CODI, 'build', ROOT / 'tests/service/look.codi', '-o', p, *more, env={**os.environ, **({'CODI_CC': 'gcc', 'CODI_CFLAGS': flags} if flags else {})}); r2 = subprocess.run([p], capture_output=True, text=True, timeout=300, env={**os.environ, 'ASAN_OPTIONS': 'detect_leaks=1'}) if not r.returncode else r
+        ok(r2.returncode == 0 and r2.stdout == '0' + ' 3000' * 7 + '\n' and (r2.stderr.startswith('memory: all released') if more else not r2.stderr), f'looking at a shared value, {name}', r2.stdout[-500:] + r2.stderr[-1500:])
     for name, flags in (('address', '-fsanitize=address,undefined -fno-sanitize-recover=all -O1 -g'), ('thread', '-fsanitize=thread -O1 -g')):
         r = run(CODI, 'test', ROOT / 'tests/service/language.codi', env={**os.environ, 'CODI_CC': 'gcc', 'CODI_CFLAGS': flags, 'ASAN_OPTIONS': 'detect_leaks=0'}); ok(r.returncode == 0 and 'FAIL' not in r.stdout, f'the language tests under the {name} sanitizer', r.stdout[-1500:] + r.stderr[-1500:])
     # Times, compared with Python.

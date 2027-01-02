@@ -1007,27 +1007,42 @@ static {cr} alone_{id}({cf} f) {{
         let a = [self.look(&f)]; let (code, _) = self.seq(&a, |x| format!("alone_{id}({})", x.join(", "))); Ok(vfx(code, ret))
     }
     /// Values that tasks share: `rt_cell_new(value)`, `rt_cell_get(id, [])` with an empty list of the same type, and `rt_cell_set(id, value,
-    /// seen)`, which does nothing and says so if the value has been changed since `seen`, unless that is 0.
+    /// seen)`, which does nothing and says so if the value has been changed since `seen`, unless that is 0. `rt_cell_look(id, [], work)`
+    /// lends the value to `work` without a copy. Only what `work` gives back is copied.
     fn cell(&mut self, n: &str, args: &[Expr], pos: Pos) -> Res<V> {
-        let int = Some(&Type::Int); self.sys.insert("rt_cell"); self.n += 1; let id = self.n; let fail = |t: Type| Type::Fallible(Box::new(t));
+        let int = Some(&Type::Int); self.sys.insert("rt_cell"); self.n += 1; let id = self.n; let fail = |t: Type| Type::Fallible(Box::new(t)); let mut work = None;
         let (a, t, ret) = match (n, args) {
             ("rt_cell_new", [x]) => { let x = self.value(x, None)?; (vec![self.give(&x)], x.ty.clone(), fail(Type::Int)) }
             ("rt_cell_get", [c, none]) => { let (c, l) = (self.value(c, int)?, self.value(none, None)?); let Type::List(t) = l.ty.clone() else { return err(pos, "`rt_cell_get` takes a number and a list") }; (vec![self.look(&c), self.look(&l)], (*t).clone(), fail(*t)) }
             ("rt_cell_set", [c, x, seen]) => { let (c, x, s) = (self.value(c, int)?, self.value(x, None)?, self.value(seen, int)?); (vec![self.look(&c), self.give(&x), self.look(&s)], x.ty.clone(), fail(Type::Bool)) }
+            ("rt_cell_look", [c, none, f]) => {
+                let (c, l, f) = (self.value(c, int)?, self.value(none, None)?, self.value(f, None)?); let Type::List(t) = l.ty.clone() else { return err(pos, "`rt_cell_look` takes a number, a list and a function") };
+                let Type::Func(ps, r) = f.ty.clone() else { return err(pos, "`rt_cell_look` takes a function") }; if ps.len() != 1 || ps[0] != *t || !matches!(*r, Type::Fallible(_)) { return err(pos, "`rt_cell_look` takes a function of this value that may fail") }
+                if self.holds_func(&r, &mut BTreeSet::new()) { let Type::Fallible(g) = &*r else { unreachable!() }; return hint(pos, format!("tasks can't share {g}, because it holds a function"), "give back the values that the function needs instead"); }
+                work = Some(ctype(&f.ty)); (vec![self.look(&c), self.look(&l), self.look(&f)], (*t).clone(), (*r).clone())
+            }
             _ => return err(pos, format!("there is no `{n}` like this")),
         };
         if self.holds_func(&t, &mut BTreeSet::new()) { return hint(pos, format!("tasks can't share {t}, because it holds a function"), "share the values that the function needs instead"); }
         self.know(&t); self.know(&ret); let (c, m, cr, deep) = (ctype(&t), mangle(&t), ctype(&ret), self.managed(&t));
-        // Where the program goes on after a crash, a task works with copies of its own, because nobody could tell what it had a count on.
-        let (drop, dup, inside, apart) = if deep { (format!("drop_{m}(v); "), format!("dup_{m}(*(({c} *)x->value))"),
-            format!("#ifdef CT_POOLS\n  if (there && ct_pool_now) {{ {c} mine = copy_{m}(r.v); drop_{m}(&r.v); r.v = mine; }}\n#endif\n"), format!("#ifdef CT_POOLS\n  if (ct_pool_now) {{ ct_pool *in = ct_pool_now; ct_pool_now = NULL; {c} mine = copy_{m}(v); ct_pool_now = in; drop_{m}(&v); v = mine; }}\n#endif\n")) }
-            else { (String::new(), format!("*(({c} *)x->value)"), String::new(), String::new()) };
-        let head = match n { "rt_cell_new" => format!("static {cr} cell_{id}({c} v)"), "rt_cell_get" => format!("static {cr} cell_{id}(int64_t id, ty_L{m} none)"), _ => format!("static {cr} cell_{id}(int64_t id, {c} v, int64_t seen)") };
-        let kill = format!("static void killcell_{id}(void *p) {{ {c} *v = p; {drop}(void)v; ct_raw_free(p); }}\n"); let fresh = format!("{apart}  {c} *p = ct_apart(NULL, sizeof *p); if (!p) ct_trap(\"out of memory\", 0); *p = v;");
+        // Where the program goes on after a crash, everybody works with copies of their own, because nobody could tell what a task that has
+        // crashed had a count on.
+        let (drop, dup, apart) = if deep { (format!("drop_{m}(v); "), format!("dup_{m}(*(({c} *)x->value))"), format!("#ifdef CT_POOLS\n  {{ ct_pool *in = ct_pool_now; ct_pool_now = &CT_VIEWED(p)->blocks; {c} mine = copy_{m}(v); ct_pool_now = in; drop_{m}(&v); v = mine; }}\n#endif\n")) }
+            else { (String::new(), format!("*(({c} *)x->value)"), String::new()) };
+        let head = match n { "rt_cell_new" => format!("static {cr} cell_{id}({c} v)"), "rt_cell_get" => format!("static {cr} cell_{id}(int64_t id, ty_L{m} none)"), "rt_cell_look" => format!("static {cr} cell_{id}(int64_t id, ty_L{m} none, {} f)", work.clone().unwrap_or_default()), _ => format!("static {cr} cell_{id}(int64_t id, {c} v, int64_t seen)") };
+        let kill = format!("static void killcell_{id}(void *p) {{ {c} *v = p; {drop}(void)v; ct_raw_free(CT_VIEWED(p)); }}\n"); let fresh = format!("  {c} *p = ct_cell_room_for(sizeof *p, killcell_{id});\n{apart}  *p = v;");
         let body = match n {
-            "rt_cell_new" => format!("{kill}{head} {{\n  {cr} r = {{ 0 }};\n{fresh} r.v = ct_cell_new(p, killcell_{id}); if (!r.v) {{ killcell_{id}(p); r.e = ct_fail(CT_T(\"there are too many shared values\")); }} return r;\n}}\n"),
-            "rt_cell_get" => format!("{head} {{\n  {cr} r = {{ 0 }}; bool there = false; (void)none; CT_CELLS(ct_cell *x = ct_cell_of(id); if (x) {{ there = true; r.v = {dup}; }});\n{inside}  if (!there) r.e = ct_fail(CT_OVER); return r;\n}}\n"),
-            _ => format!("{kill}{head} {{\n  {cr} r = {{ 0 }}; bool there = false;\n{fresh} void *old = p; void (*kill)(void *) = killcell_{id}; CT_CELLS(ct_cell *x = ct_cell_of(id); if (x) {{ there = true; if (!seen || x->seen == seen) {{ old = x->value; kill = x->kill; x->value = p; x->kill = killcell_{id}; x->seen++; r.v = true; }} }}); kill(old); if (!there) r.e = ct_fail(CT_OVER); return r;\n}}\n"),
+            "rt_cell_new" => format!("{kill}{head} {{\n  {cr} r = {{ 0 }};\n{fresh} r.v = ct_cell_new(p); if (!r.v) {{ ct_cell_leave(p); r.e = ct_fail(CT_T(\"there are too many shared values\")); }} return r;\n}}\n"),
+            "rt_cell_look" => {
+                let Type::Fallible(gives) = &ret else { unreachable!() }; let g = mangle(gives); let own = if self.managed(gives) { format!("if (!r.e) {{ {} mine = copy_{g}(r.v); drop_{g}(&r.v); r.v = mine; }} ", ctype(gives)) } else { String::new() };
+                format!("{head} {{\n  {cr} r = {{ 0 }}; {c} *v = NULL; (void)none; CT_CELLS(ct_cell *x = ct_cell_of(id); if (x) {{ v = x->value; __atomic_add_fetch(&CT_VIEWED(v)->users, 1, __ATOMIC_RELAXED); }});\n  if (!v) {{ r.e = ct_fail(CT_OVER); return r; }}\n#if defined(CT_HANDS) && !defined(__wasm__)\n  ct_hold *h = ct_take_hold(ct_look_back, v, NULL);\n#endif\n  r = f.call(f.env, *v);\n#ifdef CT_POOLS\n  {own}if (r.e) {{ ct_text t = ct_take_error(r.e); r.e = ct_fail(copy_T(t)); drop_T(&t); }}\n#endif\n#if defined(CT_HANDS) && !defined(__wasm__)\n  ct_put_back(h);\n#else\n  ct_cell_leave(v);\n#endif\n  return r;\n}}\n")
+            }
+            "rt_cell_get" => {
+                let count = format!("CT_CELLS(ct_cell *x = ct_cell_of(id); if (x) {{ there = true; r.v = {dup}; }});\n");
+                let take = if deep { format!("#ifdef CT_POOLS\n  void *v = NULL; CT_CELLS(ct_cell *x = ct_cell_of(id); if (x) {{ v = x->value; __atomic_add_fetch(&CT_VIEWED(v)->users, 1, __ATOMIC_RELAXED); }});\n  if (v) {{ there = true; ct_hold *h = ct_take_hold(ct_look_back, v, NULL); r.v = copy_{m}(*({c} *)v); ct_put_back(h); }}\n#else\n  {count}#endif\n") } else { format!("  {count}") };
+                format!("{head} {{\n  {cr} r = {{ 0 }}; bool there = false; (void)none;\n{take}  if (!there) r.e = ct_fail(CT_OVER); return r;\n}}\n")
+            }
+            _ => format!("{kill}{head} {{\n  {cr} r = {{ 0 }}; bool there = false;\n{fresh} void *old = p; CT_CELLS(ct_cell *x = ct_cell_of(id); if (x) {{ there = true; if (!seen || x->seen == seen) {{ old = x->value; x->value = p; x->seen++; r.v = true; }} }}); ct_cell_leave(old); if (!there) r.e = ct_fail(CT_OVER); return r;\n}}\n"),
         };
         self.lambdas.push((format!("{head};\n"), body)); if let Type::User(_) | Type::Int | Type::Float | Type::Bool | Type::Text | Type::List(_) | Type::Secret(_) = t { self.know(&Type::List(Box::new(t))); }
         let (code, _) = self.seq(&a, |x| format!("cell_{id}({})", x.join(", "))); Ok(vfx(code, ret))

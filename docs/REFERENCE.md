@@ -3221,7 +3221,7 @@ fn main() {}
 
 ### 909 What tasks can share
 
-Values that several [tasks](TASKS.md) share can't hold a function, because it may keep copies that belong to one task.
+Values that several [tasks](TASKS.md) share can't hold a function, because it may keep copies that belong to one task. What `look` gives back can't hold one either.
 
 Works:
 
