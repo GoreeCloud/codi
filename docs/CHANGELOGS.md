@@ -3,6 +3,7 @@
 ## Unreleased: 0.0.35
 
 - **Security:** a loop that never ends and only calculates keeps running. With clang, on Android and in the browser, it was removed, and the program ran on into code that was not meant to come next. The random programs of the hosted tests found it.
+- **Security:** `std.guesses` stopped the request when it was given something with a colon that is no address, for example from a damaged header of the program in front. Now all of those share one limit. Five hours of random requests to [GoreeCloud Support](https://github.com/GoreeCloud/support) found it.
 - `release/publish.sh` and [`publish.yml`](../.github/workflows/publish.yml) publish a version by hand, from what `main` has tested and signed. A number is used once. What is published is on the [page of releases](https://github.com/GoreeCloud/codi/releases), with its record and its signature.
 - `http.ask(...).outside_only()` never asks this computer or one in a private network, as `net` could already.
 - `http.ask(...).for_host(name)` tells a server another name than the one in the address, for programs that pass requests on. Whom to call, and whose certificate has to fit, still comes from the address.
