@@ -47,6 +47,9 @@ pub fn share[T, U](start: T, work: fn(Shared[T]) -> U!) -> U! {
 }
 // What it is now. Whoever has read it keeps what it read, whatever the others do.
 pub fn Shared.get[T](s: Shared[T]) -> T! = rt_cell_get(s.id, s.none)
+// Does the work with what it is now, without copying it. For a large value of which each task needs only a little. What the work gives
+// back is all that stays.
+pub fn Shared.look[T, U](s: Shared[T], work: fn(T) -> U!) -> U! = rt_cell_look(s.id, s.none, work)
 pub fn Shared.set[T](s: Shared[T], value: T) -> ! { let done = try rt_cell_set(s.id, value, 0) }
 // Makes the next value from the one before, and gives it. If another task was faster, `work` is done again with what is there then,
 // so nothing is ever lost, and `work` should do nothing that can't be repeated, such as printing. If it fails, nothing changes.

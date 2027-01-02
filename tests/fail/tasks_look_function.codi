@@ -1,0 +1,9 @@
+// expect: tasks can't share
+use std.tasks
+struct Later { work: fn() -> Int }
+fn main() -> ! uses io {
+    try tasks.share([1, 2], fn(s) -> ! {
+        let later = try s.look(fn(l) -> Later! = Later { work: fn() = l.len })
+        print((later.work)())
+    })
+}

@@ -13,6 +13,7 @@
 - `TRACE.json` in the package names the source, the build environment, the tools, the settings, the code from others and every file.
 - The compiler hands out its memory itself, because the C library in the package is slow at that. Checking a large program is a fifth faster than before, and takes 1.6 times the memory.
 - The test on Android waits for the device to come back when the connection to it breaks off.
+- `s.look(work)` uses a value that tasks share without copying it. A server that looked something up in a large table with `get` copied the whole table every time.
 
 ## Unreleased: 0.0.34, 2026-12-26
 

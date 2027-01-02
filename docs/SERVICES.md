@@ -30,10 +30,13 @@ fn main() -> ! uses io, net.listen, clock {
 | --- | --- |
 | `tasks.share(start, work)` | Does the work with a shared value, and ends the value after that |
 | `s.get()` | What it is now. It stays that way for whoever has read it |
+| `s.look(fn(value) = ...)` | Does something with what it is now, without copying it. Only what comes back is copied |
 | `s.set(value)` | Replaces it |
 | `s.change(fn(old) = ...)` | Makes the next value from the one before, and gives it |
 
 Use `change` whenever the new value depends on the old one. Nothing gets lost: if another task was faster, the function is done again with what is there then. So it should do nothing that can't be repeated, such as printing. There is no lock, so no task can hold up another one or get stuck.
+
+In a program that goes on after a mistake, such as a server, `get` copies the whole value. For a list with a million entries that takes longer than most other work. With `look`, a task takes out only what it needs: `try names.look(fn(m) -> Option[Text]! = m.get(key))`.
 
 A shared value can hold everything but functions. What a program reads depends on how far the other tasks are, so the [promise about tasks](TASKS.md#the-promise) does not cover it.
 
