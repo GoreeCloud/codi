@@ -103,7 +103,7 @@ With these rules, somebody who never stops gets about 105 tries a day for one pe
 
 **Somebody who wants to annoy can keep a person from signing in** by guessing wrong all the time. Whoever is signed in stays so. That is the price of a limit that also holds when the guesses come from many places.
 
-**Behind another program that passes requests on,** all requests come from the same address. Then give `check` the address that this program tells you in a header, if nobody else can reach your program.
+**Behind another program that passes requests on,** all requests come from the same address. Then give `check` the address that this program tells you in a header, if nobody else can reach your program. What looks like an address of the newer kind and is none counts as `?`, so all of those share one limit.
 
 ## Through GoreeCloud Identity
 

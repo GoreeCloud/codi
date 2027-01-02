@@ -91,11 +91,14 @@ fn pause(r: Rules, over: Int) -> Int {
     for i in 1..over { if wait < r.most { wait *= 2 } }
     return if wait < r.most { wait } else { r.most }
 }
-// Whoever has one address of the newer kind usually has all that begin with the same four groups. So those count as one.
+// Whoever has one address of the newer kind usually has all that begin with the same four groups. So those count as one. What looks like
+// one and is none counts as "?", whatever it is, so nobody gets new tries by writing something else each time.
 pub fn network(from: Text) -> Text {
     let host = if from.starts_with("[") { from.slice(1, from.len).split("]")[0] } else { if from.split(":").len == 2 { from.split(":")[0] } else { from } }
     if not host.contains(":") { return host }
-    let half = lower(host.split("%")[0]).split("::")
+    let all = lower(host.split("%")[0])
+    if not all.split(":").all(is_group) { return "?" }
+    let half = all.split("::")
     var groups = pieces(half[0])
     if half.len > 1 {
         let end = pieces(half[1])
@@ -107,6 +110,16 @@ pub fn network(from: Text) -> Text {
     var out: List[Text] = []
     for x in groups { if out.len < 4 { out.push(x) } }
     return out.join(":") + "::"
+}
+// Nothing, up to four digits, or an address with dots.
+fn is_group(t: Text) -> Bool {
+    let d = t.split(".")
+    if d.len == 1 { return t.len <= 4 and only(t, DIGITS) }
+    return d.len == 4 and d.all(fn(x) = x.len > 0 and x.len < 4 and only(x, "0123456789") and number(x, 10) < 256)
+}
+fn only(t: Text, these: Text) -> Bool {
+    for i in 0..t.len { if not these.contains(t.slice(i, i + 1)) { return false } }
+    return true
 }
 // The groups between the colons, each in one spelling. The last one can be written with dots, and stands for two.
 fn pieces(t: Text) -> List[Text] {
