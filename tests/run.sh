@@ -39,6 +39,7 @@ python3 tests/service.py "${CODI_SERVICE:-100}" > "$T/v" 2>&1; ok $? "$(tail -1 
 python3 tests/net.py "${CODI_NET:-600}" > "$T/n" 2>&1; ok $? "$(tail -1 "$T/n")"; grep -A6 -E 'FAIL|skip' "$T/n"
 python3 tests/nearby.py > "$T/n" 2>&1; ok $? "$(tail -1 "$T/n")"; grep -A6 -E 'FAIL|skip|Error' "$T/n"
 python3 tests/tls.py "${CODI_NET:-1500}" > "$T/s" 2>&1; ok $? "$(tail -1 "$T/s")"; grep -A6 -E 'FAIL|skip' "$T/s"
+python3 tests/certificates.py > "$T/h" 2>&1; ok $? "$(grep '^certificates' "$T/h" | tail -1)"; grep -A6 -E '^FAIL|^skip|Error' "$T/h"
 python3 tests/secure.py > "$T/a" 2>&1; ok $? "$(tail -1 "$T/a")"; grep -A6 -E '^FAIL|^skip|Error' "$T/a"
 python3 tests/security.py > "$T/a" 2>&1; ok $? "$(grep '^security' "$T/a")"; grep -A6 -E '^FAIL|^skip|Error' "$T/a"
 python3 tests/watch.py --self-test > "$T/a" 2>&1; ok $? "$(tail -1 "$T/a")"

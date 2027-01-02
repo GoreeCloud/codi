@@ -1,0 +1,44 @@
+// A server with certificates by name, for `tests/certificates.py`. Arguments: "yes" or "no" for a certificate for everybody else, and
+// a folder with NAME.pem and NAME.key. It says "hello" to everybody, tells
+// whoever sends "asked" which name it asked for, and exchanges its certificates for those in a folder that it is told.
+use std.files
+use std.net
+
+fn like(folder: Text, others: Bool) -> net.Server! uses fs.read {
+    var s = net.on(0)
+    s.at_once = 32
+    s.limit = 20000
+    if others { s = s.with_certificate(try read_file("{folder}/others.pem"), secret(try read_file("{folder}/others.key"))) }
+    for file in try files.list(folder) {
+        if not file.ends_with(".names") { continue }
+        let one = file.slice(0, file.len - 6)
+        s = s.with_certificate_for((try read_file("{folder}/{file}")).trim().split(" "), try read_file("{folder}/{one}.pem"), secret(try read_file("{folder}/{one}.key")))
+    }
+    return s
+}
+fn main() -> ! uses io, env, fs.read, net.listen, clock {
+    let a = args()
+    let others = a[0] == "yes"
+    try net.listen(try like(a[1], others), fn(l) -> ! {
+        print("port {l.port}")
+        try l.serve(fn(c) -> ! {
+            let line = (try c.read_line(1000)).otherwise("")
+            if line == "asked" {
+                try c.send("asked for <{c.asked()}>\n")
+                return
+            }
+            if not line.starts_with("exchange ") {
+                try c.send("hello {line}\n")
+                return
+            }
+            let folder = line.slice(9, line.len)
+            let why = told(fn() = l.exchange(try like(folder, others)))
+            try c.send("{why}\n")
+            }, fn(why) { print("trouble: {why}") })
+    })
+    print("ended")
+}
+fn told(work: fn() -> !) -> Text {
+    work() catch why { return why }
+    return "done"
+}

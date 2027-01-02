@@ -100,19 +100,31 @@ pub fn Connection.read_strict_line(c: Connection, most: Int) -> Option[Text]! {
 pub fn Connection.finish(c: Connection) -> ! = rt_finish(c.id)
 // The address of the other side.
 pub fn Connection.address(c: Connection) -> Text = rt_address(c.id)
+// The name that a caller asked for when the encryption began, in small letters. Empty if it named none or nothing is encrypted, and "?" if
+// it sent something that is no name. It decides which certificate is shown, and a caller can say something else later on.
+pub fn Connection.asked(c: Connection) -> Text = rt_asked(c.id)
 const PIECE = 65536
 
 // How to serve: where, how many at once, and how many thousandths of a second each connection may take. "127.0.0.1" lets in
 // only programs on this computer, "0.0.0.0" everybody who can reach it, and "::" as well through IPv6. With port 0 the system
 // picks a free one. `plain` allows serving other computers without encryption.
 pub struct Server { pub address: Text, pub port: Int, pub at_once: Int, pub limit: Int, pub plain: Bool, certificate: List[Certificate] }
-struct Certificate { chain: Text, key: Secret[Text] }
+// `named` is false for the one that everybody gets who asks for no name, or for one that has none of its own.
+struct Certificate { named: Bool, names: List[Text], chain: Text, key: Secret[Text] }
 // Only for programs on this computer, 16 at once, with 30 seconds each. All of it can be changed.
 pub fn on(port: Int) -> Server = Server { address: "127.0.0.1", port: port, at_once: 16, limit: 30000, plain: false, certificate: [] }
 // Encrypts every connection. `chain` holds the certificate of this server, followed by those between it and the authority.
 pub fn Server.with_certificate(s: Server, chain: Text, key: Secret[Text]) -> Server {
     var new = s
-    new.certificate = [Certificate { chain: chain, key: key }]
+    new.certificate = s.certificate.filter(fn(c) = c.named)
+    new.certificate.push(Certificate { named: false, names: [], chain: chain, key: key })
+    return new
+}
+// Another certificate, for those who ask for one of these names. "*.example.org" stands for every name with one more part, and the
+// name itself comes first. Without `with_certificate`, whoever asks for another name, or for none, is turned away.
+pub fn Server.with_certificate_for(s: Server, names: List[Text], chain: Text, key: Secret[Text]) -> Server {
+    var new = s
+    new.certificate.push(Certificate { named: true, names: names, chain: chain, key: key })
     return new
 }
 
@@ -129,8 +141,44 @@ pub fn listen[T](server: Server, work: fn(Listener) -> T!) -> T! uses net.listen
     return result
 }
 fn begin[T](server: Server, id: Int, work: fn(Listener) -> T!) -> T! uses net.listen {
-    for c in server.certificate { try rt_certify(id, c.chain, c.key) }
+    if server.certificate.len > 0 { try show(id, server.certificate) }
     return work(Listener { id: id, port: rt_port(id), server: server })
+}
+// Shows the certificates of `like` from the next call on, for example new ones after the old ones have run out. Whoever is connected
+// stays so. If anything is wrong with one of them, this fails, and the listener goes on with those it has.
+pub fn Listener.exchange(l: Listener, like: Server) -> ! uses net.listen {
+    if l.server.certificate.len == 0 { fail "this listener has no encryption, so it has no certificates to exchange" }
+    if like.certificate.len == 0 { fail "there are no certificates to show" }
+    try show(l.id, like.certificate)
+}
+fn show(id: Int, certificates: List[Certificate]) -> ! uses net.listen {
+    var known: Set[Text] = Set.new()
+    for c in certificates {
+        if c.named and c.names.len == 0 { fail "a certificate for certain names needs names" }
+        for n in c.names {
+            if not is_name(if n.starts_with("*.") { n.slice(2, n.len) } else { n }) { fail "`{n}` can't be the name of a server; write it in small letters" }
+            if not known.add(n) { fail "there are two certificates for {n}" }
+        }
+    }
+    try rt_certify_begin(id)
+    for c in certificates {
+        rt_certify(id, if c.named { " {c.names.join(" ")} " } else { "" }, c.chain, c.key) catch why {
+            let left = rt_certify_end(id, false)
+            fail if c.named { "{c.names[0]}: {why}" } else { why }
+        }
+    }
+    let shown = rt_certify_end(id, true)
+}
+fn is_name(t: Text) -> Bool {
+    if t.len > 253 { return false }
+    for part in t.split(".") {
+        if part == "" or part.len > 63 { return false }
+        for i in 0..part.len {
+            let b = part.byte(i)
+            if not ((b >= 97 and b <= 122) or (b >= 48 and b <= 57) or b == 45) { return false }
+        }
+    }
+    return true
 }
 // True from the moment that the program is asked to stop while it serves. An answer that has no end of its own, such as one
 // that sends news, should look now and then, and end.

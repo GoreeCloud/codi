@@ -124,7 +124,7 @@ On December 27, 2026, the [random programs](../tests/forge.py) found another one
 | --- | --- |
 | With clang, on Android and in the browser, a loop that never ends and does nothing that can be seen was removed, because C allows that. The program then ran on into code that was not meant to come next. | Serious. It broke what this page promises, although no such program is known. Repaired in 0.0.35. |
 
-On January 1, 2027, the code that came into 0.0.35 for bytes from PostgreSQL, and `outside_only` and `for_host` of `std.http`, was read as well, by an assistant that works for its author. Nothing was found there.
+On January 1, 2027, the code that came into 0.0.35 for bytes from PostgreSQL, and `outside_only` and `for_host` of `std.http`, was read as well, by an assistant that works for its author. Nothing was found there. The same was done on January 2, 2027 for certificates by name, `asked` and `adding_nothing` in 0.0.36. A caller can't make the server choose a certificate again later on, because renegotiation is off, and no session is taken up again for another name.
 
 What came in on the same day, `outside_only` and packets over UDP, was read as well before it was put together with this. Nothing was found there.
 

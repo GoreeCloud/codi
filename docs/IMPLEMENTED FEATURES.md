@@ -26,6 +26,7 @@ Evidence: `tests/run.sh`, run on Linux x86-64 and 64-bit ARM on 2026-12-24. `tes
 | Functions as values | Written in place or named; they copy what they use, and can't hide a permission | `tests/closures.codi`, `tests/fail/fn_*.codi`, `tests/fuzz.py` |
 | Several tasks at once | Same answer as one after another, whatever fails or stops; tasks are cancelled, limited in time, and never outlive the call that started them; one after another on the web | `tests/tasks/`, `tests/tasks.py`, `tests/android.py`, `tests/fail/tasks_*.codi` |
 | Encryption | TLS 1.3 and 1.2 through the system's OpenSSL 3; refuses certificates that are expired, for another name, from a stranger, forged or weak; refuses old versions and weak ciphers; notices changed and missing data | `tests/tls.py`, `tests/net/peer`, `tests/net/secure.codi`, `tests/net/openssl.c` |
+| Certificates by name | A server shows the one that fits the name that a caller asks for, also with a star, turns away who asks for another one, and exchanges all of them while it runs | `tests/certificates.py`, `tests/net/names.codi` |
 | Web pages and services | HTTP/1.1 as a server and as the one that asks; refuses requests that could be read in two ways; limited in time and size; answers only to its own names; a mistake costs one answer and no memory | `tests/web.py`, `tests/http/`, `tests/net/peer/http.go`, `tests/fail/http_*.codi` |
 | Bodies that pass bit by bit | Requests and answers larger than memory, news that go out as they happen, and passing both on to another server, over HTTP/1.1. An end that is missing is never hidden; slow and stopped callers are let go; ends when the program is asked to | `tests/streams.py`, `tests/http/flow.codi` |
 | Signing in on a website | Sessions in memory, SQLite and PostgreSQL that end by time, one by one or all at once, of which only a hash is kept; cookies; forms with files; refuses requests that another website sends in somebody's name | `tests/sessions.py`, `tests/http/members.codi`, `tests/net/peer/forms.go`, `tests/net/peer/forged.go` |
@@ -60,7 +61,7 @@ Evidence: `tests/run.sh`, run on Linux x86-64 and 64-bit ARM on 2026-12-24. `tes
 - Calls into a library take turns, also when each of them runs tasks.
 - A program that stops on an error, such as overflow, exits without releasing memory first. The system reclaims it.
 - Packages are folders on this computer. Nothing is downloaded, and there is no choosing between versions.
-- No certificates of callers, and no check for withdrawn certificates.
+- No certificates of callers, and no check for withdrawn certificates. On Android, a server shows one certificate, and not several by name.
 - Encryption on Android has not been tried inside an installed app yet, only in programs that run on the device. Android 7 does not end encrypted connections properly.
 - PostgreSQL has been tried with version 16 only, and not through a program in between, such as PgBouncer.
 - No SQLite on the web. One task at a time uses a database. On Android it has not been tried inside an installed app yet, and its repairs only come with a new build of the app.

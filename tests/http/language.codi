@@ -97,6 +97,29 @@ test "a server hears another name than the one in the address" uses net, clock {
         expect why_not(http.ask("GET", "http://127.0.0.1:1/").for_host(name)) == "`{name}` can't be the name of a server"
     }
 }
+test "a question that adds nothing says only what it was given" uses net, clock {
+    let plain = http.ask("GET", "http://127.0.0.1:1/").with_header("Accept-Encoding", "gzip")
+    for bare in [false, true] {
+        try net.listen(net.on(0), fn(l) -> ! {
+            var mine = if bare { plain.adding_nothing() } else { plain }
+            mine.url = "http://127.0.0.1:{l.port}/"
+            let both = try tasks.both(fn() -> Text! = l.accept(fn(c) -> Text! {
+                var heard: List[Text] = []
+                var line = (try c.read_line(1000)).otherwise("")
+                while line != "" {
+                    heard.push(line)
+                    line = (try c.read_line(1000)).otherwise("")
+                }
+                try c.send("HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: 4\r\n\r\n" + try Text.from_bytes([31, 139, 120, 121]))
+                return heard.join("|")
+                }), fn() = mine.send())
+            if not bare { expect both.first.contains("User-Agent: codi") and both.first.contains("Accept: */*") } else {
+                expect both.first == "GET / HTTP/1.1|Host: 127.0.0.1:{l.port}|Accept-Encoding: gzip|Connection: close"
+                expect both.second.header("content-encoding") == Option.Some("gzip") and both.second.body.len == 4
+            }
+        })
+    }
+}
 fn why_not(q: http.Question) -> Text uses net.connect, clock {
     let r = q.send() catch why { return why }
     return "it worked"
