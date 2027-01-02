@@ -80,7 +80,40 @@ fn main() -> ! uses io, net.listen, clock, fs.read {
 }
 ```
 
-The first file holds the certificate of the server, followed by those between it and the authority. The second one holds its key, without a password. Both are read when the server starts, so start it again after renewing them.
+The first file holds the certificate of the server, followed by those between it and the authority. The second one holds its key, without a password. Both are read when the server starts. To show renewed ones without starting again, see below.
+
+### Several certificates, and new ones while it runs
+
+```codi
+use std.net
+use std.tasks
+
+fn how() -> net.Server! uses fs.read = net.on(8443)
+    .with_certificate_for(["photos.example.org"], try read_file("photos.pem"), secret(try read_file("photos.key")))
+    .with_certificate_for(["example.org", "*.example.org"], try read_file("rest.pem"), secret(try read_file("rest.key")))
+
+fn main() -> ! uses io, net.listen, clock, fs.read {
+    try net.listen(try how(), fn(l) -> ! {
+        let both = try tasks.both(fn() -> Bool! {
+            try l.serve(fn(c) = c.send("hello\n"), fn(why) { print("trouble: {why}") })
+            return true
+            }, fn() -> Bool! {
+                while not net.stopping() {
+                    try tasks.sleep(1000)
+                    if try renewed() { l.exchange(try how()) catch why { print("the old certificates stay: {why}") } }
+                }
+                return true
+        })
+    })
+}
+fn renewed() -> Bool! = false
+```
+
+- A caller says which name it wants before anything is encrypted, and gets the certificate for that name. The name itself comes first, and then one with a star. `*.example.org` stands for exactly one more part.
+- `with_certificate` is for everybody else. **Without it, whoever asks for another name, or for none, is turned away,** and does not hear which names there are.
+- A certificate that does not hold the names it is given for is refused, because browsers would refuse it. So are two certificates for one name.
+- `l.exchange(server)` shows the certificates of `server` from the next call on, all at once. Whoever is connected stays so. If anything is wrong with one of them, it fails, and the listener goes on with those it has.
+- On Android, a server can show only one certificate. It can exchange that one.
 
 Without a certificate, a server on any address but this computer's own refuses to start. If something else takes care of the encryption, or the network is safe, set `how.plain = true`.
 
