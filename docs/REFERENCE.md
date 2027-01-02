@@ -1218,7 +1218,7 @@ print(list.pop())
 
 ### 406 `while`
 
-`while` runs its block as long as its condition is true, and looks before each round.
+`while` runs its block as long as its condition is true, and looks before each round. If that never changes, the program never gets past it, whether the loop does something that can be seen or not.
 
 Works:
 

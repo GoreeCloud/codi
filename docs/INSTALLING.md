@@ -2,7 +2,7 @@
 
 There is one package for Linux, for 64-bit PCs and 64-bit ARM. It goes into your own folder and needs no administrator.
 
-> **No package has been published yet.** Until then, build Codi from its source, as the [front page](../README.md#try-it) says. GitHub also keeps the package of every tested change for 90 days, under "Artifacts" of a [run](https://github.com/GoreeCloud/codi/actions).
+Published packages are on the [page of releases](https://github.com/GoreeCloud/codi/releases). If 0.0.35 is not there, it has not been published yet. Until then, build Codi from its source, as the [front page](../README.md#try-it) says. These are development versions: the language can still change.
 
 ```sh
 tar -xzf codi-0.0.35-linux.tar.gz
@@ -38,7 +38,15 @@ The checksums in a package show that it arrived whole. They don't show who made 
 gh attestation verify codi-0.0.35-linux.tar.gz --repo GoreeCloud/codi
 ```
 
-Do that before you unpack it. [`gh`](https://cli.github.com) is GitHub's own program. `codi self update` shows the checksum of a package, but does not check the signature. There is no key that could be stolen: GitHub confirms with a certificate that lives for minutes which repository, which revision and which run made the file.
+Do that before you unpack it. [`gh`](https://cli.github.com) is GitHub's own program. It has to be version 2.49 or newer, and signed in to an account at GitHub. [Cosign](https://github.com/sigstore/cosign) needs no account, and takes the signature from the page of releases:
+
+```sh
+cosign verify-blob-attestation codi-0.0.35-linux.tar.gz --bundle codi-0.0.35-signature.json --type slsaprovenance1 \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity https://github.com/GoreeCloud/codi/.github/workflows/ci.yml@refs/heads/main
+```
+
+`codi self update` shows the checksum of a package, but does not check the signature. There is no key that could be stolen: GitHub confirms with a certificate that lives for minutes which repository, which revision and which run made the file.
 
 ## What is in it
 
@@ -56,6 +64,10 @@ release/package.py built out
 - The build environment is pinned by its checksum. The build has no network, and the source is always in the same place.
 - Every change is built twice for each kind of processor, on different computers, with other folders, languages, time zones and rights. If one byte differs, the change can't come in. See [`ci.yml`](../.github/workflows/ci.yml).
 - This is about the compiler. The programs that you build with it also depend on your C compiler.
+
+## How a version is published
+
+[`publish.yml`](../.github/workflows/publish.yml) is started by hand, with the number of a run on `main`. It builds nothing. It takes the package that this run tested and signed, checks the signature, the files and the record, and gives it out unchanged. A version number is used once: what is published under it never changes.
 
 ## Tests
 

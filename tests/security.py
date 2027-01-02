@@ -66,6 +66,17 @@ fn main() -> ! uses io, net.listen, clock {
 }
 '''
 
+# None of these ever ends, and none does anything that can be seen. So nothing may come after them, whatever the C compiler thinks.
+ENDLESS = {
+    'a loop that changes a number': 'var i = n\n    while i != 0 { i = if i == 1 { 2 } else { 1 } }\n    return i',
+    'a loop that does nothing': 'while n != 0 { }\n    return n',
+    'a loop that goes round early': 'var i = n\n    while i > 0 {\n        if i > 5 { i = 1\n            continue }\n        i += 1\n    }\n    return i',
+    'a loop in a loop': 'var i = n\n    while i < 9 { while i < 8 { i = (i + 1) % 7 } }\n    return i',
+    'a loop whose number nobody needs': 'var i = n\n    while i != 0 { i = i % 5 + 1 }\n    return 7',
+    'while true': 'while true { }',
+    'a function that only calls itself': 'return spin(n % 3 + 1)',
+}
+
 def main():
     page = (ROOT / 'docs/SECURITY.md').read_text(); tables = page.split('## A second line of defense')[0]; me = Path(__file__).name
     rows = [l for l in tables.split('\n') if l.startswith('| ') and not l.startswith(('| What is ensured', '| ---'))]; ok(len(rows) >= 20, 'the page has its promises', len(rows))
@@ -125,6 +136,17 @@ def main():
             ok(r.returncode == -signal.SIGSEGV and not r.stdout, f'calls that go too deep end the program from {cc}', r)
             # ARM has a larger guard, and compilers only take care of steps that are larger than it.
             if platform.machine() == 'x86_64': ok(re.search(r'(orq?|movq?)\s+\$0x0,(0x[0-9a-f]+)?\(%rsp', code), f'and each page of the stack is touched ({cc})', code[:200])
+
+        # As a program from each compiler, and in the browser. A program for the browser has less room for calls inside one another, and may say so.
+        for what, body in ENDLESS.items():
+            f.write_text('fn spin(n: Int) -> Int {\n    ' + body + '\n}\nfn main() uses io {\n    print("start")\n    print(spin(1))\n    print("never")\n}\n')
+            for name, cc, flags in (('gcc', 'gcc', ''), ('gcc -O3', 'gcc', '-O3'), ('clang', 'clang', ''), ('clang -O1', 'clang', '-O1'), ('clang -O3', 'clang', '-O3'), ('web', 'clang', '')):
+                if not shutil.which(cc): continue
+                r = codi('build', f, '-o', t / ('e.wasm' if name == 'web' else 'e'), *(['--target', 'web'] if name == 'web' else []), env={**HOME, 'CODI_CC': cc, 'CODI_CFLAGS': flags}); q = subprocess.Popen(['node', t / 'e.mjs'] if name == 'web' else [t / 'e'], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                try: out, err = q.communicate(timeout=1.5); got = (q.returncode, out, err)
+                except subprocess.TimeoutExpired: q.kill(); out, err = q.communicate(); got = 'runs'
+                deep = 'calls itself' in what and got != 'runs' and (q.returncode == -signal.SIGSEGV or b'too deep' in err)
+                ok(r.returncode == 0 and (got == 'runs' or deep) and b'never' not in out, f'{what} keeps running ({name})', (r.stderr, got))
 
         # 2.4 MB, of which each byte comes alone. This took 6 seconds of work, and four times as much for twice the size.
         f.write_text(TINY); ok(codi('build', f, '-o', t / 's').returncode == 0, 'the server is built'); p = subprocess.Popen([t / 's'], stdout=subprocess.PIPE, text=True); port = int(p.stdout.readline().split()[1]); n = 1_000_000
